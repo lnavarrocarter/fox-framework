@@ -16,3 +16,16 @@ resources; this does not imply translation accuracy or future-language execution
 
 The documentation PR is stacked on the still-open Rust migration. H1 remains
 in review until its documentation is accepted and merged.
+
+## Input binding decisions
+
+All Input declarations have explicit types. Literal defaults are overridable;
+computed arrows are not. Optional `?` permits omission without a default,
+producing an internal Missing state distinct from null. Null needs an explicitly
+nullable type. Missing and permitted null render as empty direct text; required
+absence and invalid values still fail.
+
+Both zero-argument arrow forms are approved, evaluated once per render.
+`??` resolves Missing/null without treating false, zero or empty strings as
+absent. Exact type palette, helper API, HTML contexts and scheduling still need
+review. Shared JSON vectors record intent but are not executable alpha tests.

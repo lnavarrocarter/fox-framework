@@ -11,24 +11,90 @@ Approved: `Input::` values and pure computed values; JavaScript-like function
 syntax rather than full JavaScript; registered Rust helpers; static compilation
 and dynamic rendering from the first engine.
 
-The exact grammar, context names, error policy, interpolation compatibility and
-composition syntax below are proposals. Approval of the direction does not
-approve every syntax detail. H2 must freeze a reviewed version and conformance
-fixtures before implementing it.
+The Input binding rules below are now approved design decisions. Full grammar,
+type palette, helper contracts, HTML contexts and composition still require
+review. Neither approval nor the conformance data means an engine exists.
+H2 must freeze a reviewed version before implementation.
 
-## Proposed document and bindings
+## Approved Input binding contract
 
-Declarations precede the HTML document. `Input::name;` requires an explicitly
-supplied named value. An assignment defines a value from a literal or expression.
-`data` is the explicit render data object; `inputs` refers to declared inputs.
-No environment, request, filesystem or browser globals are implicitly available.
-
-Proposed samples:
+Every Input declares a type, including computed values. External input
+declarations distinguish required values, optional values and nullable types:
 
 ```text
-Input::title;
-Input::greeting = "Hello";
-Input::heading = () => { return inputs.greeting + " " + data.site.name; };
+Input::title: string;
+Input::subtitle?: string;
+Input::description: string | null;
+Input::greeting: string = "Hello";
+Input::heading: string = () => inputs.title;
+Input::label: string = () => { return inputs.subtitle ?? "Fox"; };
+```
+
+| Declaration | Without an external binding | With an external binding |
+| --- | --- | --- |
+| Required, no default | Error, even for a nullable type | Validate the declared type |
+| Optional `?`, no default | Internal Missing state | Validate the declared type |
+| Literal default | Use the declared default | Use the supplied, type-valid value |
+| Computed arrow | Evaluate the calculation once per render | Reject attempts to override the calculation |
+
+Literal defaults are overridable; arrows are non-overridable calculations.
+A non-function expression initializer is not yet approved. All defaults and
+function results must satisfy the declared type. Invalid supplied values are
+errors, not a reason to fall back to a default.
+
+Presence is tested by whether a binding exists, not its truthiness: `false`,
+`0` and `""` do not trigger defaults. Null does not trigger a literal default
+either and is accepted only by an explicitly nullable type. `T | null` does not
+make an input optional. Only `?` or a literal default permits omission.
+
+Resolve external values in this order: supplied value, literal default,
+optional Missing, then missing-required error. A default still takes precedence
+over Missing when a declaration also has `?`. Computed declarations instead
+reject external overrides and compute their typed result.
+
+Missing is an internal state derived from an omitted optional binding, not null
+and not a special value that an external JSON caller can supply. Ordinary
+operators cannot silently coerce Missing or null into another type.
+
+Direct supported interpolation of Missing or permitted null produces empty
+text by explicit language rule. It does not turn an absent required input,
+invalid value or unknown variable into a successful empty result. HTML context
+restrictions still apply, even when the resulting text is empty.
+
+## Approved computed values and coalescing
+
+Functions take no arguments and support both forms:
+
+```text
+Input::short: string = () => inputs.title;
+Input::block: string = () => { return inputs.title; };
+Input::label: string = () => inputs.subtitle ?? "Fox";
+```
+
+Computed values are evaluated once per render, not cached across users or
+contexts. Evaluation scheduling and dependency-order diagnostics remain to be
+specified; a new render must not reuse another render's resolved inputs.
+
+`left ?? right` evaluates the right side only if the left side is Missing or
+null. It preserves `false`, `0` and `""`. Retained non-null/non-Missing left
+values and the right result must satisfy the declared result type; discarded
+Missing/null states do not contribute to that type. Coalescing does not hide
+an unknown reference or invalid external value.
+Operator precedence, associativity and numeric rules are separate review items.
+
+## Proposed document integration
+
+Declarations precede the HTML document. `inputs` refers to declared inputs;
+`data` is a proposed explicit render data object. Their full schema and member
+access rules remain to be defined. No environment, request, filesystem or
+browser globals are implicitly available.
+
+Illustrative document using the binding rules:
+
+```text
+Input::title: string = "Fox";
+Input::subtitle?: string;
+Input::heading: string = () => inputs.subtitle ?? inputs.title;
 
 <section>
     <h1>$title</h1>
@@ -37,7 +103,7 @@ Input::heading = () => { return inputs.greeting + " " + data.site.name; };
 ```
 
 ```text
-Input::title = () => { return helpers.upper(data.site.title); };
+Input::title: string = () => { return helpers.upper(data.site.title); };
 <h1>$title</h1>
 ```
 
@@ -46,13 +112,13 @@ be explicitly registered, named and documented before the engine accepts it.
 The proposal resolves input dependencies before rendering and rejects cycles,
 duplicate declarations, missing bindings and unknown references.
 
-## Proposed function subset
+## Remaining function-subset proposals
 
-Initial functions are zero-argument arrows with one `return expression;`.
-Expressions may use approved literals, explicit data/input references and
-registered helper calls. Typed `+` is proposed for two strings or two numbers,
-without JavaScript coercion. Numeric precision and formatting remain review
-items, not inherited JavaScript semantics.
+The block form contains one `return expression;`; the short form contains one
+expression. Proposed expressions also include literals, explicit data/input
+references and registered helper calls. Typed `+` is proposed for two strings
+or two numbers, without JavaScript coercion. Numeric precision and formatting
+remain review items, not inherited JavaScript semantics.
 
 No assignments inside functions, closures over host state, `eval`, `Function`,
 imports, arbitrary calls, loops, recursion, `async`, exceptions, time, randomness
@@ -63,16 +129,17 @@ fallback for unsupported expressions.
 Grammar sketch, incomplete until review:
 
 ```text
-declaration := "Input::" identifier (";" | "=" value ";")
-value       := expression | "() => { return" expression "; }"
-expression  := literal | reference | helper_call | expression "+" expression
+declaration := "Input::" identifier ["?"] ":" type ["=" initializer] ";"
+initializer := literal | "() =>" expression | "() => { return" expression "; }"
+expression  := literal | reference | helper_call | expression "+" expression | expression "??" expression
 reference   := ("data" | "inputs") "." identifier ("." identifier)*
 helper_call := "helpers." identifier "(" [expression ("," expression)*] ")"
 ```
 
 Operator precedence, escapes, numeric literals, identifiers, member lookup and
-error locations must be finalized in fixtures. The sketch is not a parser spec
-claiming those details are already complete.
+error locations must be finalized in fixtures. Whether `?` may annotate computed
+inputs and the full type grammar also remain review items. The sketch is not a
+claim that those details are already complete.
 
 ## Proposed rendering rules
 
@@ -100,11 +167,22 @@ produce equivalent HTML. Build/request context acquisition happens outside
 evaluation. Dynamic rendering does not imply executing template JavaScript in
 the browser or server.
 
-Proposed data types are JSON-like null, boolean, number, string, array and object.
-No implicit object/array stringification is proposed. Required null handling,
-optional inputs and formatting rules must be resolved explicitly before H2.
+The full type palette is still proposed as JSON-like null, boolean, number,
+string, array and object. Exact names, numeric precision and record/collection
+schemas need review. No implicit object/array stringification is proposed.
+The approved Missing/null-to-empty rule is a direct-interpolation rule only;
+expression typing and encoding for each supported HTML context remain distinct.
 Return typed diagnostics, never partial success-shaped output; HTTP error
 mapping belongs to the application integration.
+
+## Input conformance data
+
+[Shared Input cases](../contracts/inputs-v0.1.json) capture required/default/
+optional/nullable binding rules, both arrow forms, override rejection and `??`.
+They are design vectors for both modes, **not tests executed by the alpha**.
+Their error categories describe intent, not finalized Rust error identifiers.
+HTML encoding, helpers, numeric/collection types and full grammar are outside
+this initial set. JSON validation does not demonstrate engine conformance.
 
 ## H2 conformance gate
 
