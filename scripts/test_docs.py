@@ -39,6 +39,14 @@ class DocumentationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "shared samples differ"):
             docs.check(self.root)
 
+    def test_helper_calls_and_signatures_must_stay_identical(self):
+        source = self.root / "docs" / "en" / "index.md"
+        for sample in ("helpers.text.echo(inputs.title)", "text.echo @ version 1: (string) -> string"):
+            with self.subTest(sample=sample):
+                source.write_text(f"```text\n{sample}\n```\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "shared samples differ"):
+                    docs.check(self.root)
+
     def test_build_links_preserve_language_navigation_and_source_references(self):
         source = self.root / "docs" / "en" / "index.md"
         output = self.root / "target" / "doc" / "en" / "index.html"

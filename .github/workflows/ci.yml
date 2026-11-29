@@ -26,6 +26,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 -m json.tool docs/contracts/inputs-v0.1.json > /dev/null
           python3 -m json.tool docs/contracts/types-v0.1.json > /dev/null
+          python3 -m json.tool docs/contracts/helpers-v0.1.json > /dev/null
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Tests and generated project validation

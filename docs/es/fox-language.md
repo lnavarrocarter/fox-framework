@@ -12,7 +12,7 @@ similar a JavaScript, no JavaScript completo; helpers Rust registrados;
 compilación estática y renderizado dinámico desde el primer motor.
 
 Las reglas de bindings Input y el [contrato de tipos](types.md) ya son decisiones
-aprobadas. Gramática completa, helpers, contextos HTML y composición
+aprobadas. Gramática completa, API/recursos concretos de helpers, contextos HTML y composición
 siguen pendientes. Ni aprobación ni datos de conformidad implican un motor
 existente. H2 debe fijar una versión revisada antes de implementar.
 
@@ -109,7 +109,9 @@ Input::title: string = () => { return helpers.upper(data.site.title); };
 ```
 
 `helpers.upper` es ilustrativo: no es un helper existente. Un helper debe
-registrarse, nombrarse y documentarse antes de aceptarlo. Se propone resolver
+registrarse, nombrarse y documentarse antes de aceptarlo.
+Registro, firmas tipadas, namespaces, versiones y ejecución cooperativa siguen
+el [contrato aprobado de helpers](helpers.md). Se propone resolver
 dependencias de inputs antes de renderizar y rechazar ciclos, declaraciones
 duplicadas, bindings faltantes y referencias desconocidas.
 
@@ -134,7 +136,7 @@ declaration := "Input::" identifier ["?"] ":" type ["=" initializer] ";"
 initializer := literal | "() =>" expression | "() => { return" expression "; }"
 expression  := literal | reference | helper_call | expression "+" expression | expression "??" expression
 reference   := ("data" | "inputs") "." identifier ("." identifier)*
-helper_call := "helpers." identifier "(" [expression ("," expression)*] ")"
+helper_call := "helpers." identifier ("." identifier)* "(" [expression ("," expression)*] ")"
 ```
 
 Precedencia, escapes, literales numéricos, identificadores, miembros y ubicaciones

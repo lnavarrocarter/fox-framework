@@ -35,9 +35,11 @@ a PR. Proposed grammar remains subject to explicit decisions before H2.
 
 Binding/null/optional rules and the [type palette](types.md) are approved.
 Finalize literals/escaping/precedence, exact numeric notation,
-helper names/signatures/budgets, alias and literal-dollar compatibility,
+concrete helper APIs/version format/resource budgets, alias and literal-dollar compatibility,
 HTML context rules, and composition syntax. Define static/dynamic equivalence
 fixtures. Record accepted changes in both languages before implementing them.
+The [helper registration/signature/purity policy](helpers.md) is approved;
+native code isolation is not promised.
 
 Later milestone umbrella issues must be split into bounded tasks with real
 dependencies and acceptance evidence when their work begins. No automatic

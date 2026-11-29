@@ -20,7 +20,10 @@ def shared_samples(source):
     return [
         (kind, content)
         for kind, content in FENCE.findall(source.read_text(encoding="utf-8"))
-        if kind in ("sh", "rust", "no_run") or "Input::" in content
+        if kind in ("sh", "rust", "no_run")
+        or "Input::" in content
+        or "helpers." in content
+        or " @ version " in content
     ]
 
 

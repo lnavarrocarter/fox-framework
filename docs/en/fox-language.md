@@ -12,7 +12,7 @@ syntax rather than full JavaScript; registered Rust helpers; static compilation
 and dynamic rendering from the first engine.
 
 The Input binding rules and [type contract](types.md) are approved design decisions. Full grammar,
-helper contracts, HTML contexts and composition still require
+concrete helper APIs/resource limits, HTML contexts and composition still require
 review. Neither approval nor the conformance data means an engine exists.
 H2 must freeze a reviewed version before implementation.
 
@@ -110,6 +110,8 @@ Input::title: string = () => { return helpers.upper(data.site.title); };
 
 `helpers.upper` is illustrative: it is not an existing built-in. A helper must
 be explicitly registered, named and documented before the engine accepts it.
+Registration, typed signatures, namespaced calls, versioning and cooperative
+execution follow the [approved helper contract](helpers.md).
 The proposal resolves input dependencies before rendering and rejects cycles,
 duplicate declarations, missing bindings and unknown references.
 
@@ -135,7 +137,7 @@ declaration := "Input::" identifier ["?"] ":" type ["=" initializer] ";"
 initializer := literal | "() =>" expression | "() => { return" expression "; }"
 expression  := literal | reference | helper_call | expression "+" expression | expression "??" expression
 reference   := ("data" | "inputs") "." identifier ("." identifier)*
-helper_call := "helpers." identifier "(" [expression ("," expression)*] ")"
+helper_call := "helpers." identifier ("." identifier)* "(" [expression ("," expression)*] ")"
 ```
 
 Operator precedence, escapes, numeric literals, identifiers, member lookup and

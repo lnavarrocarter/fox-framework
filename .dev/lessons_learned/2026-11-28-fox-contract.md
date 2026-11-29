@@ -41,3 +41,16 @@ negative zero rendered as zero. Exact exponent notation remains pending.
 Addition accepts only number/number or string/string and rejects non-finite
 results. Tagged binary64 vectors describe non-JSON values for a future harness;
 they are not a new external data format.
+
+## Helper decisions
+
+Explicit immutable registration at engine construction; names can be simple
+or namespaced and resolve exactly. Every helper declares implementation version,
+positional types and return type, without overloads, variadics or coercion.
+Behavior changes require a version change and a new engine.
+
+Native helpers are trusted synchronous pure code, not sandboxed plugins.
+They cooperate with per-render budgets and input/output bounds; no forced
+preemption is promised. Failures stop rendering; legitimate absence is a
+nullable value, not a swallowed error. Actual Rust ABI, resource accounting,
+version syntax and built-in semantics remain pending.

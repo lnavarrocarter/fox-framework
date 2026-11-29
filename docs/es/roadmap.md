@@ -36,9 +36,11 @@ un PR. La gramática propuesta requiere decisiones explícitas antes de H2.
 
 Bindings/null/opcionales y la [paleta de tipos](types.md) están aprobados.
 Fijar literales/escapes/precedencia, notación numérica exacta,
-nombres/firmas/presupuestos de helpers, alias y `$` literal, reglas de contexto
+API/formato de versión/presupuestos concretos de helpers, alias y `$` literal, reglas de contexto
 HTML y composición. Definir fixtures de equivalencia estática/dinámica.
 Registrar cambios aceptados en ambos idiomas antes de implementarlos.
+La [política de registro/firmas/pureza de helpers](helpers.md) está aprobada;
+no se promete aislamiento de código nativo.
 
 Al comenzar otros hitos, dividir sus issues generales en tareas acotadas con
 dependencias reales y evidencia de aceptación. El plan no fusiona, publica
