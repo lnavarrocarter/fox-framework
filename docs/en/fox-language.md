@@ -11,8 +11,8 @@ Approved: `Input::` values and pure computed values; JavaScript-like function
 syntax rather than full JavaScript; registered Rust helpers; static compilation
 and dynamic rendering from the first engine.
 
-The Input binding rules below are now approved design decisions. Full grammar,
-type palette, helper contracts, HTML contexts and composition still require
+The Input binding rules and [type contract](types.md) are approved design decisions. Full grammar,
+helper contracts, HTML contexts and composition still require
 review. Neither approval nor the conformance data means an engine exists.
 H2 must freeze a reviewed version before implementation.
 
@@ -80,7 +80,8 @@ null. It preserves `false`, `0` and `""`. Retained non-null/non-Missing left
 values and the right result must satisfy the declared result type; discarded
 Missing/null states do not contribute to that type. Coalescing does not hide
 an unknown reference or invalid external value.
-Operator precedence, associativity and numeric rules are separate review items.
+Operator precedence and associativity remain review items; approved numeric
+rules are in the [type contract](types.md).
 
 ## Proposed document integration
 
@@ -116,9 +117,10 @@ duplicate declarations, missing bindings and unknown references.
 
 The block form contains one `return expression;`; the short form contains one
 expression. Proposed expressions also include literals, explicit data/input
-references and registered helper calls. Typed `+` is proposed for two strings
-or two numbers, without JavaScript coercion. Numeric precision and formatting
-remain review items, not inherited JavaScript semantics.
+references and registered helper calls. Typed `+` is approved for two strings
+or two numbers, without coercion and with finite numeric results. Binary64
+precision and scalar formatting follow the [type contract](types.md);
+exact exponent notation remains a review item.
 
 No assignments inside functions, closures over host state, `eval`, `Function`,
 imports, arbitrary calls, loops, recursion, `async`, exceptions, time, randomness
@@ -138,7 +140,7 @@ helper_call := "helpers." identifier "(" [expression ("," expression)*] ")"
 
 Operator precedence, escapes, numeric literals, identifiers, member lookup and
 error locations must be finalized in fixtures. Whether `?` may annotate computed
-inputs and the full type grammar also remain review items. The sketch is not a
+inputs and the complete lexical type grammar also remain review items. The sketch is not a
 claim that those details are already complete.
 
 ## Proposed rendering rules
@@ -167,9 +169,10 @@ produce equivalent HTML. Build/request context acquisition happens outside
 evaluation. Dynamic rendering does not imply executing template JavaScript in
 the browser or server.
 
-The full type palette is still proposed as JSON-like null, boolean, number,
-string, array and object. Exact names, numeric precision and record/collection
-schemas need review. No implicit object/array stringification is proposed.
+Approved types are `string`, `boolean`, finite binary64 `number`, `T[]`,
+`map<T>` and `T | null`; no open object, fixed-field records or general unions.
+Collection access and exact formatter notation still need review. Direct
+array/map interpolation fails; see the [type contract](types.md).
 The approved Missing/null-to-empty rule is a direct-interpolation rule only;
 expression typing and encoding for each supported HTML context remain distinct.
 Return typed diagnostics, never partial success-shaped output; HTTP error

@@ -11,8 +11,8 @@ Aprobado: valores y valores calculados con `Input::`; sintaxis de funciones
 similar a JavaScript, no JavaScript completo; helpers Rust registrados;
 compilación estática y renderizado dinámico desde el primer motor.
 
-Las reglas de bindings Input descritas aquí ya son decisiones de diseño
-aprobadas. Gramática completa, tipos, helpers, contextos HTML y composición
+Las reglas de bindings Input y el [contrato de tipos](types.md) ya son decisiones
+aprobadas. Gramática completa, helpers, contextos HTML y composición
 siguen pendientes. Ni aprobación ni datos de conformidad implican un motor
 existente. H2 debe fijar una versión revisada antes de implementar.
 
@@ -80,7 +80,8 @@ Conserva `false`, `0` y `""`. Los valores conservados de la izquierda y el
 resultado derecho deben cumplir el tipo declarado; Missing/null descartados
 no contribuyen al tipo del resultado. La coalescencia no oculta referencias
 desconocidas ni datos externos inválidos.
-Precedencia, asociatividad y reglas numéricas se revisan por separado.
+Precedencia y asociatividad siguen pendientes; las reglas numéricas aprobadas
+están en el [contrato de tipos](types.md).
 
 ## Integración de documento propuesta
 
@@ -116,9 +117,9 @@ duplicadas, bindings faltantes y referencias desconocidas.
 
 El bloque contiene un único `return expression;`; la forma corta, una expresión.
 Se proponen además literales, referencias explícitas y helpers registrados.
-Se propone `+` tipado entre dos strings o dos números, sin coerción JavaScript.
-Precisión y formato numérico siguen pendientes; no se hereda la semántica
-de JavaScript.
+Se aprueba `+` entre dos strings o dos números, sin coerción y con resultado
+numérico finito. Precisión binary64 y formato de escalares siguen el
+[contrato de tipos](types.md); la notación exacta de exponentes queda pendiente.
 
 No forman parte del subconjunto asignaciones dentro de funciones, closures
 sobre estado del host, `eval`, `Function`, imports, llamadas arbitrarias,
@@ -138,7 +139,7 @@ helper_call := "helpers." identifier "(" [expression ("," expression)*] ")"
 
 Precedencia, escapes, literales numéricos, identificadores, miembros y ubicaciones
 de errores deben fijarse mediante fixtures. También siguen pendientes `?` sobre
-inputs calculados y la gramática completa de tipos. El esbozo no afirma que
+inputs calculados y la gramática léxica completa de tipos. El esbozo no afirma que
 esos detalles estén completos.
 
 ## Reglas de renderizado propuestas
@@ -167,10 +168,11 @@ deben producir HTML equivalente. Obtener el contexto de build/solicitud ocurre
 fuera del evaluador. Renderizado dinámico no implica ejecutar JavaScript de
 plantilla en el servidor ni en el navegador.
 
-La paleta completa sigue propuesta como tipos similares a JSON: null, boolean,
-number, string, array y object. Nombres exactos, precisión y esquemas de
-registros/colecciones requieren revisión. No se propone stringify implícito
-de objetos/arrays. La regla aprobada Missing/null a vacío solo es de
+Se aprueban `string`, `boolean`, `number` binary64 finito, `T[]`, `map<T>` y
+`T | null`; sin object abierto, registros fijos ni uniones generales.
+Acceso a colecciones y notación exacta del formatter siguen pendientes.
+Interpolar arrays/mapas directamente es error; ver [tipos](types.md).
+La regla aprobada Missing/null a vacío solo es de
 interpolación directa; el tipado de expresiones y la codificación por contexto
 HTML siguen siendo aspectos distintos.
 Los fallos devuelven diagnósticos tipados, no salida parcial con apariencia de éxito;

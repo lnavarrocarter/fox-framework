@@ -29,3 +29,15 @@ Both zero-argument arrow forms are approved, evaluated once per render.
 `??` resolves Missing/null without treating false, zero or empty strings as
 absent. Exact type palette, helper API, HTML contexts and scheduling still need
 review. Shared JSON vectors record intent but are not executable alpha tests.
+
+## Type decisions
+
+Approved types: string, boolean, finite binary64 number, T[], map<T> and T | null.
+No general unions, any, open objects or fixed-field records. Collections are
+validated recursively; direct interpolation needs explicit transformation.
+Numbers accept binary64 rounding; exact IDs/amounts require strings.
+Scalar output uses lowercase booleans and shortest-round-trip decimals, with
+negative zero rendered as zero. Exact exponent notation remains pending.
+Addition accepts only number/number or string/string and rejects non-finite
+results. Tagged binary64 vectors describe non-JSON values for a future harness;
+they are not a new external data format.

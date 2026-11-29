@@ -33,7 +33,8 @@ a PR. Proposed grammar remains subject to explicit decisions before H2.
 
 ## Review before implementation
 
-Finalize binding/null/optional-input policy, literals/escaping/precedence,
+Binding/null/optional rules and the [type palette](types.md) are approved.
+Finalize literals/escaping/precedence, exact numeric notation,
 helper names/signatures/budgets, alias and literal-dollar compatibility,
 HTML context rules, and composition syntax. Define static/dynamic equivalence
 fixtures. Record accepted changes in both languages before implementing them.
