@@ -5,7 +5,7 @@
 **Historical H1 design snapshot.** The rules and pending notes below describe
 the original review, before named records and collection access were approved.
 For the implemented H2 palette and API, use the [engine guide](engine.md).
-The shared JSON vectors remain design data, not an exhaustive executable suite.
+The shared JSON vectors now have a harness, not an exhaustive conformance suite.
 
 ## Type palette
 
@@ -85,10 +85,11 @@ bypassing restrictions on unsupported HTML interpolation contexts.
 
 ## Review and conformance
 
-[Shared type cases](../contracts/types-v0.1.json) cover these rules, not a parser
-or running evaluator. Non-finite values cannot be written in valid JSON; their
-vectors use an explicitly tagged input representation for a future harness.
-This metadata is not an accepted `.fox` input format.
+[Shared type cases](../contracts/types-v0.1.json) now exercise the real engine
+for 25 representable cases. Three tagged NaN/infinity cases cannot cross the
+JSON-value API and are explicitly excluded from engine execution, not counted
+as successful runtime rejection. Tags are not an accepted `.fox` input format.
+See [current evidence and limits](engine.md#executable-shared-contracts).
 
 Pending contracts: remaining grammar/number notation, collection access,
 concrete helper API/resource accounting and contextual HTML rendering.

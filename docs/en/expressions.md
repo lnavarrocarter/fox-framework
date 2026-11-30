@@ -101,9 +101,8 @@ Never reuse another render's resolved inputs.
 
 [Shared design vectors](../contracts/expressions-v0.1.json) cover precedence,
 associativity, lexical rejection, computed declarations, static validation,
-cycles and execution order. Mock helper traces are future-harness metadata,
-not shipped helpers or a public API.
-
-These are not executable alpha tests. Concrete diagnostics/source spans,
-remaining lexical boundaries, collection/data access, HTML interpolation,
-finite resource values and helper API must be finalized before implementation.
+cycles and execution order. The H2 harness executes 25 engine cases and checks
+one actual parser AST. Mock helper traces are test metadata, not shipped helpers
+or a public API. See [current evidence and limits](engine.md#executable-shared-contracts);
+the pending notes in this historical snapshot are not current implementation
+status.

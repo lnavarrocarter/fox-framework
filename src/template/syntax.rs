@@ -257,14 +257,19 @@ impl Parser<'_, '_> {
             ))
         } else if byte.is_ascii_digit() || byte == b'-' {
             self.pos += usize::from(byte == b'-');
+            let integer_start = self.pos;
             while bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
                 self.pos += 1;
             }
+            let mut valid = self.pos > integer_start
+                && (bytes[integer_start] != b'0' || self.pos == integer_start + 1);
             if bytes.get(self.pos) == Some(&b'.') {
                 self.pos += 1;
+                let fraction_start = self.pos;
                 while bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
                     self.pos += 1;
                 }
+                valid &= self.pos > fraction_start;
             }
             if bytes
                 .get(self.pos)
@@ -277,31 +282,26 @@ impl Parser<'_, '_> {
                 {
                     self.pos += 1;
                 }
+                let exponent_start = self.pos;
                 while bytes.get(self.pos).is_some_and(u8::is_ascii_digit) {
                     self.pos += 1;
                 }
+                valid &= self.pos > exponent_start;
             }
             self.budget.charge(self.pos - start_position + 1)?;
-            let value: Value =
-                serde_json::from_str(&self.source[start..self.pos]).map_err(|_| {
-                    Diagnostic::new(
-                        "invalid_number",
-                        Some(Span {
-                            start,
-                            end: self.pos,
-                        }),
-                    )
-                })?;
-            if !value.as_f64().is_some_and(f64::is_finite) {
-                return Err(Diagnostic::new(
-                    "non_finite_number",
-                    Some(Span {
-                        start,
-                        end: self.pos,
-                    }),
-                ));
+            let span = Some(Span {
+                start,
+                end: self.pos,
+            });
+            if !valid {
+                return Err(Diagnostic::new("invalid_number", span));
             }
-            Token::Literal(value)
+            let value = self.source[start..self.pos]
+                .parse::<f64>()
+                .map_err(|_| Diagnostic::new("invalid_number", span))?;
+            let number = serde_json::Number::from_f64(value)
+                .ok_or_else(|| Diagnostic::new("non_finite_number", span))?;
+            Token::Literal(Value::Number(number))
         } else {
             if !byte.is_ascii() {
                 let end = start

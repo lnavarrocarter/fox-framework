@@ -5,7 +5,7 @@
 **Instantánea histórica de diseño H1.** Reglas y pendientes siguientes describen
 la revisión original, anterior a aprobar registros y acceso a colecciones.
 Para paleta/API implementadas en H2, ver la [guía del motor](engine.md).
-Los vectores JSON siguen siendo datos de diseño, no una suite ejecutable exhaustiva.
+Los vectores JSON ya tienen harness, no una suite exhaustiva de conformidad.
 
 ## Paleta de tipos
 
@@ -84,10 +84,11 @@ restricciones de contextos HTML no soportados.
 
 ## Revisión y conformidad
 
-Los [casos de tipos compartidos](../contracts/types-v0.1.json) describen reglas,
-no un parser ni un evaluador ejecutándose. Los no finitos no se representan en
-JSON válido; sus vectores usan una representación etiquetada para un futuro
-harness. Ese metadato no es un formato de entrada `.fox` aceptado.
+Los [casos de tipos compartidos](../contracts/types-v0.1.json) ejercitan el motor
+real en 25 casos representables. Tres casos etiquetados NaN/infinito no cruzan
+la API de valores JSON: se excluyen explícitamente de ejecución del motor, no
+cuentan como rechazo exitoso en runtime. Las etiquetas no son entrada `.fox`.
+Ver [evidencia y límites actuales](engine.md#contratos-compartidos-ejecutables).
 
 Pendientes: gramática restante/notación numérica, acceso a colecciones,
 API concreta de helpers/contabilidad de recursos y renderizado HTML contextual.

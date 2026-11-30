@@ -1,6 +1,6 @@
 {
   "format_version": 1,
-  "status": "design_vectors_not_executable_alpha_tests",
+  "status": "executable_engine_conformance",
   "scope": "approved Input binding semantics; source grammar and diagnostic names are not a complete engine specification",
   "modes": ["static", "dynamic"],
   "cases": [

@@ -21,6 +21,57 @@ El [ejemplo marketing](../../examples/marketing.rs) registra un esquema cerrado
 humano y JSON generado simulado. También imprime el contrato para generación.
 No llama a modelos/red ni publica archivos.
 
+## Contratos compartidos ejecutables
+
+```sh
+cargo test --locked --lib template::conformance -- --nocapture
+cargo test --locked --doc
+```
+
+El [harness](../../src/template/conformance.rs) lee directamente los cinco JSON
+compartidos. De sus 109 casos, **104 ejercitan el motor real**:
+22 Input, 25 tipos, 19 helpers, 25 expresiones y 13 escenarios de recursos.
+Otro caso comprueba la asociatividad en el AST del parser real.
+La inmutabilidad del registro tiene un doctest compile-fail separado en `Engine`.
+Tres casos etiquetados NaN/infinito **no son ejecuciones del motor**:
+`serde_json::Value` no puede representarlos. Las etiquetas son metadatos de
+fixtures, no formatos admitidos de plantillas/valores externos. Los seis tests
+Rust del harness son runners/regresiones, no seis vectores individuales.
+
+Compilación, valores resueltos/Missing y HTML normalizado usan el mismo pipeline
+de producción. Se comprueban trazas de helpers, orden de cálculos, errores
+tipados, recursos y las aserciones solicitadas de ubicación/redacción.
+Las etiquetas estático/dinámico designan esa primitiva compartida; estos tests
+no implementan ni certifican adaptadores de sitios/HTTP.
+
+Los vectores de recursos tienen fuente real, límites numéricos y mocks
+cooperativos: trabajo compartido entre helpers, comprobaciones antes de asignar,
+cancelación, error sin salida truncada y reutilización del plan tras agotamiento.
+Los mocks son closures Rust de test, no helpers incorporados. Campos o
+comportamientos desconocidos fallan. Los fixtures se incluyen en el crate y CI
+también ejecuta el harness empaquetado.
+
+Las categorías históricas se mapean explícitamente a códigos concretos:
+`type_mismatch` incluye errores de argumentos/resultados/suma según la fase;
+`incompatible_result_type` corresponde a `result_type_mismatch`;
+`return_type_mismatch` a `helper_return_type_mismatch`;
+`missing_argument_value` a `argument_type_mismatch` estático;
+`duplicate_helper` a `invalid_helper_registration`;
+`non_finite_result` a `non_finite_number`;
+`invalid_syntax` a `syntax_error`/`invalid_number`;
+`budget_exhausted` a `resource_limit` exclusivamente de `work`;
+`resource_limit_exceeded` a `resource_limit`;
+`invalid_resource_configuration` a `increased_render_limit`;
+`render_cancelled` a `cancelled`; y
+`collection_requires_transform` a `non_scalar_interpolation`.
+Los recursos `source`/`output` corresponden a `source_bytes`/`output_bytes`.
+Las demás categorías coinciden exactamente; no basta con cualquier error.
+
+El harness detectó una divergencia de diagnóstico: la sintaxis JSON numérica
+válida `1e400` ahora devuelve `non_finite_number`, no `invalid_number`.
+Las regresiones conservan gramática JSON estricta y cubren overflow con signo,
+underflow finito, cero negativo y extremos binary64.
+
 ## Pipeline y API pública
 
 `EngineBuilder` registra esquemas `Record` con nombre, la raíz `data`, helpers
@@ -116,5 +167,6 @@ Las plantillas generadas requieren revisión y preview aislado antes de promoci�
 **compilar no sanitiza** el HTML estático de un autor confiable.
 No se implementan proveedores, reparación autónoma, preview de navegador ni
 publicación. Siguen abiertos layouts/componentes/iteración, assets/CLI de H3,
-integración HTTP H4, fuzzing, revisión independiente y conformidad completa de
-vectores. Esta entrega no afirma preparación para producción.
+integración HTTP H4, fuzzing, revisión independiente y conformidad más amplia
+del lenguaje/HTML. Ejecutar estos vectores históricos no demuestra H2 completo
+ni preparación para producción.

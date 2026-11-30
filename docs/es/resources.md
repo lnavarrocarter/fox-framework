@@ -73,9 +73,11 @@ aprueba streaming de salida parcial.
 
 ## Conformidad y pendientes
 
-Los [vectores compartidos](../contracts/resources-v0.1.json) cubren techos,
-aislamiento, contabilidad, cancelación y fallos. Usan estados cualitativos,
-no defaults numéricos, ABI Rust ni tests ejecutables de la alpha.
+Los [vectores compartidos](../contracts/resources-v0.1.json) especifican fuente,
+límites y mocks cooperativos concretos para 13 escenarios del motor, conservando
+IDs e invariantes originales. Prueban techos, independencia entre renders,
+contabilidad, cancelación y fallos, no aislamiento de código nativo.
+Ver [evidencia y límites actuales](engine.md#contratos-compartidos-ejecutables).
 
 Antes de implementar H2, revisar cifras finitas, unidades, costes, contabilidad
 de compilación, mecanismos de cancelación, frecuencia de checkpoints y formato
