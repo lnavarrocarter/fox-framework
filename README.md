@@ -8,10 +8,10 @@ Fox owns its router, middleware pipeline and server lifecycle. Hyper supplies
 HTTP/1.1 protocol handling and Tokio supplies asynchronous I/O. No Axum, Actix
 or other HTTP application framework is used.
 
-The roadmap centers on `.fox` websites with both static compilation and dynamic
-rendering from the first engine. `Input::` values and pure JavaScript-like
-functions with registered Rust helpers are an approved direction, **not an
-implemented language**. Full JavaScript evaluation is not planned.
+The experimental H2 branch adds a typed `.fox` compiler and bounded HTML
+renderer, with registered Rust helpers and JSON Schema export for AI authoring.
+Static and dynamic callers share the same render API. It invokes no models
+and is not a full JavaScript runtime, site builder or production-ready engine.
 
 [English guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/index.md) |
 [Guía en español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/index.md) |
@@ -23,6 +23,9 @@ implemented language**. Full JavaScript evaluation is not planned.
 Install Rust with rustup, then:
 Before this migration is merged, check out `migration/rust-framework` before
 running Cargo commands.
+The experimental engine is on `feat/h2-template-engine`, stacked on the
+unmerged migration and contract PRs. Run `cargo run --locked --example marketing`
+there for the schema/compile/render example with human and simulated AI content.
 
 ```sh
 git clone https://github.com/lnavarrocarter/fox-framework.git
@@ -90,13 +93,21 @@ There is no `npx`, npm runtime, deployment command or controller generator.
 - Body limits, header/request deadlines, connection limits and bounded graceful shutdown.
 - Tracing request logging and optional conservative response headers.
 - A Rust project CLI, runnable example, Cargo tests and static rustdoc.
+- Experimental typed template engine, normalized HTML, cooperative limits and
+  machine-readable content contracts; see the engine guide.
 
-Authentication, databases, agents, vectors, templates, caching, events, plugins,
+Authentication, databases, model providers, agents, vectors, caching, events, plugins,
 cloud deployment and the Next.js website are **not ported**. TLS, HTTP/2 and
 WebSockets are also outside this alpha. Put public deployments behind an
 appropriately configured TLS reverse proxy. Header middleware is not an
 authentication or CSRF system. No benchmark, coverage or production-readiness
 claims are made.
+
+The engine requires reviewed templates. Generated source needs review and an
+isolated preview; compilation is not HTML sanitization or a native-helper
+sandbox. Layouts/components/loops, site commands and dedicated HTTP template
+integration are not included. See the
+[engine guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h2-template-engine/docs/en/engine.md).
 
 ## Validation and documentation
 

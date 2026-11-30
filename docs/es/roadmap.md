@@ -4,9 +4,9 @@
 
 ## Secuencia de entrega
 
-H1 es trabajo activo de documentación/diseño. H2-H7 están planificados,
-no implementados. La alpha HTTP viene del PR #44, no de finalizar el roadmap
-de plantillas.
+H1 sigue en revisión documental. H2 tiene [implementación experimental](engine.md)
+en [#58](https://github.com/lnavarrocarter/fox-framework/issues/58); H3-H7 siguen
+planificados. La alpha HTTP viene del PR #44. Ninguna rama completa el roadmap.
 
 | Hito | Alcance | Dependencias | Seguimiento |
 | --- | --- | --- | --- |

@@ -4,8 +4,9 @@
 
 ## Delivery sequence
 
-H1 is active documentation/design work. H2-H7 are planned, not implemented.
-The existing HTTP alpha comes from PR #44, not completion of the template roadmap.
+H1 remains in documentation review. H2 has an [experimental implementation](engine.md)
+in [#58](https://github.com/lnavarrocarter/fox-framework/issues/58); H3-H7 remain planned.
+The HTTP alpha comes from PR #44. Neither branch means the template roadmap is complete.
 
 | Milestone | Scope | Dependencies | Tracking |
 | --- | --- | --- | --- |

@@ -4,7 +4,9 @@
 
 ## Estado y aprobaciones
 
-**Especificación propuesta, no ejecutable en `2.0.0-alpha.1`.**
+**Borrador histórico H1.** Las propuestas pendientes registran aquella revisión.
+Las aprobaciones posteriores y el subconjunto H2 implementado están en la
+[guía del motor](engine.md); este borrador no es referencia actual de implementación.
 La revisión se sigue en [#47](https://github.com/lnavarrocarter/fox-framework/issues/47).
 
 Aprobado: valores y valores calculados con `Input::`; sintaxis de funciones

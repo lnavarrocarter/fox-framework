@@ -19,9 +19,9 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Factory independiente, configuración, router HTTP/1.1 | Sí | Endurecimiento/integración H4 |
 | Middleware async, JSON/errores tipados, límites y apagado HTTP | Sí | Controles web/API H4 |
 | CLI para proyectos HTTP Rust | Sí | Build/preview de sitios `.fox` H3 |
-| Parser `.fox`, funciones/helpers, renderizado HTML | No | Motor estático y dinámico H2 |
+| Parser `.fox`, funciones/helpers, renderizado HTML | Rama H2 experimental | [Subconjunto implementado](engine.md), no H2 completo |
 | Layouts, componentes, assets y generación de sitios | No | Composición revisada H2; flujo de sitios H3 |
-| Validación, CORS, rate limiting, OpenAPI | Sin capacidades dedicadas | H4 |
+| Validación HTTP, CORS, rate limiting, OpenAPI | Sin capacidades dedicadas | H4 |
 | Logging | Middleware tracing opcional | Observabilidad ampliada H4 |
 | Autenticación/autorización, adaptadores de datos | No | H5, recuperación progresiva |
 | Streaming/WebSockets, agentes/IA, caché/eventos/plugins | No | H6, contratos separados |
@@ -29,7 +29,7 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Sitio Next.js/Nextra | Retirado | Documentación estática bilingüe y rustdoc |
 
 Los ocho adaptadores de datos, seis de autenticación, paquetes de modelos,
-vectores, telemetría y serverless, plantillas, caché, eventos y plugins/resiliencia
+vectores, telemetría y serverless, caché, eventos y plugins/resiliencia
 siguen sin portarse. Un elemento del roadmap no demuestra implementación.
 
 ## Migrar aplicaciones HTTP
@@ -54,11 +54,12 @@ El renderer histórico sustituía `{{name}}` y `{{object.member}}`. Otros helper
 trataban `Input::`, `$name`, secciones y acciones; el ejemplo histórico mezclaba
 esas formas. Eso no demuestra que hubiera un lenguaje completo integrado.
 
-La alpha Rust no puede renderizar un archivo `.fox` antiguo. H2 debe clasificar
-cada ejemplo como soportado, transformado explícitamente o rechazado.
+No asumir compatibilidad de archivos `.fox` antiguos. H2 rechaza el alias de
+interpolación y directivas ejecutables históricas; clasificar cada ejemplo
+como soportado, transformado explícitamente o rechazado.
 Los cuerpos JavaScript `Exec::` no se traducen ni ejecutan automáticamente.
 Los valores calculados `Input::` siguen la dirección aprobada de funciones
-restringidas; la [sintaxis del borrador](fox-language.md) aún requiere revisión.
+restringidas; ver el [subconjunto implementado](engine.md), no solo el borrador H1.
 
 Renderizado estático y dinámico deben compartir ese contrato desde el primer
 motor. La integración HTTP y comandos de sitios llegan mediante H4/H3.

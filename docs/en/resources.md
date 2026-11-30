@@ -2,10 +2,10 @@
 
 [Guide](index.md) | [Español](../es/resources.md) | [Helpers](helpers.md)
 
-This is approved design for the future `.fox` engine, **not implemented resource
-controls**. The Rust alpha has no template engine. This policy applies to both
-static and dynamic modes; numerical values and the concrete Rust API remain
-pending.
+**Historical H1 design snapshot.** Pending numbers/API statements below record
+the original policy review, not the current H2 implementation. Current defaults,
+accounting and cooperative-control limitations are in the [engine guide](engine.md).
+The policy applies to static and dynamic rendering.
 
 ## Engine ceilings and render isolation
 

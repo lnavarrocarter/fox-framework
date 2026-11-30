@@ -15,9 +15,9 @@ application state; there is no global singleton. `Next` is a one-use middleware
 continuation. See [current source](../../src/lib.rs).
 
 The alpha buffers bodies and responses. It has no streaming, HTTP/2,
-WebSocket, TLS, `.fox` parsing or HTML renderer.
+WebSocket or TLS. H2 adds template compilation/rendering as a separate module.
 
-## Proposed engine architecture
+## Experimental engine architecture
 
 ```text
 .fox source -> parser -> document/expression AST -> semantic checks
@@ -45,8 +45,8 @@ values and must obey their reviewed capability/resource contract.
 
 H2 owns parsing, evaluation, rendering and diagnostics. H3 owns site discovery,
 assets, routes, output confinement and CLI build/preview. H4 owns HTTP renderer
-integration and web/API controls. These are proposed boundaries, not existing
-modules or published Rust APIs.
+integration and web/API controls. The [engine module](engine.md) now implements the first H2 vertical slice;
+the H3/H4 integrations remain future work.
 
 Compilation may cache immutable parsed documents in a future design. Request
 contexts must never leak between renders; output caching is a separate feature.

@@ -2,8 +2,10 @@
 
 [Guide](index.md) | [Español](../es/types.md) | [Input contract](fox-language.md)
 
-These are approved design rules for H2, **not types implemented by the alpha
-template engine**: the alpha has no `.fox` engine.
+**Historical H1 design snapshot.** The rules and pending notes below describe
+the original review, before named records and collection access were approved.
+For the implemented H2 palette and API, use the [engine guide](engine.md).
+The shared JSON vectors remain design data, not an exhaustive executable suite.
 
 ## Type palette
 

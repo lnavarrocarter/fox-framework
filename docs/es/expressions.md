@@ -2,10 +2,10 @@
 
 [Guía](index.md) | [English](../en/expressions.md) | [Inputs](fox-language.md)
 
-Diseño aprobado, **no parser ni evaluador implementados**. La alpha Rust no
-ejecuta `.fox`. Aplica al renderizado estático y dinámico. Contextos HTML,
-acceso a colecciones y API concreta de recursos/helpers todavía requieren
-revisión antes de implementar un motor mínimo completo.
+**Instantánea histórica de diseño H1.** Los pendientes originales siguientes
+preceden a las decisiones finales de colecciones/datos/HTML. La
+[guía del motor](engine.md) describe parser/evaluador y subconjunto implementado.
+El contrato aplica al renderizado estático y dinámico.
 
 ## Operadores y agrupación
 

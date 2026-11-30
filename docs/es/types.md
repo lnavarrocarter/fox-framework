@@ -2,8 +2,10 @@
 
 [Guía](index.md) | [English](../en/types.md) | [Contrato Input](fox-language.md)
 
-Son reglas de diseño aprobadas para H2, **no tipos implementados por el motor
-de la alpha**: todavía no existe un motor `.fox`.
+**Instantánea histórica de diseño H1.** Reglas y pendientes siguientes describen
+la revisión original, anterior a aprobar registros y acceso a colecciones.
+Para paleta/API implementadas en H2, ver la [guía del motor](engine.md).
+Los vectores JSON siguen siendo datos de diseño, no una suite ejecutable exhaustiva.
 
 ## Paleta de tipos
 

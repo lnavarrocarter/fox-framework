@@ -2,9 +2,9 @@
 
 [Guía](index.md) | [English](../en/helpers.md) | [Tipos](types.md)
 
-Es un contrato de diseño aprobado para H2, **no un registro ni una API Rust
-implementados**. La alpha no tiene motor `.fox`. Nombres y firmas siguientes
-son ejemplos, no helpers distribuidos.
+**Instantánea histórica de diseño H1.** Los pendientes de API/recursos siguientes
+registran la revisión original. La [guía del motor](engine.md) describe registro
+y API concretos de H2. Los ejemplos no son helpers incorporados.
 
 ## Registro e identidad
 

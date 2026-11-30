@@ -15,9 +15,10 @@ Los closures capturan el estado; no existe singleton global. `Next` es una
 continuación de middleware de un solo uso. Ver [código actual](../../src/lib.rs).
 
 La alpha almacena cuerpos y respuestas completos en memoria. No incluye
-streaming, HTTP/2, WebSocket, TLS, parser `.fox` ni renderer HTML.
+streaming, HTTP/2, WebSocket ni TLS. H2 añade compilación/renderizado de
+plantillas como módulo separado.
 
-## Arquitectura propuesta del motor
+## Arquitectura experimental del motor
 
 ```text
 fuente .fox -> parser -> AST de documento/expresiones -> validación semántica
@@ -45,8 +46,8 @@ explícitos y deben cumplir su contrato revisado de capacidades y recursos.
 
 H2 comprende parsing, evaluación, renderizado y diagnósticos. H3 comprende
 descubrimiento del sitio, assets, rutas, aislamiento de salida y CLI build/preview.
-H4 comprende integración HTTP y controles web/API. Son límites propuestos,
-no módulos existentes ni APIs Rust publicadas.
+H4 comprende integración HTTP y controles web/API. El [módulo del motor](engine.md)
+implementa la primera entrega vertical H2; las integraciones H3/H4 son futuras.
 
 Un diseño futuro puede cachear documentos parseados inmutables. Los contextos
 por solicitud nunca deben filtrarse entre renders; cachear respuestas es otra

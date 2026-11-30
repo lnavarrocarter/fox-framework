@@ -19,9 +19,9 @@ does not merge it, publish a crate or close historical npm updates.
 | Independent factory, configuration, HTTP/1.1 router | Yes | H4 hardening/integration |
 | Async middleware, typed JSON/errors, HTTP limits/drain | Yes | H4 web/API controls |
 | Rust HTTP-project CLI | Yes | H3 `.fox` site build/preview |
-| `.fox` parser, functions/helpers, HTML rendering | No | H2 static and dynamic engine |
+| `.fox` parser, functions/helpers, HTML rendering | Experimental H2 branch | [Implemented subset](engine.md), no complete H2 claim |
 | Layouts, components, assets and site generation | No | H2 reviewed composition; H3 site workflow |
-| Validation, CORS, rate limiting, OpenAPI | No dedicated features | H4 |
+| HTTP validation, CORS, rate limiting, OpenAPI | No dedicated features | H4 |
 | Logging | Optional tracing middleware | H4 broader observability |
 | Authentication/authorization, database adapters | No | H5, selected progressively |
 | Streaming/WebSockets, agents/AI, cache/events/plugins | No | H6, separate contracts |
@@ -29,7 +29,7 @@ does not merge it, publish a crate or close historical npm updates.
 | Next.js/Nextra website | Removed | Bilingual static docs and rustdoc |
 
 The former eight DB and six auth adapters, model/vector/telemetry/serverless
-packages, templates, cache, events and plugin/resilience integrations remain
+packages, cache, events and plugin/resilience integrations remain
 unported. A roadmap item is not implementation evidence.
 
 ## HTTP application migration
@@ -54,11 +54,12 @@ Separate helpers handled `Input::`, `$name`, sections and legacy actions;
 the historical sample mixed those forms. This is not evidence that a single
 complete language was integrated.
 
-Do not feed an old `.fox` file to the Rust alpha: it cannot render it. H2 must
-classify each historical sample as supported, explicitly transformed or rejected.
+Do not assume old `.fox` files are compatible. The H2 engine rejects the
+legacy interpolation alias and executable directives; classify each sample
+as supported, explicitly transformed or rejected.
 No JavaScript `Exec::` body is automatically translated or executed.
 `Input::` computed values use the approved restricted-function direction;
-the exact [draft syntax](fox-language.md) still needs review.
+see the current [implemented subset](engine.md), not only the H1 draft.
 
 Static and dynamic rendering must share that contract from the first engine.
 HTTP integration and full site commands arrive through H4/H3 respectively.

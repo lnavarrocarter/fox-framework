@@ -2,10 +2,10 @@
 
 [Guide](index.md) | [Español](../es/expressions.md) | [Inputs](fox-language.md)
 
-Approved design, **not an implemented parser or evaluator**. The Rust alpha
-cannot execute `.fox`. This contract applies to static and dynamic rendering.
-HTML contexts, collection access and the concrete resource/helper API still
-need review before a complete minimum engine can be implemented.
+**Historical H1 design snapshot.** The original pending items below predate
+the final collection/data/HTML decisions. The [engine guide](engine.md)
+describes the implemented parser/evaluator and current supported subset.
+This contract applies to static and dynamic rendering.
 
 ## Operators and grouping
 

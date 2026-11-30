@@ -5,8 +5,9 @@
 ## Status
 
 This is a design model and implementation checklist, **not an audit,
-certification or claim that the proposed engine is secure**. No `.fox` engine
-exists in the Rust alpha. Track requirements in
+certification or claim that the engine is secure**. The first
+[experimental implementation](engine.md) is not a native-code sandbox or HTML
+sanitizer. Track requirements in
 [#48](https://github.com/lnavarrocarter/fox-framework/issues/48).
 
 Current HTTP controls include buffered-body/concurrency limits, deadlines,

@@ -5,8 +5,9 @@
 ## Estado
 
 Este es un modelo de diseño y una lista de requisitos, **no una auditoría,
-certificación ni afirmación de que el motor propuesto sea seguro**. La alpha
-Rust no tiene motor `.fox`. Seguimiento en
+certificación ni afirmación de que el motor sea seguro**. La primera
+[implementación experimental](engine.md) no es un sandbox nativo ni sanitizador
+HTML. Seguimiento en
 [#48](https://github.com/lnavarrocarter/fox-framework/issues/48).
 
 HTTP ya dispone de límites de cuerpos/conexiones, plazos, apagado acotado,

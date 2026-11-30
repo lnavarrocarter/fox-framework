@@ -21,7 +21,9 @@ necesita todas las integraciones históricas: H7 valida el alcance acordado de H
 - El primer motor debe admitir compilación estática y renderizado dinámico.
 - Documentación en español e inglés; código e identificadores públicos en inglés.
 
-Estas decisiones de lenguaje y renderizado **no están implementadas en la alpha**.
+El [motor H2 experimental](engine.md) implementa la primera entrega vertical,
+con contratos procesables para generación externa de contenido con IA.
+No se afirman proveedores de modelos, publicación autónoma ni conformidad H2 completa.
 
 ## Límites
 
