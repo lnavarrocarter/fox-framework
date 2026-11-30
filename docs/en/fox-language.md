@@ -11,8 +11,9 @@ Approved: `Input::` values and pure computed values; JavaScript-like function
 syntax rather than full JavaScript; registered Rust helpers; static compilation
 and dynamic rendering from the first engine.
 
-The Input binding rules and [type contract](types.md) are approved design decisions. Full grammar,
-concrete helper APIs/resource limits, HTML contexts and composition still require
+Input bindings, [types](types.md) and [expressions/dependencies](expressions.md)
+are approved design decisions. Full document/type grammar,
+concrete helper APIs/resource values, HTML contexts and composition still require
 review. Neither approval nor the conformance data means an engine exists.
 H2 must freeze a reviewed version before implementation.
 
@@ -71,17 +72,19 @@ Input::block: string = () => { return inputs.title; };
 Input::label: string = () => inputs.subtitle ?? "Fox";
 ```
 
-Computed values are evaluated once per render, not cached across users or
-contexts. Evaluation scheduling and dependency-order diagnostics remain to be
-specified; a new render must not reuse another render's resolved inputs.
+Computed inputs cannot have `?`; nullable results must explicitly use `T | null`.
+On a successful render, all calculations run once, including unused ones:
+dependencies first, then source order among ready calculations. Validate
+bindings/defaults before calculations; stop at the first failure. Never reuse
+another render's resolved inputs. See [evaluation rules](expressions.md).
 
 `left ?? right` evaluates the right side only if the left side is Missing or
 null. It preserves `false`, `0` and `""`. Retained non-null/non-Missing left
 values and the right result must satisfy the declared result type; discarded
 Missing/null states do not contribute to that type. Coalescing does not hide
 an unknown reference or invalid external value.
-Operator precedence and associativity remain review items; approved numeric
-rules are in the [type contract](types.md).
+`+` binds more tightly than `??`; both associate to the left. Grouping
+parentheses are supported. Approved numeric rules are in the [type contract](types.md).
 
 ## Proposed document integration
 
@@ -112,14 +115,17 @@ Input::title: string = () => { return helpers.upper(data.site.title); };
 be explicitly registered, named and documented before the engine accepts it.
 Registration, typed signatures, namespaced calls, versioning and cooperative
 execution follow the [approved helper contract](helpers.md).
-The proposal resolves input dependencies before rendering and rejects cycles,
-duplicate declarations, missing bindings and unknown references.
+The approved dependency contract permits forward references, validates all
+references/types before evaluation, and rejects cycles even through skipped
+branches. Duplicate declarations, missing required bindings and unknown
+references are errors.
 
-## Remaining function-subset proposals
+## Function subset and remaining grammar
 
 The block form contains one `return expression;`; the short form contains one
-expression. Proposed expressions also include literals, explicit data/input
-references and registered helper calls. Typed `+` is approved for two strings
+expression. Approved expressions include scalar literals, input references,
+registered helper calls, `+`, `??` and parentheses; the `data` root/member
+schema remains proposed. Typed `+` is approved for two strings
 or two numbers, without coercion and with finite numeric results. Binary64
 precision and scalar formatting follow the [type contract](types.md);
 exact exponent notation remains a review item.
@@ -135,15 +141,22 @@ Grammar sketch, incomplete until review:
 ```text
 declaration := "Input::" identifier ["?"] ":" type ["=" initializer] ";"
 initializer := literal | "() =>" expression | "() => { return" expression "; }"
-expression  := literal | reference | helper_call | expression "+" expression | expression "??" expression
+expression  := coalescing
+coalescing  := addition ("??" addition)*
+addition    := primary ("+" primary)*
+primary     := literal | reference | helper_call | "(" expression ")"
 reference   := ("data" | "inputs") "." identifier ("." identifier)*
 helper_call := "helpers." identifier ("." identifier)* "(" [expression ("," expression)*] ")"
 ```
 
-Operator precedence, escapes, numeric literals, identifiers, member lookup and
-error locations must be finalized in fixtures. Whether `?` may annotate computed
-inputs and the complete lexical type grammar also remain review items. The sketch is not a
-claim that those details are already complete.
+This sketch must additionally reject `?` on a computed initializer. Identifiers
+are case-sensitive ASCII; scalar literals use JSON strings/escapes, finite JSON
+numbers and `true`/`false`/`null`, without comments, single-quoted expression
+strings or backticks. See [lexical rules and cases](expressions.md).
+The `data`/nested-member production remains proposed, not approved by the
+expression rules. Reserved names, document/whitespace boundaries, Unicode escape
+edge cases, collection literals, full type grammar and diagnostic locations
+still need fixtures. The sketch does not claim a complete parser specification.
 
 ## Proposed rendering rules
 

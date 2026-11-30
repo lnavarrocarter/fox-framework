@@ -97,8 +97,9 @@ HTTP integration must sanitize client-visible errors; paths, argument data and
 native implementation details are not automatically safe to expose. Exact
 error types and diagnostic formatting remain pending.
 
-Memoization, eager/lazy scheduling outside defined short-circuiting, registry
-fingerprints and cross-engine caching are not approved by this contract.
+The [expression contract](expressions.md) defines calculation scheduling and
+left-to-right argument evaluation, preserving `??` short-circuiting.
+Memoization, registry fingerprints and cross-engine caching are not approved.
 Never reuse another render's resolved inputs or request-specific state.
 
 ## Conformance and remaining work

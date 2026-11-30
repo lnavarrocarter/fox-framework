@@ -35,7 +35,9 @@ un PR. La gramática propuesta requiere decisiones explícitas antes de H2.
 ## Revisión antes de implementar
 
 Bindings/null/opcionales y la [paleta de tipos](types.md) están aprobados.
-Fijar literales/escapes/precedencia, notación numérica exacta,
+El [contrato de expresiones/dependencias](expressions.md) aprueba léxico escalar,
+precedencia, referencias posteriores, rechazo estático de ciclos y orden
+determinista de cálculos. Fijar fronteras léxicas restantes, notación numérica exacta,
 API/formato de versión/presupuestos concretos de helpers, alias y `$` literal, reglas de contexto
 HTML y composición. Definir fixtures de equivalencia estática/dinámica.
 Registrar cambios aceptados en ambos idiomas antes de implementarlos.

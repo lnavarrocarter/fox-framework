@@ -13,6 +13,7 @@ compilation and dynamic rendering planned from the first engine. The current
 - [Architecture: current and proposed](architecture.md)
 - [Fox language: proposed specification](fox-language.md)
 - [Approved type contract](types.md)
+- [Approved expressions and dependency contract](expressions.md)
 - [Approved Rust helper contract](helpers.md)
 - [Approved resource policy](resources.md)
 - [Security model and implementation requirements](security.md)

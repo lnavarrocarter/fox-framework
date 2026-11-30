@@ -67,3 +67,21 @@ Exhaustion/cancellation stops rendering with typed, sanitized diagnostics;
 no truncation or partial-success fallback. Deadlines are additional protection,
 not forced native preemption. Numerical defaults, exact units/costs, compilation
 accounting, checkpoint frequency and Rust API remain unapproved.
+
+## Expressions and implementation gate
+
+The owner chose to finish pending minimum-engine contracts before starting
+implementation, rather than implement a separate typed core first.
+
+Approved + and ?? with grouping; + has higher precedence, both associate left.
+ASCII case-sensitive identifiers, JSON scalar literals/escapes and finite
+binary64 numbers; no comments, single-quoted expression strings or backticks.
+Computed inputs cannot use ?. Forward references are allowed, but all
+references/types and every dependency cycle are checked statically, even in
+skipped branches. Bindings/defaults are validated before calculations.
+
+On successful renders, all calculations run once, dependencies first and
+source order among the currently ready set. Arguments and + operands evaluate
+left to right; ?? short-circuits and the first failure stops the render.
+Mock traces belong to future test instrumentation, not mutable helper behavior.
+Remaining contracts still gate engine implementation.

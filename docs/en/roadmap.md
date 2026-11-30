@@ -34,7 +34,9 @@ a PR. Proposed grammar remains subject to explicit decisions before H2.
 ## Review before implementation
 
 Binding/null/optional rules and the [type palette](types.md) are approved.
-Finalize literals/escaping/precedence, exact numeric notation,
+The [expression/dependency contract](expressions.md) approves scalar lexical
+rules, precedence, forward references, static cycle rejection and deterministic
+calculation order. Finalize remaining lexical boundaries, exact numeric notation,
 concrete helper APIs/version format/resource budgets, alias and literal-dollar compatibility,
 HTML context rules, and composition syntax. Define static/dynamic equivalence
 fixtures. Record accepted changes in both languages before implementing them.

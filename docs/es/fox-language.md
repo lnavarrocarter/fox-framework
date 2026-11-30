@@ -11,8 +11,9 @@ Aprobado: valores y valores calculados con `Input::`; sintaxis de funciones
 similar a JavaScript, no JavaScript completo; helpers Rust registrados;
 compilación estática y renderizado dinámico desde el primer motor.
 
-Las reglas de bindings Input y el [contrato de tipos](types.md) ya son decisiones
-aprobadas. Gramática completa, API/recursos concretos de helpers, contextos HTML y composición
+Bindings Input, [tipos](types.md) y [expresiones/dependencias](expressions.md)
+son decisiones aprobadas. Gramática completa de documento/tipos,
+API/cifras concretas de recursos de helpers, contextos HTML y composición
 siguen pendientes. Ni aprobación ni datos de conformidad implican un motor
 existente. H2 debe fijar una versión revisada antes de implementar.
 
@@ -71,17 +72,19 @@ Input::block: string = () => { return inputs.title; };
 Input::label: string = () => inputs.subtitle ?? "Fox";
 ```
 
-Los cálculos se evalúan una vez por render, sin caché entre usuarios o
-contextos. El momento de evaluación y diagnósticos de orden/dependencias
-siguen pendientes; un render nuevo no reutiliza inputs resueltos de otro.
+Los calculados no admiten `?`; los resultados nullable declaran `T | null`.
+En un render exitoso, todos los cálculos se ejecutan una vez, también los no
+usados: dependencias primero y orden de fuente entre los disponibles.
+Validar bindings/defaults antes de calcular y detenerse al primer fallo.
+No reutilizar inputs resueltos de otro render. Ver [evaluación](expressions.md).
 
 `left ?? right` evalúa la derecha solo cuando la izquierda es Missing o null.
 Conserva `false`, `0` y `""`. Los valores conservados de la izquierda y el
 resultado derecho deben cumplir el tipo declarado; Missing/null descartados
 no contribuyen al tipo del resultado. La coalescencia no oculta referencias
 desconocidas ni datos externos inválidos.
-Precedencia y asociatividad siguen pendientes; las reglas numéricas aprobadas
-están en el [contrato de tipos](types.md).
+`+` tiene mayor precedencia que `??`; ambos asocian a la izquierda. Se admiten
+paréntesis de agrupación. Las reglas numéricas están en el [contrato de tipos](types.md).
 
 ## Integración de documento propuesta
 
@@ -111,14 +114,16 @@ Input::title: string = () => { return helpers.upper(data.site.title); };
 `helpers.upper` es ilustrativo: no es un helper existente. Un helper debe
 registrarse, nombrarse y documentarse antes de aceptarlo.
 Registro, firmas tipadas, namespaces, versiones y ejecución cooperativa siguen
-el [contrato aprobado de helpers](helpers.md). Se propone resolver
-dependencias de inputs antes de renderizar y rechazar ciclos, declaraciones
-duplicadas, bindings faltantes y referencias desconocidas.
+el [contrato aprobado de helpers](helpers.md). Las dependencias aprobadas
+admiten referencias posteriores, validan todas las referencias/tipos antes de
+evaluar y rechazan ciclos incluso por ramas descartadas. Declaraciones duplicadas,
+bindings requeridos faltantes y referencias desconocidas son errores.
 
-## Propuestas restantes del subconjunto de funciones
+## Subconjunto de funciones y gramática pendiente
 
 El bloque contiene un único `return expression;`; la forma corta, una expresión.
-Se proponen además literales, referencias explícitas y helpers registrados.
+Se aprueban literales escalares, referencias a inputs, helpers registrados,
+`+`, `??` y paréntesis; el esquema de raíz/miembros de `data` sigue propuesto.
 Se aprueba `+` entre dos strings o dos números, sin coerción y con resultado
 numérico finito. Precisión binary64 y formato de escalares siguen el
 [contrato de tipos](types.md); la notación exacta de exponentes queda pendiente.
@@ -134,15 +139,22 @@ Esbozo gramatical, incompleto hasta revisión:
 ```text
 declaration := "Input::" identifier ["?"] ":" type ["=" initializer] ";"
 initializer := literal | "() =>" expression | "() => { return" expression "; }"
-expression  := literal | reference | helper_call | expression "+" expression | expression "??" expression
+expression  := coalescing
+coalescing  := addition ("??" addition)*
+addition    := primary ("+" primary)*
+primary     := literal | reference | helper_call | "(" expression ")"
 reference   := ("data" | "inputs") "." identifier ("." identifier)*
 helper_call := "helpers." identifier ("." identifier)* "(" [expression ("," expression)*] ")"
 ```
 
-Precedencia, escapes, literales numéricos, identificadores, miembros y ubicaciones
-de errores deben fijarse mediante fixtures. También siguen pendientes `?` sobre
-inputs calculados y la gramática léxica completa de tipos. El esbozo no afirma que
-esos detalles estén completos.
+El esbozo además debe rechazar `?` con inicializador calculado. Los
+identificadores son ASCII y distinguen mayúsculas; escalares con strings/escapes
+JSON, números JSON finitos y `true`/`false`/`null`, sin comentarios, strings de
+expresión entre comillas simples ni backticks. Ver [reglas y casos](expressions.md).
+La producción de `data`/miembros anidados sigue propuesta, no aprobada por las
+expresiones. Nombres reservados, fronteras documento/whitespace, casos extremos
+de escapes Unicode, literales de colección, gramática completa de tipos y
+ubicaciones de error requieren fixtures. No es una especificación completa del parser.
 
 ## Reglas de renderizado propuestas
 

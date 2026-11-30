@@ -94,8 +94,9 @@ La integración HTTP debe sanitizar errores al cliente; rutas, argumentos y
 detalles nativos no son automáticamente seguros para exponer. Tipos exactos
 de error y formato de diagnósticos siguen pendientes.
 
-Este contrato no aprueba memoización, evaluación eager/lazy fuera del
-cortocircuito definido, fingerprints ni caché entre motores. Nunca reutilizar
+El [contrato de expresiones](expressions.md) fija el orden de cálculos y
+argumentos de izquierda a derecha, conservando el cortocircuito de `??`.
+No se aprueban memoización, fingerprints ni caché entre motores. Nunca reutilizar
 inputs resueltos o estado específico de otro render.
 
 ## Conformidad y trabajo pendiente

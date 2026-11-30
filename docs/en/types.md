@@ -60,7 +60,9 @@ including boolean, null and Missing, fail without coercion.
 Both external values and function results are type-checked; a default or `??`
 does not hide invalid data.
 
-The other arithmetic operators and expression precedence remain unapproved.
+The [expression contract](expressions.md) fixes `+` above `??`, both
+left-associative, with parentheses for grouping. Other arithmetic operators
+remain outside the approved subset.
 
 ## Direct scalar interpolation
 
@@ -86,6 +88,6 @@ or running evaluator. Non-finite values cannot be written in valid JSON; their
 vectors use an explicitly tagged input representation for a future harness.
 This metadata is not an accepted `.fox` input format.
 
-Pending contracts: exact grammar/number notation, collection access, helper
-signatures/budgets, expression scheduling and contextual HTML rendering.
+Pending contracts: remaining grammar/number notation, collection access,
+concrete helper API/resource accounting and contextual HTML rendering.
 The same accepted types must apply to static and dynamic rendering.

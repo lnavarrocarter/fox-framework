@@ -60,7 +60,9 @@ null o Missing, produce error sin coerciones.
 Valores externos y resultados se validan; un default o `??` no ocultan datos
 inválidos.
 
-Los demás operadores aritméticos y la precedencia siguen sin aprobarse.
+El [contrato de expresiones](expressions.md) fija `+` por encima de `??`,
+ambos asociativos a la izquierda, con paréntesis para agrupar. Los demás
+operadores aritméticos quedan fuera del subconjunto aprobado.
 
 ## Interpolación directa de escalares
 
@@ -85,6 +87,6 @@ no un parser ni un evaluador ejecutándose. Los no finitos no se representan en
 JSON válido; sus vectores usan una representación etiquetada para un futuro
 harness. Ese metadato no es un formato de entrada `.fox` aceptado.
 
-Pendientes: gramática/notación numérica, acceso a colecciones, firmas y
-presupuestos de helpers, orden de evaluación y renderizado HTML contextual.
+Pendientes: gramática restante/notación numérica, acceso a colecciones,
+API concreta de helpers/contabilidad de recursos y renderizado HTML contextual.
 Los mismos tipos deben aplicarse en modo estático y dinámico.
