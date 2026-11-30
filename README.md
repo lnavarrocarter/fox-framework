@@ -8,6 +8,16 @@ Fox owns its router, middleware pipeline and server lifecycle. Hyper supplies
 HTTP/1.1 protocol handling and Tokio supplies asynchronous I/O. No Axum, Actix
 or other HTTP application framework is used.
 
+The roadmap centers on `.fox` websites with both static compilation and dynamic
+rendering from the first engine. `Input::` values and pure JavaScript-like
+functions with registered Rust helpers are an approved direction, **not an
+implemented language**. Full JavaScript evaluation is not planned.
+
+[English guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/index.md) |
+[Guía en español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/index.md) |
+[Roadmap](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/roadmap.md) |
+[Contrato `.fox`](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/fox-language.md)
+
 ## Run from source
 
 Install Rust with rustup, then:
@@ -97,13 +107,21 @@ cargo test --all-targets --locked
 cargo test --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --lib --locked
 cargo doc --no-deps --lib --open
+python3 scripts/docs.py check
+python3 -m unittest discover -s scripts -p 'test_*.py'
+RUSTDOCFLAGS="-D warnings" python3 scripts/docs.py build
 ```
 
-See the [migration guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/migration.md),
-[architecture](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/architecture/overview.md)
+Open `target/doc/index.html` after the Python build for English/Spanish guides
+and API navigation. Python 3 uses only its standard library; rustdoc renders
+the Markdown. Checks cover counterpart files and local links, not semantic
+translation accuracy or execution of proposed `.fox` samples.
+
+See the [migration guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/migration.md),
+[architecture](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/architecture.md)
 and [contributing guide](https://github.com/lnavarrocarter/fox-framework/blob/main/CONTRIBUTING.md).
-The documentation workflow builds rustdoc on PRs and deploys static pages only
-after a push to `main` or a manual run on `main`.
+The documentation workflow builds paired guides and rustdoc on PRs and deploys
+static pages only after a push to `main` or a manual run on `main`.
 
 MIT licensed. Historical TypeScript sources are available in Git history at
 `fd888a62bd762a986094cfb9b9ca9a216034a3c0`.

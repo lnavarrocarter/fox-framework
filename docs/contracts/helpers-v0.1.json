@@ -1,0 +1,28 @@
+{
+  "format_version": 1,
+  "status": "design_vectors_not_executable_alpha_tests",
+  "modes": ["static", "dynamic"],
+  "scope": "Helper registry/call semantics. Mock behaviors and budget states are future-harness metadata, not implementation APIs.",
+  "cases": [
+    {"id": "simple_name", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string", "behavior": "identity"}], "call": {"name": "echo", "arguments": ["Fox"]}, "expected": {"kind": "value", "value": "Fox"}},
+    {"id": "namespaced_name", "registry": [{"name": "text.echo", "version": "1", "parameters": ["string"], "returns": "string", "behavior": "identity"}], "call": {"name": "text.echo", "arguments": ["Fox"]}, "expected": {"kind": "value", "value": "Fox"}},
+    {"id": "unknown_name", "registry": [], "call": {"name": "text.echo", "arguments": ["Fox"]}, "expected": {"kind": "error", "category": "unknown_helper"}},
+    {"id": "duplicate_name_same_version", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string"}, {"name": "echo", "version": "1", "parameters": ["string"], "returns": "string"}], "expected": {"kind": "error", "category": "duplicate_helper"}},
+    {"id": "duplicate_name_different_version", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string"}, {"name": "echo", "version": "2", "parameters": ["string"], "returns": "string"}], "expected": {"kind": "error", "category": "duplicate_helper"}},
+    {"id": "overload_not_allowed", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string"}, {"name": "echo", "version": "1", "parameters": ["number"], "returns": "number"}], "expected": {"kind": "error", "category": "duplicate_helper"}},
+    {"id": "wrong_arity", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string", "behavior": "identity"}], "call": {"name": "echo", "arguments": []}, "expected": {"kind": "error", "category": "arity_mismatch"}},
+    {"id": "no_argument_coercion", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string", "behavior": "identity"}], "call": {"name": "echo", "arguments": [1]}, "expected": {"kind": "error", "category": "type_mismatch"}},
+    {"id": "nested_arguments_checked", "registry": [{"name": "echo", "version": "1", "parameters": ["map<string[]>"], "returns": "map<string[]>", "behavior": "identity"}], "call": {"name": "echo", "arguments": [{"tags": ["Fox", 1]}]}, "expected": {"kind": "error", "category": "type_mismatch"}},
+    {"id": "return_checked", "registry": [{"name": "bad", "version": "1", "parameters": [], "returns": "string", "behavior": {"constant": 1}}], "call": {"name": "bad", "arguments": []}, "expected": {"kind": "error", "category": "return_type_mismatch"}},
+    {"id": "nullable_return", "registry": [{"name": "optional", "version": "1", "parameters": [], "returns": "string | null", "behavior": {"constant": null}}], "call": {"name": "optional", "arguments": []}, "expected": {"kind": "value", "value": null}},
+    {"id": "null_not_allowed_by_nonnullable_return", "registry": [{"name": "bad", "version": "1", "parameters": [], "returns": "string", "behavior": {"constant": null}}], "call": {"name": "bad", "arguments": []}, "expected": {"kind": "error", "category": "return_type_mismatch"}},
+    {"id": "nullable_argument", "registry": [{"name": "optional", "version": "1", "parameters": ["string | null"], "returns": "string | null", "behavior": "identity"}], "call": {"name": "optional", "arguments": [null]}, "expected": {"kind": "value", "value": null}},
+    {"id": "missing_is_not_nullable_argument", "registry": [{"name": "optional", "version": "1", "parameters": ["string | null"], "returns": "string | null", "behavior": "identity"}], "call": {"name": "optional", "arguments": [{"harness_state": "Missing"}]}, "expected": {"kind": "error", "category": "missing_argument_value"}},
+    {"id": "helper_failure_not_coalesced", "registry": [{"name": "fail", "version": "1", "parameters": [], "returns": "string | null", "behavior": "typed_failure"}], "expression": "helpers.fail() ?? \"fallback\"", "expected": {"kind": "error", "category": "helper_failure"}},
+    {"id": "null_value_coalesced", "registry": [{"name": "optional", "version": "1", "parameters": [], "returns": "string | null", "behavior": {"constant": null}}], "expression": "helpers.optional() ?? \"fallback\"", "expected": {"kind": "value", "value": "fallback"}},
+    {"id": "unselected_call_not_executed", "registry": [{"name": "fail", "version": "1", "parameters": [], "returns": "string", "behavior": "typed_failure"}], "expression": "\"Fox\" ?? helpers.fail()", "expected": {"kind": "value", "value": "Fox", "helper_call_count": 0}},
+    {"id": "unselected_unknown_name_still_invalid", "registry": [], "expression": "\"Fox\" ?? helpers.unknown()", "expected": {"kind": "error", "category": "unknown_helper"}},
+    {"id": "exhausted_budget", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string", "behavior": "identity"}], "call": {"name": "echo", "arguments": ["Fox"]}, "budget": {"harness_state": "exhausted"}, "expected": {"kind": "error", "category": "budget_exhausted"}},
+    {"id": "registry_frozen", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string"}], "attempt": "register_after_engine_construction", "expected": {"kind": "error", "category": "registry_immutable"}}
+  ]
+}

@@ -1,0 +1,140 @@
+{
+  "format_version": 1,
+  "status": "design_vectors_not_executable_alpha_tests",
+  "scope": "approved Input binding semantics; source grammar and diagnostic names are not a complete engine specification",
+  "modes": ["static", "dynamic"],
+  "cases": [
+    {
+      "id": "required_missing",
+      "source": "Input::title: string;",
+      "bindings": {},
+      "expected": {"kind": "error", "category": "missing_required"}
+    },
+    {
+      "id": "required_present",
+      "source": "Input::title: string;",
+      "bindings": {"title": "Fox"},
+      "expected": {"kind": "bindings", "values": {"title": "Fox"}, "missing": []}
+    },
+    {
+      "id": "literal_default_used",
+      "source": "Input::title: string = \"Fox\";",
+      "bindings": {},
+      "expected": {"kind": "bindings", "values": {"title": "Fox"}, "missing": []}
+    },
+    {
+      "id": "literal_default_overridden",
+      "source": "Input::title: string = \"Fox\";",
+      "bindings": {"title": "Site"},
+      "expected": {"kind": "bindings", "values": {"title": "Site"}, "missing": []}
+    },
+    {
+      "id": "empty_string_does_not_trigger_default",
+      "source": "Input::title: string = \"Fox\";",
+      "bindings": {"title": ""},
+      "expected": {"kind": "bindings", "values": {"title": ""}, "missing": []}
+    },
+    {
+      "id": "false_does_not_hide_type_error_with_default",
+      "source": "Input::title: string = \"Fox\";",
+      "bindings": {"title": false},
+      "expected": {"kind": "error", "category": "type_mismatch"}
+    },
+    {
+      "id": "zero_does_not_hide_type_error_with_default",
+      "source": "Input::title: string = \"Fox\";",
+      "bindings": {"title": 0},
+      "expected": {"kind": "error", "category": "type_mismatch"}
+    },
+    {
+      "id": "nullable_is_still_required",
+      "source": "Input::description: string | null;",
+      "bindings": {},
+      "expected": {"kind": "error", "category": "missing_required"}
+    },
+    {
+      "id": "nullable_null_renders_empty",
+      "source": "Input::description: string | null;",
+      "bindings": {"description": null},
+      "expected": {"kind": "bindings", "values": {"description": null}, "missing": [], "direct_text": {"description": ""}}
+    },
+    {
+      "id": "null_does_not_trigger_literal_default",
+      "source": "Input::description: string | null = \"Fox\";",
+      "bindings": {"description": null},
+      "expected": {"kind": "bindings", "values": {"description": null}, "missing": [], "direct_text": {"description": ""}}
+    },
+    {
+      "id": "nonnullable_null_is_an_error",
+      "source": "Input::title: string = \"Fox\";",
+      "bindings": {"title": null},
+      "expected": {"kind": "error", "category": "type_mismatch"}
+    },
+    {
+      "id": "optional_missing_is_not_null",
+      "source": "Input::subtitle?: string;",
+      "bindings": {},
+      "expected": {"kind": "bindings", "values": {}, "missing": ["subtitle"], "direct_text": {"subtitle": ""}}
+    },
+    {
+      "id": "optional_is_not_implicitly_nullable",
+      "source": "Input::subtitle?: string;",
+      "bindings": {"subtitle": null},
+      "expected": {"kind": "error", "category": "type_mismatch"}
+    },
+    {
+      "id": "optional_default_precedes_missing",
+      "source": "Input::subtitle?: string = \"Fox\";",
+      "bindings": {},
+      "expected": {"kind": "bindings", "values": {"subtitle": "Fox"}, "missing": []}
+    },
+    {
+      "id": "short_arrow_computes_a_value",
+      "source": "Input::title: string; Input::heading: string = () => inputs.title;",
+      "bindings": {"title": "Fox"},
+      "expected": {"kind": "bindings", "values": {"title": "Fox", "heading": "Fox"}, "missing": []}
+    },
+    {
+      "id": "block_arrow_computes_the_same_value",
+      "source": "Input::title: string; Input::heading: string = () => { return inputs.title; };",
+      "bindings": {"title": "Fox"},
+      "expected": {"kind": "bindings", "values": {"title": "Fox", "heading": "Fox"}, "missing": []}
+    },
+    {
+      "id": "computed_override_is_rejected",
+      "source": "Input::heading: string = () => \"Fox\";",
+      "bindings": {"heading": "Override"},
+      "expected": {"kind": "error", "category": "computed_override"}
+    },
+    {
+      "id": "coalesce_missing",
+      "source": "Input::subtitle?: string; Input::heading: string = () => inputs.subtitle ?? \"Fox\";",
+      "bindings": {},
+      "expected": {"kind": "bindings", "values": {"heading": "Fox"}, "missing": ["subtitle"]}
+    },
+    {
+      "id": "coalesce_null",
+      "source": "Input::subtitle: string | null; Input::heading: string = () => inputs.subtitle ?? \"Fox\";",
+      "bindings": {"subtitle": null},
+      "expected": {"kind": "bindings", "values": {"subtitle": null, "heading": "Fox"}, "missing": []}
+    },
+    {
+      "id": "coalesce_preserves_empty_string",
+      "source": "Input::subtitle?: string; Input::heading: string = () => inputs.subtitle ?? \"Fox\";",
+      "bindings": {"subtitle": ""},
+      "expected": {"kind": "bindings", "values": {"subtitle": "", "heading": ""}, "missing": []}
+    },
+    {
+      "id": "coalesce_does_not_hide_invalid_binding",
+      "source": "Input::subtitle?: string; Input::heading: string = () => inputs.subtitle ?? \"Fox\";",
+      "bindings": {"subtitle": false},
+      "expected": {"kind": "error", "category": "type_mismatch"}
+    },
+    {
+      "id": "computed_result_must_match_type",
+      "source": "Input::heading: string = () => null;",
+      "bindings": {},
+      "expected": {"kind": "error", "category": "type_mismatch"}
+    }
+  ]
+}

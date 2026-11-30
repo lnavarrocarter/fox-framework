@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, migration/rust-framework]
   workflow_dispatch:
 
 permissions:
@@ -20,6 +20,15 @@ jobs:
         run: rustup show
       - name: Formatting
         run: cargo fmt --all -- --check
+      - name: Bilingual documentation checks
+        run: |
+          python3 scripts/docs.py check
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 -m json.tool docs/contracts/inputs-v0.1.json > /dev/null
+          python3 -m json.tool docs/contracts/types-v0.1.json > /dev/null
+          python3 -m json.tool docs/contracts/helpers-v0.1.json > /dev/null
+          python3 -m json.tool docs/contracts/resources-v0.1.json > /dev/null
+          python3 -m json.tool docs/contracts/expressions-v0.1.json > /dev/null
       - name: Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Tests and generated project validation
