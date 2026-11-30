@@ -1,0 +1,65 @@
+# Web documents, with a Rust core.
+
+<p class="eyebrow">Fox Framework / Experimental</p>
+
+Build around typed `.fox` templates, explicit data and a shared renderer.
+Keep AI content generation outside the engine, where the application can
+review and validate it.
+
+<div class="actions">
+<a class="button primary" href="getting-started.html">Start from source</a>
+<a class="button" href="examples.html">Explore examples</a>
+</div>
+
+<div class="feature-grid">
+<section class="feature-card">
+<h2>Typed by design</h2>
+<p>Named records, explicit inputs, versioned Rust helpers and structured diagnostics.</p>
+</section>
+<section class="feature-card">
+<h2>One render primitive</h2>
+<p>Compile once and render explicit data. Site and HTTP adapters remain separate work.</p>
+</section>
+<section class="feature-card">
+<h2>A clear AI boundary</h2>
+<p>Export a JSON Schema content contract. Models do not run inside the template engine.</p>
+</section>
+</div>
+
+## Small templates. Explicit capabilities.
+
+From the runnable marketing example, with its `Page` schema and
+`text.upper` helper registered in Rust:
+
+```text
+Input::title: string = () => helpers.text.upper(data.title);
+Input::description: string = () => data.description;
+<h1>$title</h1>
+<p>$description</p>
+```
+
+See the [complete example and commands](examples.md), or read
+[the engine pipeline and limits](engine.md).
+
+## What you can try today
+
+The unmerged Rust implementation branches contain an HTTP server/project CLI,
+an experimental typed template engine, HTML5 normalization and cooperative
+resource limits. Start with the [branch-aware setup guide](getting-started.md).
+The engine has [executable shared contracts](engine.md#executable-shared-contracts),
+not a complete language/HTML conformance or security certification.
+
+There is **no published Rust release**, production-readiness guarantee,
+site build/preview CLI, layout/component system or model-provider integration.
+Generated templates require review and isolated preview:
+**compilation is not sanitization**.
+
+## Learn, inspect, contribute
+
+- [Guides and current implementation status](index.md)
+- [Runnable examples and their boundaries](examples.md)
+- [Roadmap and open milestones](roadmap.md)
+- [Source and open pull requests](https://github.com/lnavarrocarter/fox-framework/pulls)
+
+This website uses the existing Python/rustdoc static generator, not Fox itself.
+Its later migration will be a reference-site task under H3.

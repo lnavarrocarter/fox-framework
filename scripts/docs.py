@@ -1,6 +1,7 @@
 """Check paired source guides and build them with rustdoc, without dependencies."""
 
 import argparse
+from html import escape
 from html.parser import HTMLParser
 import os
 from pathlib import Path
@@ -82,7 +83,7 @@ def check(root=ROOT):
     return pages
 
 
-def render_links(root, source, output, text):
+def render_links(root, source, output, text, source_url=SOURCE_URL):
     def replace(match):
         url = match.group(1)
         target = local_target(source, url)
@@ -100,7 +101,7 @@ def render_links(root, source, output, text):
             path = Path(os.path.relpath(destination, output.parent)).as_posix()
             replacement = urlunsplit(("", "", path, parts.query, parts.fragment))
         else:
-            replacement = SOURCE_URL + quote(relative.as_posix(), safe="/")
+            replacement = source_url + quote(relative.as_posix(), safe="/")
             if parts.fragment:
                 replacement += "#" + parts.fragment
         start = match.start(1) - match.start()
@@ -121,6 +122,70 @@ class ResourceLinks(HTMLParser):
                 self.links.append(value)
 
 
+def page_chrome(source, root):
+    relative = source.relative_to(root / "docs")
+    language = relative.parts[0]
+    spanish = language == "es"
+    other = "en" if spanish else "es"
+    page = relative.with_suffix(".html")
+    prefix = "../" * (len(relative.parts) - 2)
+    alternate = Path(os.path.relpath(Path(other, *page.parts[1:]), page.parent)).as_posix()
+    labels = (
+        ("Inicio", "Guías", "Ejemplos", "Saltar al contenido", "Navegación principal",
+         "Experimental: sin release ni garantía de producción.",
+         "Website estática con Python y rustdoc. Migración a Fox planificada.")
+        if spanish else
+        ("Home", "Guides", "Examples", "Skip to content", "Main navigation",
+         "Experimental: not released or production-ready.",
+         "Static website built with Python and rustdoc. Migration to Fox is planned.")
+    )
+    home, guides_label, examples, skip, navigation, status, generator = labels
+    active = source.stem if source.stem in ("home", "examples") else "index"
+    links = []
+    for name, label in (("home", home), ("index", guides_label), ("examples", examples)):
+        current = ""
+        if name == active:
+            current = f' aria-current="{"page" if name == source.stem else "location"}"'
+        links.append(f'<a href="{prefix}{name}.html"{current}>{escape(label)}</a>')
+    description = (
+        "Fox: documentos web tipados, motor experimental Rust y contratos de contenido para IA."
+        if spanish else
+        "Fox: typed web documents, an experimental Rust engine and content contracts for AI."
+    )
+    head = (
+        f'<link rel="stylesheet" href="{prefix}../site.css">\n'
+        '<meta name="color-scheme" content="light">\n'
+        f'<meta name="description" content="{escape(description)}">\n'
+        f'<link rel="alternate" hreflang="{other}" href="{alternate}">\n'
+    )
+    before = (
+        f'<a class="skip-link" href="#main-content">{escape(skip)}</a>\n'
+        '<header class="site-header"><div class="header-inner">'
+        f'<a class="brand" href="{prefix}home.html"><span class="brand-mark" aria-hidden="true">F</span>'
+        'Fox<span class="brand-tag">Rust / alpha</span></a>'
+        f'<nav aria-label="{escape(navigation)}">{"".join(links)}'
+        f'<a href="{prefix}../fox_framework/index.html">API</a>'
+        f'<a class="language-switch" href="{alternate}" lang="{other}" hreflang="{other}">'
+        f'{"English" if spanish else "Español"}</a></nav></div></header>\n'
+        f'<main id="main-content" class="site-content {"landing" if active == "home" else "guide"}" tabindex="-1">\n'
+    )
+    after = (
+        '</main>\n<footer class="site-footer"><div>'
+        f'<strong>Fox Framework</strong><p>{escape(status)}</p>'
+        f'<p>{escape(generator)}</p></div>'
+        '<a href="https://github.com/lnavarrocarter/fox-framework">GitHub</a>'
+        '</footer>\n'
+    )
+    return head, before, after
+
+
+def localize_html(document, language):
+    marker = '<html lang="en">'
+    if marker not in document:
+        raise ValueError("rustdoc HTML language marker changed")
+    return document.replace(marker, f'<html lang="{language}">', 1)
+
+
 def build(root=ROOT):
     root = root.resolve()
     pages = check(root)
@@ -130,6 +195,11 @@ def build(root=ROOT):
         check=True,
     )
     site = root / "target" / "doc"
+    commit = subprocess.run(
+        ["git", "rev-parse", "--verify", "HEAD"], cwd=root,
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    source_url = SOURCE_URL.replace("/main/", f"/{commit}/")
     generated = []
     with tempfile.TemporaryDirectory(prefix="fox-guides-") as directory:
         for source in pages:
@@ -138,20 +208,34 @@ def build(root=ROOT):
             markdown = Path(directory) / relative
             markdown.parent.mkdir(parents=True, exist_ok=True)
             markdown.write_text(
-                render_links(root, source, output, source.read_text(encoding="utf-8")),
+                render_links(root, source, output, source.read_text(encoding="utf-8"), source_url),
                 encoding="utf-8",
             )
+            chrome = []
+            for name, content in zip(("head", "before", "after"), page_chrome(source, root)):
+                fragment = Path(directory) / f"{name}.html"
+                fragment.write_text(content, encoding="utf-8")
+                chrome.append(str(fragment))
             output.parent.mkdir(parents=True, exist_ok=True)
             subprocess.run(
                 [
                     "rustdoc", "--edition=2024", "-D", "warnings",
+                    "--markdown-no-toc",
+                    "--html-in-header", chrome[0],
+                    "--html-before-content", chrome[1],
+                    "--html-after-content", chrome[2],
                     "--output", str(output.parent), str(markdown),
                 ],
                 cwd=root,
                 check=True,
             )
+            output.write_text(
+                localize_html(output.read_text(encoding="utf-8"), relative.parts[0]),
+                encoding="utf-8",
+            )
             generated.append(output)
     shutil.copyfile(root / "docs" / "index.html", site / "index.html")
+    shutil.copyfile(root / "docs" / "site.css", site / "site.css")
     (site / ".nojekyll").write_text("", encoding="utf-8")
     for output in [*generated, site / "index.html", site / "fox_framework" / "index.html"]:
         parser = ResourceLinks()

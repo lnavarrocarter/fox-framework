@@ -13,6 +13,11 @@ renderer, with registered Rust helpers and JSON Schema export for AI authoring.
 Static and dynamic callers share the same render API. It invokes no models
 and is not a full JavaScript runtime, site builder or production-ready engine.
 
+The provisional bilingual website lives on `docs/bilingual-website`, stacked
+on the engine conformance PR. Its landing, guides and runnable-example catalog
+use the existing Python/rustdoc generator, without Node. Migration of the
+website to Fox itself is later H3 work, not an implemented capability.
+
 [English guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/index.md) |
 [Guía en español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/index.md) |
 [Roadmap](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/roadmap.md) |
@@ -123,8 +128,9 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 RUSTDOCFLAGS="-D warnings" python3 scripts/docs.py build
 ```
 
-Open `target/doc/index.html` after the Python build for English/Spanish guides
-and API navigation. Python 3 uses only its standard library; rustdoc renders
+On `docs/bilingual-website`, open `target/doc/index.html` after the Python build
+for the landing, English/Spanish guides, examples and API navigation.
+Python 3 uses only its standard library; rustdoc renders
 the Markdown. Checks cover counterpart files and local links, not semantic
 translation accuracy or execution of proposed `.fox` samples.
 
