@@ -1,16 +1,23 @@
 # Fox documentation
 
-[Español](../es/index.md)
+[Home](home.md) | [Español](../es/index.md)
 
 Fox is becoming a Rust framework centered on `.fox` web documents, with static
 compilation and dynamic rendering planned from the first engine. The current
 HTTP alpha implements the server and project CLI. The H2 branch adds the
 [experimental engine](engine.md), without a release or complete H2 claim.
 
-## Guides
+## Start here
 
 - [Getting started: available today](getting-started.md)
+- [Runnable examples and website build](examples.md)
 - [Experimental engine and AI authoring](engine.md)
+
+The engine guide describes implemented behavior and executable conformance.
+Use it before the historical design references below.
+
+## Design and reference
+
 - [Vision and scope](vision.md)
 - [Architecture: current and proposed](architecture.md)
 - [Fox language: proposed specification](fox-language.md)
