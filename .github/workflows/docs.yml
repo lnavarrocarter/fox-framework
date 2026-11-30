@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, migration/rust-framework, docs/h1-fox-contract]
+    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine]
   workflow_dispatch:
 
 permissions:

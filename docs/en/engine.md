@@ -21,6 +21,57 @@ schema and a versioned Rust helper, compiles one document and renders human
 content plus simulated generated JSON content. It also prints the generation
 contract. It makes no model/network calls and publishes no files.
 
+## Executable shared contracts
+
+```sh
+cargo test --locked --lib template::conformance -- --nocapture
+cargo test --locked --doc
+```
+
+The [test harness](../../src/template/conformance.rs) reads the five shared
+JSON files directly. Of their 109 cases, **104 exercise the real engine**:
+22 Input, 25 type, 19 helper, 25 expression and 13 resource scenarios.
+One additional expression case checks the actual parser AST for associativity.
+Registry immutability has a separate compile-fail doctest on `Engine`.
+Three tagged NaN/infinity cases are explicitly **not engine executions**:
+`serde_json::Value` cannot represent them. Tagged states are fixture metadata,
+not an accepted template or external-value format. The six Rust harness tests
+are runners/regressions, not six individual contract vectors.
+
+Compilation, resolved values/Missing states and normalized HTML use the same
+production pipeline. Checks cover helper traces, calculation order, typed
+failures, resource names and requested source-span/redaction assertions.
+Static/dynamic labels designate this shared primitive; these tests do not
+implement or certify site/HTTP adapters.
+
+Resource vectors now specify real source, numerical limits and cooperative
+mock workloads: shared helper work, checks before allocation, cancellation,
+failure without truncated output, and reuse of a compiled plan after exhaustion.
+Mock behaviors are test-only Rust closures, not built-in helpers. Unknown
+fixture fields/behaviors fail. Fixtures ship in the crate; CI also executes
+the packaged harness.
+
+Historical diagnostic categories are deliberately mapped to concrete codes:
+`type_mismatch` includes phase-specific argument/result/addition mismatches;
+`incompatible_result_type` maps to `result_type_mismatch`;
+`return_type_mismatch` to `helper_return_type_mismatch`;
+`missing_argument_value` to static `argument_type_mismatch`;
+`duplicate_helper` to `invalid_helper_registration`;
+`non_finite_result` to `non_finite_number`;
+`invalid_syntax` to `syntax_error`/`invalid_number`;
+`budget_exhausted` to `resource_limit` specifically for `work`;
+`resource_limit_exceeded` to `resource_limit`;
+`invalid_resource_configuration` to `increased_render_limit`;
+`render_cancelled` to `cancelled`; and
+`collection_requires_transform` to `non_scalar_interpolation`.
+Resource labels `source`/`output` map to `source_bytes`/`output_bytes`.
+Other categories match exactly; an arbitrary error never satisfies a vector.
+
+The harness exposed an overflow diagnostic divergence: valid JSON-number
+syntax `1e400` now reports `non_finite_number`, not `invalid_number`.
+Regression tests retain strict JSON numeric grammar and cover signed overflow,
+finite underflow, negative zero and binary64 boundaries.
+
 ## Pipeline and public API
 
 `EngineBuilder` registers named `Record` schemas, a named `data` root, helpers
@@ -115,5 +166,6 @@ Generated templates require review and isolated preview before promotion:
 **compilation is not sanitization** of trusted-author static HTML.
 No provider, autonomous repair loop, browser preview or publication pipeline is
 implemented. Layouts/components/iteration, H3 assets/site CLI, H4 HTTP
-integration, fuzzing, independent security review and complete design-vector
-conformance remain open. No production-readiness claim follows from this slice.
+integration, fuzzing, independent security review and broader language/HTML
+conformance remain open. Executing these historical vectors is not a complete
+H2 or production-readiness claim.

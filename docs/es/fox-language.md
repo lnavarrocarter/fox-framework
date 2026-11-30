@@ -198,7 +198,8 @@ el mapeo a errores HTTP corresponde a la integración de aplicación.
 
 Los [casos Input compartidos](../contracts/inputs-v0.1.json) fijan bindings
 requeridos/default/opcionales/nullable, ambas flechas, sobrescrituras y `??`.
-Son vectores de diseño para ambos modos, **no tests ejecutados por la alpha**.
+El harness experimental H2 ejecuta estos 22 casos contra el motor real;
+ver [evidencia y alcance](engine.md#contratos-compartidos-ejecutables).
 Las categorías de errores expresan intención, no identificadores Rust finales.
 Codificación HTML, helpers, números/colecciones y gramática completa quedan
 fuera de esta primera colección. Validar JSON no demuestra conformidad del motor.

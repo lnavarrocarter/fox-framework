@@ -199,7 +199,8 @@ mapping belongs to the application integration.
 
 [Shared Input cases](../contracts/inputs-v0.1.json) capture required/default/
 optional/nullable binding rules, both arrow forms, override rejection and `??`.
-They are design vectors for both modes, **not tests executed by the alpha**.
+The experimental H2 harness now executes these 22 cases against the real engine;
+see [conformance evidence and scope](engine.md#executable-shared-contracts).
 Their error categories describe intent, not finalized Rust error identifiers.
 HTML encoding, helpers, numeric/collection types and full grammar are outside
 this initial set. JSON validation does not demonstrate engine conformance.
