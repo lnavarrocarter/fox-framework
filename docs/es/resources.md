@@ -2,9 +2,10 @@
 
 [Guía](index.md) | [English](../en/resources.md) | [Helpers](helpers.md)
 
-Es diseño aprobado para el futuro motor `.fox`, **no controles de recursos
-implementados**. La alpha Rust no tiene motor de plantillas. La política aplica
-a los modos estático y dinámico; cifras y API Rust concreta siguen pendientes.
+**Instantánea histórica de diseño H1.** Los pendientes de cifras/API siguientes
+registran la revisión original, no la implementación H2. Defaults, contabilidad
+y límites del control cooperativo están en la [guía del motor](engine.md).
+La política aplica a renderizado estático y dinámico.
 
 ## Techos del motor y aislamiento por render
 

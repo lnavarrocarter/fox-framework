@@ -9,6 +9,7 @@ mod request;
 mod response;
 mod router;
 mod server;
+pub mod template;
 
 pub use app::{App, FoxFactory, ServerConfig};
 pub use bytes::Bytes;

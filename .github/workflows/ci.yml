@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, migration/rust-framework]
+    branches: [main, migration/rust-framework, docs/h1-fox-contract]
   workflow_dispatch:
 
 permissions:
@@ -33,6 +33,8 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: Tests and generated project validation
         run: cargo test --all-targets --locked
+      - name: Run template authoring example
+        run: cargo run --locked --example marketing > target/marketing-preview.txt
       - name: Documentation examples
         run: cargo test --doc --locked
       - name: Verify distributable crate

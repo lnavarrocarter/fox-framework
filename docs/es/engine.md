@@ -1,0 +1,120 @@
+# Motor Fox experimental y creación con IA
+
+[Guía](index.md) | [English](../en/engine.md)
+
+La rama de implementación H2 añade `fox_framework::template`: compilador tipado
+y renderer HTML acotado. No es un release, conformidad completa de H2,
+generador de sitios ni nueva integración HTTP. No confundir la alpha inicial
+solo HTTP ni los contratos históricos H1 con esta implementación.
+
+## Ejecutar la entrega vertical
+
+En la rama de implementación del motor:
+
+```sh
+cargo run --locked --example marketing
+cargo test --locked --test template
+```
+
+El [ejemplo marketing](../../examples/marketing.rs) registra un esquema cerrado
+`Page` y un helper Rust versionado, compila un documento y renderiza contenido
+humano y JSON generado simulado. También imprime el contrato para generación.
+No llama a modelos/red ni publica archivos.
+
+## Pipeline y API pública
+
+`EngineBuilder` registra esquemas `Record` con nombre, la raíz `data`, helpers
+y límites. `build` valida y congela el registro. Envolver el motor en `Arc`
+y llamar `compile` para obtener un `CompiledTemplate` reutilizable.
+
+El parser de declaraciones genera un AST de expresiones con ubicaciones,
+valida tipos/dependencias y ordena cálculos de forma determinista. HTML usa un
+parser HTML5 especializado y se compila a un plan propio. Builds estáticos y
+aplicaciones dinámicas llaman `render(data, bindings)` para obtener HTML
+completo. No hay dos implementaciones distintas del lenguaje.
+
+`contract()` exporta JSON Schema draft 2020-12 en `contentSchema`, más nombres,
+versiones y firmas de helpers. Validar el objeto completo generado con `data`
+y `bindings`; `render` vuelve a exigir los tipos del motor. Las referencias de
+tipos de helpers usan las definiciones del esquema de contenido.
+El contrato también informa techos y el modelo binary64/mapa sin orden.
+El esquema no demuestra veracidad, calidad del diseño ni permiso de publicación.
+
+## Valores, registros y expresiones
+
+Se admiten strings, booleans, números binary64 finitos, nullable, arrays, mapas
+y registros con nombre. Los campos son requeridos por defecto u opcionales
+explícitos, sin defaults/cálculos dentro de esquemas. Campos/bindings desconocidos,
+registros recursivos y sobrescrituras de calculados producen error.
+
+Expresiones con `+`, `??`, paréntesis, helpers tipados, literales de colección y
+acceso. `+` tiene mayor precedencia que `??`; ambos asocian a la izquierda.
+Los accesos tienen mayor precedencia. Campos de registro con punto; arrays
+con índices numéricos y mapas con claves string. Claves ausentes, campos
+opcionales omitidos e índices válidos fuera de rango producen Missing.
+Índices inválidos, campos no declarados y acceso sobre null/Missing fallan.
+Resolver Missing antes de pasarlo a helpers o devolver un calculado.
+
+Arrays conservan orden. Mapas no prometen orden de recorrido; los helpers
+deben definirlo antes de enumerar de forma observable. Valores de literales
+se evalúan en orden de fuente; claves repetidas y comas finales se rechazan.
+El JSON externo llega como `serde_json::Value`; rechazar claves duplicadas de
+su texto original corresponde al decodificador de aplicación cuando se exija.
+
+Declaraciones antes del HTML. Identificadores ASCII sensibles a mayúsculas,
+con nombres de lenguaje/tipos reservados. Strings/números con sintaxis JSON,
+sin comentarios, strings entre comillas simples, backticks ni surrogates Unicode
+aislados. Los números usan conversión binary64 de serde_json, normalizando cero
+negativo y quitando `.0` innecesario, también antes de un exponente.
+
+## HTML y diagnósticos
+
+Interpolar inputs declarados con `$name`; `$$` representa un dólar.
+No se admiten `{{...}}` ni directivas ejecutables históricas. Sin bypass de
+HTML crudo. Las colecciones requieren transformación explícita a escalares.
+El renderer normaliza HTML, no conserva el formato original.
+
+Interpolación solo en contextos de texto/atributos revisados; los demás fallan,
+no reciben escape genérico. Se rechazan elementos script/style y SVG/MathML
+completos en esta entrega. Usar enlaces a CSS externo.
+href/src dinámicos validan el valor completo: relativo/fragmento/http/https,
+más mailto/tel solo en href; rechazar controles y otros esquemas.
+Atributos dinámicos limitados a id/class/title/alt/role/placeholder/value,
+aria-label/aria-description y href/src. También se rechazan elementos template,
+noscript, iframe, xmp, noembed, noframes y plaintext por sus contextos especiales
+no soportados. Atributos estáticos de eventos/style y URLs estáticas siguen
+siendo contenido de autor confiable, sin sanitización ni filtro URL.
+
+`Diagnostic` expone código, rango opcional de bytes de la fuente y recurso,
+no valores de argumentos ni texto privado de fallos nativos. Mapeo HTTP,
+aislamiento del preview y publicación corresponden a la aplicación.
+Panics/efectos externos de helpers confiables no quedan aislados.
+
+## Contabilidad de recursos
+
+Defaults por operación: fuente 256 KiB, entrada/valor lógico 1 MiB, HTML 2 MiB,
+profundidad 64 y 1.000.000 unidades de trabajo. Profundidad configurable con
+techo de implementación 128. El render solo puede reducir límites del motor.
+
+El trabajo descuenta nodos de sintaxis/valores y bytes recorridos/copiados, no
+tiempo CPU. El tamaño lógico cuenta bytes UTF-8 de strings/claves, entradas de
+colecciones y ocho bytes por escalar. Datos/bindings comparten presupuesto de
+entrada; también se comprueban valores materializados y argumentos/resultados
+de helpers. Es contabilidad lógica conservadora, no medición del heap/allocator.
+Fuente/profundidad compiladas se contrastan también con los límites por render.
+Cancelación cooperativa. Los helpers descuentan trabajo antes de procesar o
+asignar; validar resultados no revierte una asignación nativa excesiva.
+
+## Frontera IA y pendientes
+
+Un agente externo lee esquemas, genera datos o propone `.fox`, recibe
+diagnósticos y reintenta con límites propios. No registra helpers nativos ni
+obtiene capacidades del host desde la plantilla. Priorizar plantillas revisadas
+con datos generados antes de permitir diseños generados.
+
+Las plantillas generadas requieren revisión y preview aislado antes de promoción:
+**compilar no sanitiza** el HTML estático de un autor confiable.
+No se implementan proveedores, reparación autónoma, preview de navegador ni
+publicación. Siguen abiertos layouts/componentes/iteración, assets/CLI de H3,
+integración HTTP H4, fuzzing, revisión independiente y conformidad completa de
+vectores. Esta entrega no afirma preparación para producción.

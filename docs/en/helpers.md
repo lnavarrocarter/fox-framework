@@ -2,9 +2,9 @@
 
 [Guide](index.md) | [Español](../es/helpers.md) | [Types](types.md)
 
-This is an approved H2 design contract, **not an implemented registry or Rust
-API**. The alpha has no `.fox` engine. Names and signatures below are examples,
-not shipped helpers.
+**Historical H1 design snapshot.** Pending API/resource notes below record
+the original review. The [engine guide](engine.md) describes the implemented
+H2 registry and concrete API. Example helpers below are not shipped built-ins.
 
 ## Registration and identity
 

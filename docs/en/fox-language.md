@@ -4,7 +4,9 @@
 
 ## Status and approvals
 
-**Proposed specification, not executable in `2.0.0-alpha.1`.**
+**Historical H1 draft.** Pending proposals below record that design review.
+Later owner approvals and the implemented H2 subset are documented in the
+[engine guide](engine.md); this draft is not the current implementation reference.
 Issue [#47](https://github.com/lnavarrocarter/fox-framework/issues/47) tracks review.
 
 Approved: `Input::` values and pure computed values; JavaScript-like function
