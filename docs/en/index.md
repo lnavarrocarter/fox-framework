@@ -14,6 +14,7 @@ compilation and dynamic rendering planned from the first engine. The current
 - [Fox language: proposed specification](fox-language.md)
 - [Approved type contract](types.md)
 - [Approved Rust helper contract](helpers.md)
+- [Approved resource policy](resources.md)
 - [Security model and implementation requirements](security.md)
 - [Migration and compatibility](migration.md)
 - [Roadmap and GitHub milestones](roadmap.md)

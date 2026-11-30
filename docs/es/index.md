@@ -15,6 +15,7 @@ La versión actual `2.0.0-alpha.1` implementa HTTP y un CLI para proyectos Rust,
 - [Lenguaje Fox: especificación propuesta](fox-language.md)
 - [Contrato aprobado de tipos](types.md)
 - [Contrato aprobado de helpers Rust](helpers.md)
+- [Política aprobada de recursos](resources.md)
 - [Modelo de seguridad y requisitos de implementación](security.md)
 - [Migración y compatibilidad](migration.md)
 - [Roadmap y milestones de GitHub](roadmap.md)

@@ -43,8 +43,10 @@ automatically contained merely because it was registered.
 - Report typed source diagnostics. Dynamic client errors must not disclose
   paths, data or helper internals.
 
-Numerical budgets and helper cancellation requirements must be chosen and
-tested in H2. Native blocking helper code cannot be safely preempted by an
+The [approved resource policy](resources.md) requires finite engine ceilings,
+independent render budgets, size-aware work accounting and cooperative
+cancellation checks. Numerical values, exact accounting and checkpoint spacing
+must be reviewed and tested in H2. Native blocking helper code cannot be safely preempted by an
 ordinary async timeout; disallow it under the pure-helper contract and design
 additional isolation separately if third-party execution becomes a requirement.
 

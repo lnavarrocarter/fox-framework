@@ -76,8 +76,11 @@ precede work and allocations that could exceed the limit, rather than rely
 only on validating the final result. The engine also validates values at the
 call boundary.
 
-Budget units/defaults, accounting, cancellation checkpoints and the concrete
-Rust context API remain part of the resource contract. A normal timeout cannot
+The [approved resource policy](resources.md) defines engine ceilings,
+independent render budgets, size-aware work accounting and cooperative
+cancellation checks before calls and during long operations. Numerical units,
+defaults, exact costs/checkpoint spacing and the concrete Rust context API
+remain pending. A normal timeout cannot
 force safe interruption of a synchronous native function that blocks or
 ignores its budget. No forced preemption, memory isolation or hard wall-clock
 guarantee is promised.
@@ -105,7 +108,7 @@ arguments/results, nullable values, failures, short-circuiting and exhausted
 budgets as design vectors. Their mocked behaviors and metadata are future
 harness descriptions, not executable Rust code or an external input format.
 
-Remaining: resource numbers/accounting, concrete Rust ABI/context, version
+Remaining: resource values/exact accounting, concrete Rust ABI/context, version
 metadata format, identifier
 grammar, diagnostics and the set/semantics of built-ins. The same contract
 applies to static compilation and dynamic rendering.

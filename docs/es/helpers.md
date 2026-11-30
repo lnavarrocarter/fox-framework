@@ -74,8 +74,11 @@ límites de entradas/salidas y devolver error al agotarlo. Comprobar antes del
 trabajo y de asignaciones que puedan excederlo, no solo al validar el resultado
 final. El motor también valida valores en la frontera de llamada.
 
-Unidades/defaults, contabilidad, checkpoints de cancelación y API Rust concreta
-pertenecen al contrato de recursos pendiente. Un timeout normal no puede
+La [política aprobada de recursos](resources.md) fija techos del motor,
+presupuestos independientes por render, trabajo según tamaño y comprobaciones
+cooperativas de cancelación antes de llamadas y durante operaciones largas.
+Cifras, unidades, costes/frecuencia exactos y API Rust concreta siguen
+pendientes. Un timeout normal no puede
 interrumpir con seguridad una función nativa síncrona que se bloquee o ignore
 el presupuesto. No se promete preemption forzada, aislamiento de memoria ni
 garantía rígida de tiempo real.
@@ -102,7 +105,7 @@ firmas, argumentos/resultados, null, fallos, cortocircuito y presupuestos agotad
 Los comportamientos mock y metadatos son descripciones para un futuro harness,
 no código Rust ejecutable ni un formato externo de entrada.
 
-Pendientes: cifras/contabilidad de recursos, ABI/contexto Rust concreto,
+Pendientes: cifras/contabilidad exacta de recursos, ABI/contexto Rust concreto,
 formato de versión,
 gramática de nombres, diagnósticos y conjunto/semántica de helpers incorporados.
 El contrato se aplica tanto a compilación estática como a renderizado dinámico.

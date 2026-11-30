@@ -41,6 +41,9 @@ HTML y composición. Definir fixtures de equivalencia estática/dinámica.
 Registrar cambios aceptados en ambos idiomas antes de implementarlos.
 La [política de registro/firmas/pureza de helpers](helpers.md) está aprobada;
 no se promete aislamiento de código nativo.
+La [política de recursos](resources.md) está aprobada: techos finitos del motor,
+presupuestos independientes por render, trabajo contabilizado y cancelación
+cooperativa. Cifras, costes exactos y API Rust no están fijados.
 
 Al comenzar otros hitos, dividir sus issues generales en tareas acotadas con
 dependencias reales y evidencia de aceptación. El plan no fusiona, publica

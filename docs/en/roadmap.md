@@ -40,6 +40,9 @@ HTML context rules, and composition syntax. Define static/dynamic equivalence
 fixtures. Record accepted changes in both languages before implementing them.
 The [helper registration/signature/purity policy](helpers.md) is approved;
 native code isolation is not promised.
+The [resource policy](resources.md) is approved: finite engine ceilings,
+independent render budgets, metered work and cooperative cancellation.
+Numerical limits, exact costs and the Rust API are not finalized.
 
 Later milestone umbrella issues must be split into bounded tasks with real
 dependencies and acceptance evidence when their work begins. No automatic

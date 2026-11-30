@@ -43,8 +43,10 @@ un helper que incumpla su contrato.
 - Producir diagnósticos tipados. Los errores al cliente dinámico no deben
   revelar rutas, datos ni detalles internos de helpers.
 
-H2 debe elegir y probar presupuestos numéricos y requisitos de cancelación de
-helpers. Un timeout async normal no puede interrumpir con seguridad código
+La [política aprobada de recursos](resources.md) exige techos finitos del motor,
+presupuestos independientes por render, trabajo según tamaño y comprobaciones
+cooperativas de cancelación. H2 debe revisar y probar cifras, contabilidad exacta
+y frecuencia de checkpoints. Un timeout async normal no puede interrumpir con seguridad código
 nativo bloqueante: el contrato puro debe prohibirlo. Aislamiento adicional para
 ejecución de terceros requeriría un diseño independiente.
 

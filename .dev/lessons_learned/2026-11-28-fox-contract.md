@@ -54,3 +54,16 @@ They cooperate with per-render budgets and input/output bounds; no forced
 preemption is promised. Failures stop rendering; legitimate absence is a
 nullable value, not a swallowed error. Actual Rust ABI, resource accounting,
 version syntax and built-in semantics remain pending.
+
+## Resource policy decisions
+
+Finite engine ceilings cover source, input, output, depth and work, including
+validation and helpers. Each render has independent consumption and may only
+tighten engine limits. Work accounting must reflect collection size, not just
+call counts. Helpers share the render budget and cooperate with checks before
+calls and during long operations.
+
+Exhaustion/cancellation stops rendering with typed, sanitized diagnostics;
+no truncation or partial-success fallback. Deadlines are additional protection,
+not forced native preemption. Numerical defaults, exact units/costs, compilation
+accounting, checkpoint frequency and Rust API remain unapproved.
