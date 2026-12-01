@@ -12,6 +12,7 @@ La alpha HTTP implementa el servidor y CLI Rust. La rama H2 añade el
 - [Inicio rápido: disponible hoy](getting-started.md)
 - [Ejemplos ejecutables y build de la website](examples.md)
 - [Motor experimental y creación con IA](engine.md)
+- [Render real en navegador: MVP WebAssembly y límites móviles](wasm.md)
 
 La guía del motor describe comportamiento implementado y conformidad ejecutable.
 Leerla antes de las referencias históricas de diseño siguientes.

@@ -1,0 +1,22 @@
+Input::title: string = () => data.title;
+Input::description: string = () => data.description;
+Input::url: string = () => data.url;
+Input::feature: string = () => data.features[0] ?? "Más contenido próximamente";
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>$title</title>
+<link rel="stylesheet" href="./preview.css">
+</head>
+<body>
+<main>
+<p class="badge">FOX / RUST → WEBASSEMBLY</p>
+<h1>$title</h1>
+<p>$description</p>
+<section><h2>Una plantilla real</h2><p>$feature</p></section>
+<a href="$url">Conocer Fox</a>
+</main>
+</body>
+</html>

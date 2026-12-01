@@ -165,8 +165,10 @@ con datos generados antes de permitir diseños generados.
 
 Las plantillas generadas requieren revisión y preview aislado antes de promoción:
 **compilar no sanitiza** el HTML estático de un autor confiable.
-No se implementan proveedores, reparación autónoma, preview de navegador ni
-publicación. Siguen abiertos layouts/componentes/iteración, assets/CLI de H3,
+No se implementan proveedores, reparación autónoma ni publicación.
+El [MVP WASM](wasm.md) tiene preview sandbox con esquema fijo, no un servicio
+general de preview para autores ni app móvil nativa.
+Siguen abiertos layouts/componentes/iteración, assets/CLI de H3,
 integración HTTP H4, fuzzing, revisión independiente y conformidad más amplia
 del lenguaje/HTML. Ejecutar estos vectores históricos no demuestra H2 completo
 ni preparación para producción.

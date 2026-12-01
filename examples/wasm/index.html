@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fox / MVP WebAssembly</title>
+  <link rel="stylesheet" href="./app.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body data-state="loading">
+  <header>
+    <p class="badge">FOX / PROTOTIPO EXPERIMENTAL</p>
+    <h1>Un motor. Web y móvil.</h1>
+    <p>Una plantilla <code>.fox</code> real, compilada en tu navegador con Rust y WebAssembly.</p>
+  </header>
+  <main>
+    <section aria-labelledby="data-heading">
+      <h2 id="data-heading">Datos explícitos</h2>
+      <label for="data">Contenido JSON según el esquema Page</label>
+      <textarea id="data" rows="13" spellcheck="false" disabled></textarea>
+      <div class="actions">
+        <button id="render" type="button" disabled>Renderizar .fox</button>
+        <button id="cancel" type="button" disabled>Cancelar trabajo</button>
+      </div>
+      <p id="status" role="status" aria-live="polite">Cargando el motor local…</p>
+      <pre id="diagnostic" role="alert" hidden></pre>
+    </section>
+    <section aria-labelledby="preview-heading">
+      <h2 id="preview-heading">HTML generado por Fox</h2>
+      <iframe id="preview" title="Resultado de la plantilla Fox" sandbox hidden></iframe>
+    </section>
+    <section class="technical" aria-labelledby="technical-heading">
+      <h2 id="technical-heading">Inspeccionar el pipeline</h2>
+      <details><summary>Fuente page.fox revisada</summary><pre id="source"></pre></details>
+      <details><summary>Contrato exportado por el motor</summary><pre id="contract"></pre></details>
+      <details><summary>HTML devuelto por WebAssembly</summary><pre id="html"></pre></details>
+    </section>
+  </main>
+  <footer>
+    <p>El servidor solo entrega archivos estáticos. El render ocurre en un Worker del dispositivo.</p>
+    <p>Esquema fijo y sin helpers nativos. No es una API móvil estable, una app nativa ni una certificación Android/iOS.</p>
+    <p>Las plantillas requieren revisión: compilar no sanitiza HTML. La preview usa un iframe sin permisos de scripts.</p>
+  </footer>
+</body>
+</html>
