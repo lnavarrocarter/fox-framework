@@ -10,18 +10,26 @@ readme = "README.md"
 default-run = "fox"
 include = ["src/**", "tests/**", "docs/contracts/*.json", "examples/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
+[workspace]
+members = ["crates/fox-wasm-demo"]
+resolver = "3"
+
+[features]
+default = ["server"]
+server = ["dep:bytes", "dep:http", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:percent-encoding", "dep:tokio", "dep:tracing"]
+
 [dependencies]
-bytes = "1"
-http = "1"
-http-body-util = "0.1"
+bytes = { version = "1", optional = true }
+http = { version = "1", optional = true }
+http-body-util = { version = "0.1", optional = true }
 html5ever = "0.35"
-hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-percent-encoding = "2"
+hyper = { version = "1", features = ["server", "http1"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio"], optional = true }
+percent-encoding = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util"] }
-tracing = "0.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util"], optional = true }
+tracing = { version = "0.1", optional = true }
 url = "2"
 
 [dev-dependencies]
@@ -30,3 +38,16 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 [[bin]]
 name = "fox"
 path = "src/bin/fox.rs"
+required-features = ["server"]
+
+[[example]]
+name = "hello"
+required-features = ["server"]
+
+[[test]]
+name = "cli"
+required-features = ["server"]
+
+[[test]]
+name = "http"
+required-features = ["server"]

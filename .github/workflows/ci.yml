@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance]
+    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website]
   workflow_dispatch:
 
 permissions:
@@ -30,13 +30,17 @@ jobs:
           python3 -m json.tool docs/contracts/resources-v0.1.json > /dev/null
           python3 -m json.tool docs/contracts/expressions-v0.1.json > /dev/null
       - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests and generated project validation
-        run: cargo test --all-targets --locked
+        run: |
+          cargo test --workspace --all-targets --locked
+          cargo test -p fox-framework --no-default-features --lib --test template --locked
       - name: Run template authoring example
         run: cargo run --locked --example marketing > target/marketing-preview.txt
       - name: Documentation examples
-        run: cargo test --doc --locked
+        run: |
+          cargo test --workspace --doc --locked
+          cargo test -p fox-framework --no-default-features --doc --locked
       - name: Verify distributable crate
         run: cargo package --locked
       - name: Verify packaged conformance fixtures
@@ -45,3 +49,30 @@ jobs:
           cargo test --lib --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml" template::conformance
       - name: Build example container
         run: docker build --tag fox-example:ci .
+
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned WASM target
+        run: rustup target add wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install matching binding generator
+        run: |
+          version=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock", "rb"))["package"] if p["name"] == "wasm-bindgen"))')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Check portable core
+        run: cargo check --lib --locked --no-default-features --target wasm32-unknown-unknown
+      - name: Build WASM demo and native reference
+        run: python3 scripts/wasm.py build
+      - name: Browser parity and mobile viewport proof
+        env:
+          CHROME_BIN: google-chrome
+        run: node scripts/test_wasm.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fox-wasm-mvp
+          path: target/wasm-demo

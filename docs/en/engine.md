@@ -164,8 +164,10 @@ with generated data before allowing generated designs.
 
 Generated templates require review and isolated preview before promotion:
 **compilation is not sanitization** of trusted-author static HTML.
-No provider, autonomous repair loop, browser preview or publication pipeline is
-implemented. Layouts/components/iteration, H3 assets/site CLI, H4 HTTP
+No provider, autonomous repair loop or publication pipeline is implemented.
+The [WASM MVP](wasm.md) has a fixed-schema sandbox preview, not a general
+authoring preview service or native mobile app.
+Layouts/components/iteration, H3 assets/site CLI, H4 HTTP
 integration, fuzzing, independent security review and broader language/HTML
 conformance remain open. Executing these historical vectors is not a complete
 H2 or production-readiness claim.

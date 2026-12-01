@@ -1,0 +1,6 @@
+{
+  "title": "Fox en tu dispositivo",
+  "description": "Esta página se compila y renderiza con Rust y WebAssembly dentro del navegador, sin un servidor de render.",
+  "url": "https://github.com/lnavarrocarter/fox-framework",
+  "features": ["El mismo motor y los mismos datos producen el mismo HTML en Rust nativo y WebAssembly."]
+}

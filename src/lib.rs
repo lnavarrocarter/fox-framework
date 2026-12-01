@@ -2,20 +2,35 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(feature = "server")]
 mod app;
+#[cfg(feature = "server")]
 mod error;
+#[cfg(feature = "server")]
 pub mod middleware;
+#[cfg(feature = "server")]
 mod request;
+#[cfg(feature = "server")]
 mod response;
+#[cfg(feature = "server")]
 mod router;
+#[cfg(feature = "server")]
 mod server;
 pub mod template;
 
+#[cfg(feature = "server")]
 pub use app::{App, FoxFactory, ServerConfig};
+#[cfg(feature = "server")]
 pub use bytes::Bytes;
+#[cfg(feature = "server")]
 pub use error::{ConfigError, HttpError, RouteError};
+#[cfg(feature = "server")]
 pub use http::{HeaderMap, Method, StatusCode, Uri};
+#[cfg(feature = "server")]
 pub use middleware::Next;
+#[cfg(feature = "server")]
 pub use request::Request;
+#[cfg(feature = "server")]
 pub use response::{Response, json, text};
+#[cfg(feature = "server")]
 pub use server::Server;

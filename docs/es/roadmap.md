@@ -37,6 +37,11 @@ un PR. La gramática propuesta requiere decisiones explícitas antes de H2.
 
 ## Siguientes bloques acotados
 
+El [MVP WASM](wasm.md), seguido en
+[#65](https://github.com/lnavarrocarter/fox-framework/issues/65), demuestra
+ejecución `.fox` en navegador y paridad con salida nativa. Se comprueba layout
+Chromium móvil emulado; sigue pendiente aceptación Android/iOS real.
+
 1. [#62](https://github.com/lnavarrocarter/fox-framework/issues/62): ampliar
    fronteras de tipos/accesos/HTML/recursos implementados y comprobar coherencia
    entre JSON Schema exportado y validación del render.
@@ -57,6 +62,9 @@ Alcance aprobado: landing, guías ES/EN y ejemplos ejecutables con el generador
 estático Python/rustdoc actual, sin Node. Puede mejorar independientemente de
 las funciones del motor. Pages público sigue limitado a `main`; un artefacto
 de PR no es un release ni un despliegue público.
+El criterio actualizado del propietario exige render Fox real y validación
+móvil antes de publicar: la web Python/rustdoc es un prototipo de contenido/diseño,
+no un lanzamiento público aprobado. La demo WASM separada no la migra.
 
 La migración posterior a Fox pertenece a H3 y debe conservar contenido,
 navegación por idioma y rutas. La website provisional **no demuestra** que Fox

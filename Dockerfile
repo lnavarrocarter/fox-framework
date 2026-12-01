@@ -2,6 +2,7 @@ FROM rust:bookworm AS build
 WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml README.md LICENSE ./
 COPY src ./src
+COPY crates ./crates
 COPY examples/hello.rs ./examples/hello.rs
 RUN rustup show && cargo build --locked --release --example hello
 

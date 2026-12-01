@@ -49,6 +49,10 @@ design samples are not a promise that every proposed construct is implemented.
 
 ## Build this documentation website
 
+For real `.fox` compilation inside the browser, follow the separate
+[WebAssembly MVP guide](wasm.md). It uses the engine; this documentation
+website still uses Python/rustdoc and is not approved for public product launch.
+
 ```sh
 python3 scripts/docs.py check
 python3 -m unittest discover -s scripts -p 'test_*.py'

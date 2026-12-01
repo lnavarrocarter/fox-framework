@@ -12,6 +12,7 @@ HTTP alpha implements the server and project CLI. The H2 branch adds the
 - [Getting started: available today](getting-started.md)
 - [Runnable examples and website build](examples.md)
 - [Experimental engine and AI authoring](engine.md)
+- [Real browser render: WebAssembly MVP and mobile limits](wasm.md)
 
 The engine guide describes implemented behavior and executable conformance.
 Use it before the historical design references below.
