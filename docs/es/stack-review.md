@@ -8,15 +8,17 @@ Revisión funcional y de contratos para
 [#70](https://github.com/lnavarrocarter/fox-framework/issues/70), antes de
 composición H3. La implementación revisada es el árbol acumulado en
 `210b82e84e26dac71c25aaa5d00e4cb430b5e5be`, no la rama histórica por defecto.
-Este informe añade documentación y cobertura de ramas CI, no capacidades del motor.
+La consolidación cambia documentación, cobertura de ramas CI y resolución del test
+CLI offline, no capacidades del motor ni comportamiento de las apps generadas.
 
 El propietario aprobó composición en el motor compartido para adaptadores
 estáticos/HTTP/WASM y **preparar y revisar PR sin fusionar**. Esto no aprueba una
 gramática, publicación, release, paridad heredada ni compatibilidad en dispositivos
 reales. Los contratos detallados H3/H4 requieren revisión propia; #70 no los implementa.
 
-No se confirmó una regresión funcional nueva ni un conflicto que requiera corregir
-código productivo en los caminos examinados. No es prueba exhaustiva, auditoría
+Se confirmó y corrigió un defecto de reproducibilidad del test offline descrito
+abajo; no una regresión nueva de código productivo en los caminos examinados.
+No es prueba exhaustiva, auditoría
 de seguridad independiente, aceptación móvil ni aprobación de H2 completo.
 
 ## Pila fijada
@@ -77,6 +79,31 @@ actual no los proporciona automáticamente. Errores de transporte/parser/cuerpo/
 pueden ocurrir fuera de la cadena de middleware de aplicación.
 
 ## Gate de verificación
+
+La primera ejecución CI de consolidación,
+[#46933766933](https://github.com/lnavarrocarter/fox-framework/actions/runs/46933766933),
+falló en `tests/cli.rs:64` sobre el head
+`2299c01364c094b0ca8df93da73238e51409a628`. El scaffold nuevo no tenía lockfile;
+`cargo check --offline` intentó resolver dependencias desde cero, pero la versión
+cacheada `pin-project-lite 0.2.18` había sido retirada del índice. El workspace
+puede seguir compilando correctamente esa versión ya bloqueada.
+
+Refrescar solo metadatos del registro reprodujo el fallo local sin cambiar
+`Cargo.lock`:
+
+```sh
+cargo update --dry-run --package pin-project-lite
+cargo test --locked --test cli
+```
+
+El test existente ahora copia el lock del workspace **solo a su proyecto temporal**
+antes del check offline. Cargo sigue comprobando manifiesto y aplicación generados;
+sin sustituir dependencias, reintentar online, ignorar fallos ni cambiar el generador.
+Valida compilación con el grafo realmente cacheado/verificado por el workspace,
+no una resolución online limpia contra un registro mutable. Los locks raíz y
+fuzz no cambian. El mismo test fallaba antes y pasa después con metadatos
+refrescados. Las aplicaciones nuevas reales siguen resolviendo sus dependencias
+en su primer build Cargo normal.
 
 Ejecutar la suite CI existente sobre el head de la PR de consolidación: formato,
 Clippy, tests workspace/núcleo, doctests, ejemplo de autoría, conformidad del

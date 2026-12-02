@@ -54,6 +54,13 @@ fn generated_project_compiles_and_existing_directories_are_not_overwritten() {
         fs::read_to_string(Path::new(project).join("src/main.rs")).unwrap(),
         main
     );
+    // Offline validation must reuse the cached workspace resolution, including
+    // locked versions subsequently yanked from the registry.
+    fs::copy(
+        Path::new(framework).join("Cargo.lock"),
+        Path::new(project).join("Cargo.lock"),
+    )
+    .unwrap();
     let check = Command::new(env!("CARGO"))
         .args(["check", "--offline", "--manifest-path"])
         .arg(Path::new(project).join("Cargo.toml"))
