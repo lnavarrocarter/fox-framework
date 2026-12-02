@@ -43,6 +43,12 @@ def build():
     if not native["ok"]:
         raise ValueError(f"Native reference render failed: {native['diagnostic']}")
     (output / "native.html").write_text(native["html"], encoding="utf-8")
+    composition = subprocess.run(
+        ["cargo", "run", "--locked", "--quiet", "-p", "fox-wasm-demo",
+         "--example", "composition"],
+        cwd=ROOT, check=True, capture_output=True, text=True,
+    )
+    (output / "native-composition.json").write_text(composition.stdout, encoding="utf-8")
     size = (output / "pkg" / "fox_wasm_demo_bg.wasm").stat().st_size
     print(f"Built {output.relative_to(ROOT)}; WASM binary: {size} bytes (uncompressed)")
 

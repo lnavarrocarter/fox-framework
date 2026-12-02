@@ -5,6 +5,7 @@
 
 mod analyze;
 mod budget;
+mod bundle;
 #[cfg(test)]
 mod conformance;
 mod eval;
@@ -13,6 +14,7 @@ mod schema;
 mod syntax;
 
 pub use budget::{Budget, Cancellation, Limits, SourceSpan};
+pub use bundle::{BundleDiagnostic, COMPOSITION_LANGUAGE, CompiledBundle};
 pub use schema::{Field, Record, Type};
 use serde::Serialize;
 use serde_json::Value;
@@ -206,6 +208,48 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Export the registered data root as a standalone draft 2020-12 JSON Schema.
+    ///
+    /// This uses the same closed type registry as validation, without compiling
+    /// a template or invoking helpers.
+    pub fn data_schema(&self) -> Value {
+        let definitions: BTreeMap<_, _> = self
+            .records
+            .iter()
+            .map(|(name, record)| (name, schema::json_record(record)))
+            .collect();
+        let mut root = schema::json_type(&Type::Named(self.data_type.clone()));
+        root["$schema"] = serde_json::json!("https://json-schema.org/draft/2020-12/schema");
+        root["$defs"] = serde_json::json!(definitions);
+        root
+    }
+
+    /// Validate bounded explicit data against the registered root record.
+    pub fn validate_data(&self, value: &Value) -> Result<(), Diagnostic> {
+        let mut budget = Budget::new(self.limits.clone(), Cancellation::default());
+        self.validate_data_budget(value, &mut budget)
+    }
+
+    fn validate_data_budget(&self, value: &Value, budget: &mut Budget) -> Result<(), Diagnostic> {
+        schema::measure(value, budget, 0, &mut 0)?;
+        schema::validate(
+            value,
+            &Type::Named(self.data_type.clone()),
+            &self.records,
+            budget,
+            0,
+        )
+    }
+
+    /// Compile an immutable explicit virtual module registry.
+    pub fn compile_bundle(
+        self: &Arc<Self>,
+        entry: &str,
+        sources: &BTreeMap<String, String>,
+    ) -> Result<CompiledBundle, BundleDiagnostic> {
+        bundle::compile(self, entry, sources)
+    }
+
     /// Compile and statically validate a complete `.fox` source document.
     pub fn compile(self: &Arc<Self>, source: &str) -> Result<CompiledTemplate, Diagnostic> {
         self.compile_with(source, Cancellation::default())
@@ -304,15 +348,27 @@ impl CompiledTemplate {
             &mut budget,
             0,
         )?;
+        let values = self.resolve_inputs(data, bindings, &mut budget)?;
+        let html = self.html.render(&values, &mut budget)?;
+        Ok((html, values))
+    }
+
+    fn resolve_inputs(
+        &self,
+        data: &Value,
+        bindings: &Value,
+        budget: &mut Budget,
+    ) -> Result<InputValues, Diagnostic> {
         let bindings = bindings
             .as_object()
             .ok_or_else(|| Diagnostic::new("bindings_not_object", None))?;
-        let declarations: BTreeMap<_, _> = self
-            .declarations
-            .iter()
-            .map(|d| (d.name.as_str(), d))
-            .collect();
+        let mut declarations = BTreeMap::new();
+        for declaration in &self.declarations {
+            budget.charge(declaration.name.len() + 1)?;
+            declarations.insert(declaration.name.as_str(), declaration);
+        }
         for name in bindings.keys() {
+            budget.charge(name.len() + 1)?;
             let declaration = declarations
                 .get(name.as_str())
                 .ok_or_else(|| Diagnostic::new("unknown_binding", None))?;
@@ -323,20 +379,21 @@ impl CompiledTemplate {
         let mut values = BTreeMap::new();
         // Validate every external binding and literal default before native code.
         for declaration in self.declarations.iter().filter(|d| !d.computed) {
+            budget.charge(declaration.name.len() + 1)?;
             let default = declaration
                 .init
                 .as_ref()
-                .map(|init| eval::evaluate(init, &self.engine, data, &values, &mut budget))
+                .map(|init| eval::evaluate(init, &self.engine, data, &values, budget))
                 .transpose()?
                 .flatten();
             if let Some(value) = &default {
-                schema::validate(value, &declaration.ty, &self.engine.records, &mut budget, 0)
+                schema::validate(value, &declaration.ty, &self.engine.records, budget, 0)
                     .map_err(|e| e.at(declaration.span))?;
             }
             let value = if let Some(value) = bindings.get(&declaration.name) {
-                schema::validate(value, &declaration.ty, &self.engine.records, &mut budget, 0)
+                schema::validate(value, &declaration.ty, &self.engine.records, budget, 0)
                     .map_err(|e| e.at(declaration.span))?;
-                Some(eval::clone_value(value, &mut budget)?)
+                Some(eval::clone_value(value, budget)?)
             } else if default.is_some() {
                 default
             } else if declaration.optional {
@@ -348,26 +405,20 @@ impl CompiledTemplate {
         }
         for &index in &self.order {
             let declaration = &self.declarations[index];
+            budget.charge(declaration.name.len() + 1)?;
             let value = eval::evaluate(
                 declaration.init.as_ref().expect("computed initializer"),
                 &self.engine,
                 data,
                 &values,
-                &mut budget,
+                budget,
             )?
             .ok_or_else(|| Diagnostic::new("missing_result", Some(declaration.span)))?;
-            schema::validate(
-                &value,
-                &declaration.ty,
-                &self.engine.records,
-                &mut budget,
-                0,
-            )
-            .map_err(|e| e.at(declaration.span))?;
+            schema::validate(&value, &declaration.ty, &self.engine.records, budget, 0)
+                .map_err(|e| e.at(declaration.span))?;
             values.insert(declaration.name.clone(), Some(value));
         }
-        let html = self.html.render(&values, &mut budget)?;
-        Ok((html, values))
+        Ok(values)
     }
 
     /// Export a JSON Schema and helper metadata for content-generation agents.

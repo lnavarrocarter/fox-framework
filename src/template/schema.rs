@@ -21,6 +21,14 @@ pub enum Type {
     Nullable(Box<Type>),
 }
 
+impl Type {
+    /// Parse the shared Fox type grammar with the engine's default finite ceilings.
+    pub fn parse(source: &str) -> Result<Self, Diagnostic> {
+        let mut budget = Budget::new(super::Limits::default(), super::Cancellation::default());
+        super::syntax::parse_type(source, &mut budget)
+    }
+}
+
 /// One required or optional record field.
 #[derive(Clone, Debug)]
 pub struct Field {

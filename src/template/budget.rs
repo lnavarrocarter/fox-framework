@@ -68,6 +68,7 @@ pub struct Budget {
     pub(super) max_depth: usize,
     remaining: usize,
     cancellation: Cancellation,
+    base_depth: usize,
 }
 
 impl Budget {
@@ -78,6 +79,7 @@ impl Budget {
             max_depth: 0,
             remaining,
             cancellation,
+            base_depth: 0,
         }
     }
 
@@ -108,12 +110,26 @@ impl Budget {
     }
 
     pub(super) fn depth(&mut self, depth: usize) -> Result<(), Diagnostic> {
+        let depth = depth.saturating_add(self.base_depth);
         self.charge(1)?;
         if depth > self.limits.depth {
             return Err(Diagnostic::limit("depth", None));
         }
         self.max_depth = self.max_depth.max(depth);
         Ok(())
+    }
+
+    pub(super) fn nested<T, E: From<Diagnostic>>(
+        &mut self,
+        additional: usize,
+        work: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.depth(additional).map_err(E::from)?;
+        let previous = self.base_depth;
+        self.base_depth = previous.saturating_add(additional);
+        let result = work(self);
+        self.base_depth = previous;
+        result
     }
 
     pub(super) fn write(&mut self, out: &mut String, text: &str) -> Result<(), Diagnostic> {
