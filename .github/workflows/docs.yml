@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp, test/h2-boundary-coherence, test/h2-bounded-fuzzing, review/h1-h2-consolidation]
+    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp, test/h2-boundary-coherence, test/h2-bounded-fuzzing, review/h1-h2-consolidation, docs/h3-h4-contracts, feat/h3-typed-composition, feat/h3-shared-composition]
   workflow_dispatch:
 
 permissions:
@@ -18,13 +18,27 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup show
-      - name: Build static API documentation
+      - name: Install isolated compiler for structured API metadata
+        run: rustup toolchain install nightly-2026-11-30 --profile minimal
+      - name: Build landing, bilingual guides and API with Fox
         env:
           RUSTDOCFLAGS: -D warnings
         run: python3 scripts/docs.py build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify public graph, links and JavaScript-free desktop/mobile reads
+        env:
+          CHROME_BIN: google-chrome
+        run: python3 scripts/verify_website.py target/fox-website-source/fox.site.json --metadata target/api-metadata/doc/fox_framework.json --browser
+      - name: Prepare only public Fox files for Pages artifact
+        run: |
+          test ! -e target/fox-pages
+          cp -R target/fox-website-source/dist target/fox-pages
+          rm target/fox-pages/.fox-output.json
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: target/doc
+          path: target/fox-pages
 
   deploy:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

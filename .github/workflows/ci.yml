@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp, test/h2-boundary-coherence, test/h2-bounded-fuzzing, review/h1-h2-consolidation]
+    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp, test/h2-boundary-coherence, test/h2-bounded-fuzzing, review/h1-h2-consolidation, docs/h3-h4-contracts, feat/h3-typed-composition, feat/h3-shared-composition]
   workflow_dispatch:
 
 permissions:
@@ -30,23 +30,27 @@ jobs:
           python3 -m json.tool docs/contracts/resources-v0.1.json > /dev/null
           python3 -m json.tool docs/contracts/expressions-v0.1.json > /dev/null
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Tests and generated project validation
         run: |
-          cargo test --workspace --all-targets --locked
-          cargo test -p fox-framework --no-default-features --lib --test template --locked
+          cargo test --workspace --all-targets --all-features --locked
+          cargo test -p fox-framework --no-default-features --lib --test template --test composition --locked
       - name: Run template authoring example
         run: cargo run --locked --example marketing > target/marketing-preview.txt
+      - name: Independently validate example OpenAPI document
+        run: |
+          curl --fail --silent --show-error https://spec.openapis.org/oas/3.1/schema/2022-10-07 --output target/openapi-3.1-schema.json
+          cargo run --locked --example web_api -- --check-openapi target/openapi-3.1-schema.json
       - name: Documentation examples
         run: |
-          cargo test --workspace --doc --locked
+          cargo test --workspace --all-features --doc --locked
           cargo test -p fox-framework --no-default-features --doc --locked
       - name: Verify distributable crate
         run: cargo package --locked
       - name: Verify packaged engine conformance
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          cargo test --lib --test template --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
+          cargo test --all-features --lib --test template --test composition --test site --test web --test api --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
       - name: Build example container
         run: docker build --tag fox-example:ci .
 
@@ -71,7 +75,9 @@ jobs:
       - name: Browser parity and mobile viewport proof
         env:
           CHROME_BIN: google-chrome
-        run: node scripts/test_wasm.mjs
+        run: |
+          node --test scripts/wasm_browser.test.mjs
+          node scripts/test_wasm.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: fox-wasm-mvp

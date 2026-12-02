@@ -1,10 +1,12 @@
-# Propuesta de contrato H3/H4
+# Contrato aprobado H3/H4
 
 [Guía](index.md) | [English](../en/sites-web.md)
 
 ## Estado y fronteras
 
-**Contrato de implementación aprobado, no sintaxis ni comandos implementados.**
+**Contrato aprobado; implementación disponible en la rama sin fusionar.**
+Ver [composición](composition.md), [sitios](sites.md), [HTTP](http-adapters.md)
+y [controles web](web-controls.md) para APIs ejecutables y limitaciones.
 El propietario aprobó la propuesta con un cambio: la referencia API también
 debe renderizarse con Fox, sin excepción de páginas rustdoc copiadas.
 La composición vive en el motor compartido, idéntica en estático/HTTP/WASM.
@@ -35,11 +37,11 @@ Imports desconocidos y todo ciclo fallan antes de renderizar, incluso en ramas
 no utilizadas. Máximo 128 módulos por bundle; los bytes de fuente suman todos
 los módulos únicos alcanzables contra el techo del motor.
 
-Ejemplo completo propuesto: `pages/home.fox` llama un layout de documento y pasa
+Ejemplo completo aprobado: `pages/home.fox` llama un layout de documento y pasa
 records tipados a un fragmento. El host registra records cerrados `Page` y `Card`;
 `Page` contiene `title: string` y `cards: Card[]`; `Card` contiene
-`heading: string`. Los bloques usan `text` deliberadamente porque la gramática
-todavía no se puede ejecutar.
+`heading: string`. Los bloques `text` conservan el ejemplo normativo aprobado;
+la compilación de bundles ya implementa esta gramática.
 
 ```text
 Use::shell = "layouts/base.fox";
@@ -119,7 +121,7 @@ conservar la API de diagnóstico existente envolviéndola para la API de bundles
 
 ## H3-B: sitio, build y preview explícitos
 
-Comandos propuestos, no disponibles hoy:
+Comandos aprobados, disponibles con el feature explícito `site`:
 
 ```text
 fox site new <directory>
@@ -188,7 +190,7 @@ no sustituyen la aceptación móvil real pendiente.
 Las adiciones son APIs explícitas del adaptador servidor; rutas/middleware
 actuales conservan comportamiento. Especificación/tests antes de cada bloque.
 
-| Bloque | Contrato y aceptación propuestos |
+| Bloque | Contrato y aceptación aprobados |
 | --- | --- |
 | Render | Compilar bundles inmutables al iniciar; obtener request/datos en un provider host explícito. Render fuera del ejecutor async con permiso de concurrencia acotado retenido hasta finalizar. Descartar/agotar plazo cancela trabajo cooperativo; saturación devuelve 503, no cola ilimitada. Helpers nativos no cooperativos siguen sin interrupción forzada. HTML UTF-8 completo o error sanitizado, nunca salida parcial/diagnósticos privados. |
 | Validación tipada | Reutilizar tipos cerrados registrados y validación pura del motor, no renders ficticios ni otro evaluador de schemas. Endpoints nuevos distinguen JSON malformado (400), media type no admitido (415) y estructura/tipos inválidos (422); `Request::json` conserva su 400 actual. Sin coerción; códigos estables sin valores enviados. Reglas de negocio explícitas en el host, no inferidas del schema. |

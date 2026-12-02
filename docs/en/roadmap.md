@@ -7,8 +7,8 @@
 H1 remains in documentation review. H2 has an [experimental implementation](engine.md)
 in [#58](https://github.com/lnavarrocarter/fox-framework/issues/58) and executable
 shared contracts in [#60](https://github.com/lnavarrocarter/fox-framework/issues/60).
-H3-H7 framework capabilities remain planned; provisional website work is tracked
-separately in [#63](https://github.com/lnavarrocarter/fox-framework/issues/63).
+H3/H4 implementation is available on unmerged branches; H5-H7 remain planned.
+The [real Fox website](sites.md) replaces the provisional generator, including API pages.
 The HTTP alpha comes from PR #44. Neither branch means the template roadmap is complete.
 
 | Milestone | Scope | Dependencies | Tracking |
@@ -53,29 +53,28 @@ layout is checked; actual Android/iOS acceptance is still pending.
 3. [#70](https://github.com/lnavarrocarter/fox-framework/issues/70):
    [consolidation review](stack-review.md) of the pinned stack. The owner approved
    shared-engine composition for static/HTTP/WASM and preparing PRs without merging.
-   The [H3/H4 contract proposal](sites-web.md) still requires detailed approval
-   before adding layouts, components, iteration or the new adapters.
-4. Build a real Fox reference site under H3; integrate the renderer with HTTP
-   under H4. Neither adapter is implied by the shared render primitive.
+   The [H3/H4 contract](sites-web.md) is now owner-approved, including rendering
+   the API reference through Fox. Technical #70 verification is complete;
+   review/merge authority remains with the owner.
+4. [Shared composition](composition.md), [site CLI/website](sites.md),
+   [HTTP/OpenAPI/observations](http-adapters.md) and [web controls](web-controls.md)
+   are implemented for review. H3 tracks #75/#77/#78; H4 tracks #74/#73/#76.
+   Completion still requires exact-head CI evidence and owner review, not merely code.
 
 The [engine guide](engine.md) now records implemented numeric formatting,
 helper APIs, HTML rules and numerical limits. H1 pages remain historical
 design references, not the current implementation checklist. Native helpers
 are cooperative trusted code, not isolated execution.
 
-## Documentation and provisional website
+## Documentation and publication
 
-Approved scope: landing, ES/EN guides and runnable examples using the current
-Python/rustdoc static generator, without Node. This can improve independently
-of engine features. Public Pages deployment stays gated on `main`; a PR
-artifact is not a public release or deployment.
-The owner's updated publication gate requires real Fox rendering and mobile
-validation: the Python/rustdoc website is a content/design prototype, not an
-approved public product launch. The separate WASM demo does not migrate it.
-
-The later migration to Fox belongs to H3 and must preserve content, language
-navigation and routes. The provisional website is **not** evidence that Fox
-already has a site generator or preview CLI.
+The actual Fox pipeline now renders landing, paired guides and public API
+from structured compiler metadata, preserving navigation, routes and anchors.
+Python only prepares inputs; no rustdoc HTML or Node service is required.
+See [build/preview, confinement and ownership details](sites.md).
+Pages deployment remains gated on `main`; no merge, release or deployment has
+been authorized. A PR artifact is not a release. Desktop/emulated Chromium proof
+is not real Android/iOS acceptance; that publication gate remains open.
 
 Later milestone umbrella issues must be split into bounded tasks with real
 dependencies and acceptance evidence when their work begins. No automatic

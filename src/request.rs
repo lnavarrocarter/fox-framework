@@ -40,6 +40,22 @@ impl Request {
         self.peer_addr
     }
 
+    /// Generated correlation ID when transport observability is enabled.
+    pub fn request_id(&self) -> Option<&str> {
+        self.inner
+            .extensions()
+            .get::<crate::observe::RequestMetadata>()
+            .map(|metadata| metadata.id.as_str())
+    }
+
+    /// Registered pattern, not the raw parameterized path; requires observability.
+    pub fn route_pattern(&self) -> Option<&str> {
+        self.inner
+            .extensions()
+            .get::<crate::observe::RequestMetadata>()
+            .and_then(|metadata| metadata.pattern.as_deref())
+    }
+
     /// Parse a JSON body. Requires `application/json` or `application/*+json`.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, HttpError> {
         let content_type = self
