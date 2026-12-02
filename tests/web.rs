@@ -376,3 +376,40 @@ async fn static_root_is_an_explicit_snapshot_route_with_get_and_head() {
     }
     stop(server).await;
 }
+
+#[tokio::test]
+async fn static_trailing_slash_is_an_exact_snapshot_not_a_directory_lookup() {
+    let body = "<!doctype html><h1>English</h1>";
+    let assets =
+        StaticAssets::new([StaticAsset::new("/en/", body, "text/html; charset=utf-8")]).unwrap();
+    let server = start(assets.mount(app()).unwrap()).await;
+    let get = request(&server, "GET", "/en/", "").await;
+    assert!(get.starts_with("HTTP/1.1 200"));
+    assert!(get.contains("content-type: text/html; charset=utf-8\r\n"));
+    assert!(get.ends_with(body));
+    let head = request(&server, "HEAD", "/en/", "").await;
+    assert!(head.starts_with("HTTP/1.1 200"));
+    assert!(head.contains("content-type: text/html; charset=utf-8\r\n"));
+    assert!(head.contains(&format!("content-length: {}\r\n", body.len())));
+    assert!(head.ends_with("\r\n\r\n"));
+    for path in [
+        "/en",
+        "/en//",
+        "/en/./",
+        "/en/%2e/",
+        "/en/missing",
+        "/en/index.html",
+        "//en/",
+    ] {
+        assert!(
+            request(&server, "GET", path, "")
+                .await
+                .starts_with("HTTP/1.1 404"),
+            "{path}"
+        );
+    }
+    let post = request(&server, "POST", "/en/", "Content-Length: 0\r\n").await;
+    assert!(post.starts_with("HTTP/1.1 405"));
+    assert!(post.contains("allow: GET, HEAD\r\n"));
+    stop(server).await;
+}

@@ -120,8 +120,10 @@ There is no directory listing, prefix mount or fallback file lookup.
 The exact root `/` is valid only as an explicitly published byte snapshot; it
 does not imply an index lookup or directory listing. Other publication paths
 must start with `/`, contain at least one nonempty segment,
-and use only ASCII letters/digits, `-`, `_`, `.`, `~` and `/`. Empty segments,
-trailing slashes, dot/hidden segments, trailing `~`, backslashes, percent escapes,
+and use only ASCII letters/digits, `-`, `_`, `.`, `~` and `/`. One final slash
+is allowed for an explicit route such as `/en/`; it does not imply a redirect or
+an index lookup, and `/en` remains a distinct route. Empty interior segments,
+dot/hidden segments, trailing `~`, backslashes, percent escapes,
 queries, fragments and router parameters/wildcards are rejected.
 Manifest duplicates and ASCII-casefold collisions fail construction; requests
 still match case-sensitively. Mounting uses normal `App.route` conflict and

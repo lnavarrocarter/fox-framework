@@ -397,7 +397,8 @@ impl StaticAssets {
     /// Validate publication paths, MIME types and ASCII-casefold collisions.
     ///
     /// The exact root `/` may explicitly publish bytes. Other paths use only
-    /// ASCII letters, digits, `-`, `_`, `.`, `~` and `/`.
+    /// ASCII letters, digits, `-`, `_`, `.`, `~` and `/`, with one optional
+    /// trailing slash and no empty interior segments.
     /// Hidden, source, configuration and credential names are rejected as a
     /// conservative guard, not a content scanner or filesystem sandbox.
     pub fn new(entries: impl IntoIterator<Item = StaticAsset>) -> Result<Self, ConfigError> {
@@ -445,6 +446,7 @@ fn valid_public_path(path: &str) -> bool {
     if path == "/" {
         return true;
     }
+    let path = path.strip_suffix('/').unwrap_or(path);
     path.starts_with('/')
         && path.len() > 1
         && path.bytes().all(|byte| {
@@ -754,7 +756,14 @@ mod tests {
             "/a//b.css",
             "/a/../b.css",
             "/./b.css",
-            "/a/",
+            "/a//",
+            "/a//b/",
+            "/a/./",
+            "/a/../",
+            "/%2e/",
+            "/config/",
+            "/.env/",
+            "/secret.key/",
             "/a\\b.css",
             "/a%2fb.css",
             "/a?b",

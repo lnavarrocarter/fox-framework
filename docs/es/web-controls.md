@@ -127,8 +127,10 @@ No hay listado de directorios, montaje por prefijo ni búsqueda alternativa.
 La raíz exacta `/` es válida solo como instantánea de bytes publicada
 explícitamente; no implica búsqueda de índice ni listado de directorios.
 Las demás rutas de publicación deben comenzar con `/`, contener al menos un segmento
-no vacío y usar solo letras/dígitos ASCII, `-`, `_`, `.`, `~` y `/`. Se rechazan
-segmentos vacíos, barras finales, segmentos punto u ocultos, `~` final, barras
+no vacío y usar solo letras/dígitos ASCII, `-`, `_`, `.`, `~` y `/`. Se permite
+una barra final para rutas explícitas como `/en/`; no implica redirección ni
+búsqueda de índice, y `/en` sigue siendo una ruta distinta. Se rechazan segmentos
+interiores vacíos, segmentos punto u ocultos, `~` final, barras
 inversas, escapes porcentuales, consultas, fragmentos y parámetros/comodines del
 enrutador. Los duplicados y colisiones sin distinguir mayúsculas ASCII fallan al
 construir el manifiesto; las solicitudes sí distinguen mayúsculas. El montaje usa
