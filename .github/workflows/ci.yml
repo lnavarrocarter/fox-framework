@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp]
+    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp, test/h2-boundary-coherence]
   workflow_dispatch:
 
 permissions:
@@ -76,3 +76,26 @@ jobs:
         with:
           name: fox-wasm-mvp
           path: target/wasm-demo
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install isolated pinned fuzz toolchain
+        working-directory: fuzz
+        run: rustup show
+      - name: Install pinned cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Check fuzz harnesses
+        working-directory: fuzz
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+      - name: Replay seeds and run bounded coverage-guided smoke
+        run: python3 scripts/fuzz.py smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fox-engine-fuzz
+          path: target/fuzz-results
