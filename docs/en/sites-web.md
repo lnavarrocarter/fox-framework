@@ -4,9 +4,10 @@
 
 ## Status and boundaries
 
-**Draft for owner review, not implemented syntax or runnable commands.**
-The approved direction is composition in the shared engine, identical across
-static/HTTP/WASM adapters. The owner has not approved the details below.
+**Owner-approved implementation contract, not implemented syntax or runnable commands.**
+The owner approved this proposal with one change: the API reference must also
+be rendered with Fox, with no passthrough rustdoc-page exception.
+Composition belongs in the shared engine, identical across static/HTTP/WASM adapters.
 [#70](https://github.com/lnavarrocarter/fox-framework/issues/70) and its
 [consolidation report](stack-review.md) are a prerequisite, not this implementation.
 No merge, release or public deployment is authorized.
@@ -178,9 +179,11 @@ Markdown is trusted project documentation. A build-time host converter may
 produce reviewed-source-equivalent fragment modules that still pass through
 the shared compiler; it must escape literal `$`, reject unsupported source
 constructs explicitly and never turn external JSON into trusted HTML.
-The standard generated Rust API reference remains clearly identified rustdoc
-output, copied only through an explicit public artifact inventory; it is not
-claimed to be Fox-rendered. No Node service is required for build/production.
+Generate the public Rust API reference from structured compiler metadata and
+render its pages through Fox as well; do not copy rustdoc HTML as a shortcut.
+Preserve public-item routes/anchors and distinguish generated API content from
+hand-authored guides. Do not publish private items or the raw build metadata.
+No Node service is required for build/production.
 Responsive checks are not a substitute for pending real-mobile acceptance.
 
 ## H4: complete web/API scope
@@ -218,7 +221,7 @@ request isolation, cancellation recovery and declared control defaults.
 Keep existing conformance, extracted package, Docker, browser, fuzz and docs CI.
 No milestone closes merely because its contract, PR or prototype exists.
 
-Review checkpoint: approve or amend the proposed grammar, site/output ownership
-policy, standard rustdoc exception and H4 defaults before implementation.
-Then implement bounded PRs in engine-first order, with H3/H4 adapters in parallel
+Approval checkpoint passed for the grammar, site/output ownership policy and
+H4 defaults, with the explicit requirement that API pages also use Fox.
+Implement bounded PRs in engine-first order, with H3/H4 adapters in parallel
 only after their actual prerequisites. Nothing in this proposal authorizes merging.

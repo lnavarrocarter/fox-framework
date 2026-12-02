@@ -4,9 +4,10 @@
 
 ## Estado y fronteras
 
-**Borrador para revisar con el propietario, no sintaxis ni comandos implementados.**
-La dirección aprobada es composición en el motor compartido, idéntica en
-adaptadores estático/HTTP/WASM. Los detalles siguientes no están aprobados.
+**Contrato de implementación aprobado, no sintaxis ni comandos implementados.**
+El propietario aprobó la propuesta con un cambio: la referencia API también
+debe renderizarse con Fox, sin excepción de páginas rustdoc copiadas.
+La composición vive en el motor compartido, idéntica en estático/HTTP/WASM.
 [#70](https://github.com/lnavarrocarter/fox-framework/issues/70) y su
 [informe de consolidación](stack-review.md) son requisito, no esta implementación.
 No se autoriza merge, release ni despliegue público.
@@ -175,8 +176,10 @@ Markdown es documentación confiable del proyecto. Un conversor host de build
 puede producir módulos de fragmentos equivalentes a fuente revisada que pasan
 por el compilador compartido; debe escapar `$` literal, rechazar explícitamente
 construcciones no admitidas y nunca convertir JSON externo en HTML confiable.
-La referencia API Rust estándar sigue siendo rustdoc claramente identificado,
-copiado mediante inventario público explícito; no se presenta como render Fox.
+Generar la referencia API Rust pública desde metadatos estructurados del compilador
+y renderizar también sus páginas mediante Fox; no copiar HTML rustdoc como atajo.
+Preservar rutas/anchors públicos y distinguir contenido API generado de guías
+manuales. No publicar elementos privados ni metadatos crudos de build.
 Sin servicio Node necesario para build/producción. Las comprobaciones responsive
 no sustituyen la aceptación móvil real pendiente.
 
@@ -215,7 +218,7 @@ concurrente, recuperación tras cancelación y defaults documentados.
 Conservar CI de conformidad, paquete extraído, Docker, navegador, fuzz y docs.
 Ningún hito se cierra porque exista su contrato, PR o prototipo.
 
-Checkpoint de revisión: aprobar o corregir gramática, política de propiedad de
-salida, excepción rustdoc estándar y defaults H4 antes de implementar.
-Después, PR acotadas desde el motor hacia afuera, con adaptadores H3/H4 paralelos
+Checkpoint aprobado para gramática, propiedad de salida y defaults H4, con el
+requisito explícito de que las páginas API también usen Fox.
+Implementar PR acotadas desde el motor hacia afuera, con adaptadores H3/H4 paralelos
 solo cuando cumplan requisitos reales. Nada en esta propuesta autoriza merges.
