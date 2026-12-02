@@ -1,0 +1,3 @@
+Input::title: string = () => data.title;
+Input::url: string = () => data.url;
+<title>$title</title><table><tr><td>$title</table><a href="$url" title="$title">$title</a><textarea>$title</textarea>

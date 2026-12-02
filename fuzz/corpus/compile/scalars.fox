@@ -1,0 +1,5 @@
+Input::title: string = "Fox";
+Input::amount: number = () => -0 + 1e30;
+Input::enabled: boolean = true;
+Input::note?: string | null;
+<p title="$title">$title|$amount|$enabled|$note|$$</p>

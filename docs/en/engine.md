@@ -109,6 +109,8 @@ UTF-8 logical input, escaped HTML output and source-byte limits are checked
 at the boundary and one byte below. CI runs these tests from the packaged
 crate too. This is directed coverage, not fuzzing, full H2 conformance,
 HTML sanitization or production/mobile certification.
+The separate [bounded fuzzing smoke](fuzzing.md) adds coverage-guided mutation
+and a reproducible corpus; it does not turn these tests into exhaustive proof.
 
 ## Pipeline and public API
 
@@ -206,6 +208,6 @@ No provider, autonomous repair loop or publication pipeline is implemented.
 The [WASM MVP](wasm.md) has a fixed-schema sandbox preview, not a general
 authoring preview service or native mobile app.
 Layouts/components/iteration, H3 assets/site CLI, H4 HTTP
-integration, fuzzing, independent security review and broader language/HTML
+integration, longer fuzzing campaigns, independent security review and broader language/HTML
 conformance remain open. Executing these historical vectors is not a complete
 H2 or production-readiness claim.

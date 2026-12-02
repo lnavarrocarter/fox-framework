@@ -1,0 +1,5 @@
+Input::card: Card = {"heading":"Card","note":null};
+Input::items: (string | null)[] = [null,"Second"];
+Input::labels: map<string> = {"":"Empty","fallback":"Map"};
+Input::title: string = () => inputs.items[0] ?? inputs.labels[""] ?? inputs.card.heading;
+<p>$title</p>
