@@ -72,6 +72,44 @@ syntax `1e400` now reports `non_finite_number`, not `invalid_number`.
 Regression tests retain strict JSON numeric grammar and cover signed overflow,
 finite underflow, negative zero and binary64 boundaries.
 
+## Boundary coverage and schema coherence
+
+[Issue #62](https://github.com/lnavarrocarter/fox-framework/issues/62) adds
+focused cases in [the integration tests](../../tests/template.rs), without
+changing the 109 historical vectors or extending the language. Five additional
+tests exercise the real compiler/render pipeline with table-driven cases.
+
+The exported `contentSchema` is checked against its draft 2020-12 meta-schema,
+then compiled by the independent `jsonschema` validator. The same complete
+`data`/`bindings` objects are validated independently and rendered by Fox.
+The validator is a development dependency only, with HTTP/file resolution
+features disabled; it is not part of the production renderer or WASM adapter.
+
+| Boundary | Exported schema | Actual render |
+| --- | --- | --- |
+| Nested records, array/map members, optional and nullable fields | Enforces declared structure | Same acceptance/rejection in the directed cases |
+| Missing required fields, unknown keys, invalid types, computed overrides | Rejects | Typed diagnostic checked |
+| Omitted defaulted input / valid explicit override | Accepts | Applies default / override |
+| Negative or fractional array index | Accepts the number type | `invalid_index` |
+| Disallowed assembled dynamic URL | Accepts the string type | `invalid_dynamic_url` |
+| Finite operands whose addition overflows | Accepts operand types | `non_finite_number` |
+| Tighter per-render source/input/output ceilings | Does not encode execution budgets | `resource_limit` |
+
+Schema coherence is structural, not a promise that every schema-valid object
+will render successfully. Expression rules, dynamic URL policy, calculation
+results and execution budgets are not encoded in this schema; the engine
+still checks them. Missing/null collection access must be resolved before
+member access, and invalid access is rejected during compilation even with
+an outer fallback.
+
+The cases also check empty/missing/null map entries, out-of-range versus
+invalid indices, text/attribute escaping without recursive interpolation,
+URL-context source spans, and recovery on the same compiled plan. Exact
+UTF-8 logical input, escaped HTML output and source-byte limits are checked
+at the boundary and one byte below. CI runs these tests from the packaged
+crate too. This is directed coverage, not fuzzing, full H2 conformance,
+HTML sanitization or production/mobile certification.
+
 ## Pipeline and public API
 
 `EngineBuilder` registers named `Record` schemas, a named `data` root, helpers

@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website]
+    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp]
   workflow_dispatch:
 
 permissions:
@@ -43,10 +43,10 @@ jobs:
           cargo test -p fox-framework --no-default-features --doc --locked
       - name: Verify distributable crate
         run: cargo package --locked
-      - name: Verify packaged conformance fixtures
+      - name: Verify packaged engine conformance
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          cargo test --lib --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml" template::conformance
+          cargo test --lib --test template --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
       - name: Build example container
         run: docker build --tag fox-example:ci .
 

@@ -500,3 +500,417 @@ fn named_records_can_flow_through_inputs_and_literal_defaults() {
     assert!(html.contains("<h1>Hello</h1>"));
     assert!(html.contains("<p>none</p>"));
 }
+
+fn boundary_engine() -> Arc<Engine> {
+    let card = Type::Named("Card".into());
+    Arc::new(
+        EngineBuilder::new("Page")
+            .record(
+                "Page",
+                Record::new([
+                    ("card", Field::required(card.clone())),
+                    (
+                        "cards",
+                        Field::required(Type::Array(Box::new(card.clone()))),
+                    ),
+                    (
+                        "lookup",
+                        Field::required(Type::Map(Box::new(Type::Nullable(Box::new(
+                            card.clone(),
+                        ))))),
+                    ),
+                    ("active", Field::required(Type::Boolean)),
+                    ("score", Field::required(Type::Number)),
+                    ("optionalCard", Field::optional(card.clone())),
+                    (
+                        "nullableCard",
+                        Field::required(Type::Nullable(Box::new(card))),
+                    ),
+                ])
+                .unwrap(),
+            )
+            .unwrap()
+            .record(
+                "Card",
+                Record::new([
+                    ("heading", Field::required(Type::String)),
+                    (
+                        "note",
+                        Field::optional(Type::Nullable(Box::new(Type::String))),
+                    ),
+                    ("labels", Field::required(Type::Map(Box::new(Type::String)))),
+                    (
+                        "values",
+                        Field::required(Type::Array(Box::new(Type::Nullable(Box::new(
+                            Type::Number,
+                        ))))),
+                    ),
+                ])
+                .unwrap(),
+            )
+            .unwrap()
+            .build()
+            .unwrap(),
+    )
+}
+
+fn card(heading: &str) -> Value {
+    json!({"heading":heading,"labels":{},"values":[]})
+}
+
+fn boundary_data() -> Value {
+    json!({
+        "card":card("Card"),"cards":[],"lookup":{},
+        "active":false,"score":0,"nullableCard":null
+    })
+}
+
+#[test]
+fn exported_schema_matches_nested_data_and_binding_validation() {
+    let template = boundary_engine()
+        .compile(
+            r#"
+Input::card: Card;
+Input::cards: Card[];
+Input::lookup: map<Card | null>;
+Input::active: boolean;
+Input::score: number;
+Input::optionalCard?: Card;
+Input::nullableCard: Card | null;
+Input::defaulted: Card = {"heading":"Default","labels":{},"values":[]};
+Input::label: string = () => inputs.card.heading + "|" + inputs.defaulted.heading;
+<p>$label</p>
+"#,
+        )
+        .unwrap();
+    let schema = &template.contract()["contentSchema"];
+    jsonschema::meta::validate(schema).unwrap();
+    let validator = jsonschema::validator_for(schema).unwrap();
+    let base = json!({"data":boundary_data(),"bindings":boundary_data()});
+    let check = |content: &Value, code: Option<&str>| {
+        assert_eq!(validator.is_valid(content), code.is_none(), "{content}");
+        let result = template.render(&content["data"], &content["bindings"]);
+        match code {
+            Some(code) => assert_eq!(result.unwrap_err().code, code, "{content}"),
+            None => assert!(result.unwrap().contains("<p>Card|Default</p>")),
+        }
+    };
+    check(&base, None);
+    for root in ["data", "bindings"] {
+        for (field, value) in [
+            ("optionalCard", card("Optional")),
+            ("nullableCard", card("Present")),
+            ("card/note", json!(null)),
+            ("card/note", json!("Note")),
+            ("card/labels", json!({"":"Empty key","hello":"Hi"})),
+            ("card/values", json!([null, -0.0, 1.5, 1e308])),
+            ("cards", json!([card("Array")])),
+            ("lookup", json!({"missing":null,"present":card("Map")})),
+            ("score", json!(9_007_199_254_740_993_u64)),
+        ] {
+            let mut content = base.clone();
+            let (parent, key) = field.rsplit_once('/').unwrap_or(("", field));
+            let path = if parent.is_empty() {
+                format!("/{root}")
+            } else {
+                format!("/{root}/{parent}")
+            };
+            content.pointer_mut(&path).unwrap()[key] = value;
+            check(&content, None);
+        }
+        for (field, value, code) in [
+            ("card", json!(null), "type_mismatch"),
+            ("card/heading", json!(1), "type_mismatch"),
+            ("card/note", json!(false), "type_mismatch"),
+            ("card/labels", json!({"hello":1}), "type_mismatch"),
+            ("card/values", json!([null, "1"]), "type_mismatch"),
+            ("card/extra", json!("unknown"), "unknown_record_field"),
+            ("cards", json!([null]), "type_mismatch"),
+            (
+                "cards",
+                json!([{"heading":"Nested","labels":{},"values":[],"extra":1}]),
+                "unknown_record_field",
+            ),
+            ("lookup", json!({"bad":false}), "type_mismatch"),
+            (
+                "lookup",
+                json!({"bad":{"heading":"Nested","values":[]}}),
+                "missing_record_field",
+            ),
+            ("active", json!(0), "type_mismatch"),
+            ("score", json!("0"), "type_mismatch"),
+            ("optionalCard", json!(null), "type_mismatch"),
+            ("nullableCard", json!([]), "type_mismatch"),
+            (
+                "extra",
+                json!("unknown"),
+                if root == "data" {
+                    "unknown_record_field"
+                } else {
+                    "unknown_binding"
+                },
+            ),
+        ] {
+            let mut content = base.clone();
+            let (parent, key) = field.rsplit_once('/').unwrap_or(("", field));
+            let path = if parent.is_empty() {
+                format!("/{root}")
+            } else {
+                format!("/{root}/{parent}")
+            };
+            content.pointer_mut(&path).unwrap()[key] = value;
+            check(&content, Some(code));
+        }
+        let mut content = base.clone();
+        content[root]
+            .as_object_mut()
+            .unwrap()
+            .remove("nullableCard");
+        check(
+            &content,
+            Some(if root == "data" {
+                "missing_record_field"
+            } else {
+                "missing_required"
+            }),
+        );
+        let mut content = base.clone();
+        content[root]["card"]
+            .as_object_mut()
+            .unwrap()
+            .remove("heading");
+        check(&content, Some("missing_record_field"));
+        for value in [json!(null), json!([])] {
+            let mut content = base.clone();
+            content[root] = value;
+            check(
+                &content,
+                Some(if root == "data" {
+                    "type_mismatch"
+                } else {
+                    "bindings_not_object"
+                }),
+            );
+        }
+    }
+    let mut content = base.clone();
+    content["bindings"]["label"] = json!("Override");
+    check(&content, Some("computed_override"));
+    let mut content = base;
+    content["bindings"]["defaulted"] = card("Override");
+    assert!(validator.is_valid(&content));
+    assert!(
+        template
+            .render(&content["data"], &content["bindings"])
+            .unwrap()
+            .contains("<p>Card|Override</p>")
+    );
+    content["bindings"]["defaulted"] = json!(null);
+    check(&content, Some("type_mismatch"));
+}
+
+#[test]
+fn collection_access_resolves_missing_only_after_valid_indexing() {
+    let engine = boundary_engine();
+    let template = engine
+        .compile(
+            r#"
+Input::key: string;
+Input::index: number;
+Input::mapped: Card = () => data.lookup[inputs.key] ?? data.card;
+Input::selected: Card = () => data.cards[inputs.index] ?? inputs.mapped;
+Input::title: string = () => inputs.selected.heading;
+<p>$title</p>
+"#,
+        )
+        .unwrap();
+    let validator = jsonschema::validator_for(&template.contract()["contentSchema"]).unwrap();
+    let mut data = boundary_data();
+    data["cards"] = json!([card("Array")]);
+    data["lookup"] = json!({"hit":card("Map"),"null":null,"":card("Empty key")});
+    for (key, index, expected) in [
+        ("hit", 0.0, "Array"),
+        ("hit", -0.0, "Array"),
+        ("hit", 1.0, "Map"),
+        ("missing", 1.0, "Card"),
+        ("null", 1.0, "Card"),
+        ("", 1e308, "Empty key"),
+    ] {
+        let bindings = json!({"key":key,"index":index});
+        assert!(validator.is_valid(&json!({"data":data,"bindings":bindings})));
+        assert!(
+            template
+                .render(&data, &bindings)
+                .unwrap()
+                .contains(&format!("<p>{expected}</p>"))
+        );
+    }
+    for index in [-1.0, 0.5] {
+        let bindings = json!({"key":"hit","index":index});
+        assert!(validator.is_valid(&json!({"data":data,"bindings":bindings})));
+        let error = template.render(&data, &bindings).unwrap_err();
+        assert_eq!(error.code, "invalid_index");
+        assert!(error.span.is_some());
+    }
+    data["cards"] = json!([]);
+    assert!(
+        template
+            .render(&data, &json!({"key":"hit","index":0}))
+            .unwrap()
+            .contains("<p>Map</p>")
+    );
+    for expression in [
+        "data.optionalCard.heading",
+        "data.nullableCard.heading",
+        "data.cards[0].heading",
+        "data.lookup[\"hit\"].heading",
+        "data.cards[\"0\"]",
+        "data.lookup[0]",
+    ] {
+        let error = engine
+            .compile(&format!(
+                "Input::title: string = () => {expression} ?? \"fallback\";<p>$title</p>"
+            ))
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "invalid_access_type", "{expression}");
+        assert!(error.span.is_some());
+    }
+}
+
+#[test]
+fn dynamic_html_checks_assembled_urls_and_contexts_on_every_render() {
+    let source = r#"Input::head: string;Input::tail: string;Input::label: string;
+<a href="$head$tail" title="$label">$label</a><img src="$head$tail" alt="$label">"#;
+    let template = engine().compile(source).unwrap();
+    let validator = jsonschema::validator_for(&template.contract()["contentSchema"]).unwrap();
+    let valid = json!({"head":"/docs/","tail":"fox?a=1&b=2","label":"\u{e9}\"'\0<& $head"});
+    let expected = template.render(&data(), &valid).unwrap();
+    assert!(expected.contains("href=\"/docs/fox?a=1&amp;b=2\""));
+    assert!(expected.contains("src=\"/docs/fox?a=1&amp;b=2\""));
+    assert!(expected.contains("title=\"\u{e9}&quot;&#39;\u{fffd}&lt;&amp; $head\""));
+    assert!(expected.contains(">\u{e9}\"'\u{fffd}&lt;&amp; $head</a>"));
+    for (head, tail, slot) in [
+        (
+            "java",
+            "script:private-content",
+            source.find("$head").unwrap(),
+        ),
+        ("https://", "[bad", source.find("$head").unwrap()),
+        ("/docs/", "\nprivate-content", source.find("$head").unwrap()),
+        (
+            "mailto:",
+            "user@example.com",
+            source.rfind("$head").unwrap(),
+        ),
+    ] {
+        let mut bindings = valid.clone();
+        bindings["head"] = json!(head);
+        bindings["tail"] = json!(tail);
+        assert!(validator.is_valid(&json!({"data":data(),"bindings":bindings})));
+        let error = template.render(&data(), &bindings).unwrap_err();
+        assert_eq!(error.code, "invalid_dynamic_url");
+        let span = error.span.unwrap();
+        assert_eq!((span.start, span.end), (slot, slot + "$head".len()));
+        assert!(!format!("{error:?}").contains("private-content"));
+        assert_eq!(template.render(&data(), &valid).unwrap(), expected);
+    }
+}
+
+#[test]
+fn schema_valid_numbers_still_obey_finite_expression_results() {
+    let template = engine().compile(
+        "Input::value: number;Input::twice: number = () => inputs.value + inputs.value;<p>$twice</p>",
+    ).unwrap();
+    let validator = jsonschema::validator_for(&template.contract()["contentSchema"]).unwrap();
+    let bindings = json!({"value":1e308});
+    assert!(validator.is_valid(&json!({"data":data(),"bindings":bindings})));
+    let error = template.render(&data(), &bindings).unwrap_err();
+    assert_eq!(error.code, "non_finite_number");
+    assert!(error.span.is_some());
+    assert!(
+        template
+            .render(&data(), &json!({"value":2}))
+            .unwrap()
+            .contains("<p>4</p>")
+    );
+}
+
+#[test]
+fn reused_plan_enforces_exact_utf8_input_and_encoded_output_limits() {
+    let engine = Arc::new(
+        EngineBuilder::new("Page")
+            .record(
+                "Page",
+                Record::new([("text", Field::required(Type::String))]).unwrap(),
+            )
+            .unwrap()
+            .build()
+            .unwrap(),
+    );
+    let source = "Input::value: string;<p>$value</p>";
+    let template = engine.compile(source).unwrap();
+    let data = json!({"text":""});
+    let bindings = json!({"value":"\u{e9}&"});
+    let validator = jsonschema::validator_for(&template.contract()["contentSchema"]).unwrap();
+    assert!(validator.is_valid(&json!({"data":data,"bindings":bindings})));
+    let expected = template.render(&data, &bindings).unwrap();
+    assert!(expected.contains("<p>\u{e9}&amp;</p>"));
+    // Logical bytes: data = 4-byte key + 1 entry; bindings = 5-byte key + 3 UTF-8 bytes + 1 entry.
+    let exact = Limits {
+        input_bytes: 14,
+        output_bytes: expected.len(),
+        source_bytes: source.len(),
+        ..Limits::default()
+    };
+    assert_eq!(
+        template
+            .render_with(
+                &data,
+                &bindings,
+                RenderOptions {
+                    limits: Some(exact.clone()),
+                    ..Default::default()
+                }
+            )
+            .unwrap(),
+        expected
+    );
+    for (limits, resource) in [
+        (
+            Limits {
+                input_bytes: 13,
+                ..exact.clone()
+            },
+            "input_bytes",
+        ),
+        (
+            Limits {
+                output_bytes: expected.len() - 1,
+                ..exact.clone()
+            },
+            "output_bytes",
+        ),
+        (
+            Limits {
+                source_bytes: source.len() - 1,
+                ..exact.clone()
+            },
+            "source_bytes",
+        ),
+    ] {
+        let error = template
+            .render_with(
+                &data,
+                &bindings,
+                RenderOptions {
+                    limits: Some(limits),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "resource_limit");
+        assert_eq!(error.resource, Some(resource));
+        assert_eq!(template.render(&data, &bindings).unwrap(), expected);
+    }
+}

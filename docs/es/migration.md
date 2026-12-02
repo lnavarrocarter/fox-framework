@@ -20,6 +20,7 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Middleware async, JSON/errores tipados, límites y apagado HTTP | Sí | Controles web/API H4 |
 | CLI para proyectos HTTP Rust | Sí | Build/preview de sitios `.fox` H3 |
 | Parser `.fox`, funciones/helpers, renderizado HTML | Rama H2 experimental | [Subconjunto implementado](engine.md), no H2 completo |
+| Coherencia esquema exportado / render | Pruebas H2 dirigidas con validación draft 2020-12 independiente | [Fronteras estructurales y exclusiones semánticas](engine.md); fuzzing pendiente |
 | Layouts, componentes, assets y generación de sitios | No | Composición revisada H2; flujo de sitios H3 |
 | Validación HTTP, CORS, rate limiting, OpenAPI | Sin capacidades dedicadas | H4 |
 | Logging | Middleware tracing opcional | Observabilidad ampliada H4 |
