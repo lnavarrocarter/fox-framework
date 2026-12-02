@@ -6,13 +6,48 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug)]
-enum Shape {
+pub(super) enum Shape {
     Known(Type),
     Null,
     Missing,
     Array(Vec<Shape>),
     Object(BTreeMap<String, Shape>),
     Union(Vec<Shape>),
+}
+
+pub(super) fn clone_shape(shape: &Shape, budget: &mut Budget) -> Result<Shape, Diagnostic> {
+    fn measure_type(value: &Type, budget: &mut Budget) -> Result<(), Diagnostic> {
+        budget.charge(1)?;
+        match value {
+            Type::Named(name) => budget.charge(name.len())?,
+            Type::Array(inner) | Type::Map(inner) | Type::Nullable(inner) => {
+                measure_type(inner, budget)?
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn measure(shape: &Shape, budget: &mut Budget) -> Result<(), Diagnostic> {
+        budget.charge(1)?;
+        match shape {
+            Shape::Known(value) => measure_type(value, budget)?,
+            Shape::Array(items) | Shape::Union(items) => {
+                for item in items {
+                    measure(item, budget)?;
+                }
+            }
+            Shape::Object(items) => {
+                for (key, value) in items {
+                    budget.charge(key.len())?;
+                    measure(value, budget)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    measure(shape, budget)?;
+    Ok(shape.clone())
 }
 
 fn declared(ty: &Type, optional: bool) -> Shape {
@@ -101,6 +136,7 @@ struct Analysis<'a> {
     engine: &'a Engine,
     declarations: &'a BTreeMap<String, &'a Declaration>,
     budget: &'a mut Budget,
+    locals: &'a BTreeMap<String, Shape>,
 }
 
 impl Analysis<'_> {
@@ -116,6 +152,7 @@ impl Analysis<'_> {
             }),
             Kind::Data => Ok(Shape::Known(Type::Named(self.engine.data_type.clone()))),
             Kind::Inputs => Err(Diagnostic::new("expected_input_member", Some(expr.span))),
+            Kind::Locals => Err(Diagnostic::new("expected_local_member", Some(expr.span))),
             Kind::Array(items) => items
                 .iter()
                 .map(|item| self.infer(item))
@@ -165,6 +202,16 @@ impl Analysis<'_> {
                 variants(self.infer(b)?, &mut shapes);
                 Ok(Shape::Union(shapes))
             }
+            Kind::Access(base, key) if matches!(base.kind, Kind::Locals) => {
+                let Key::Field(name) = key else {
+                    return Err(Diagnostic::new("expected_local_member", Some(expr.span)));
+                };
+                let shape = self
+                    .locals
+                    .get(name)
+                    .ok_or_else(|| Diagnostic::new("unknown_local", Some(expr.span)))?;
+                clone_shape(shape, self.budget)
+            }
             Kind::Access(base, key) if matches!(base.kind, Kind::Inputs) => {
                 let Key::Field(name) = key else {
                     return Err(Diagnostic::new("expected_input_member", Some(expr.span)));
@@ -210,6 +257,12 @@ impl Analysis<'_> {
                         (Shape::Known(Type::Map(inner)), Key::Index(_)) if string_index => {
                             declared(inner, true)
                         }
+                        (Shape::Object(items), Key::Field(name)) => {
+                            let shape = items.get(name).ok_or_else(|| {
+                                Diagnostic::new("unknown_record_field", Some(expr.span))
+                            })?;
+                            clone_shape(shape, self.budget)?
+                        }
                         (Shape::Array(items), Key::Index(_)) if numeric_index => {
                             let mut values = items.clone();
                             values.push(Shape::Missing);
@@ -241,6 +294,7 @@ pub(super) fn analyze(
         engine,
         declarations: &by_name,
         budget,
+        locals: &BTreeMap::new(),
     };
     for declaration in declarations {
         super::schema::check_types(
@@ -307,4 +361,58 @@ pub(super) fn analyze(
         return Err(Diagnostic::new("dependency_cycle", span));
     }
     Ok(order)
+}
+
+pub(super) fn check_expression(
+    engine: &Engine,
+    declarations: &[Declaration],
+    locals: &BTreeMap<String, Shape>,
+    expr: &Expr,
+    ty: &Type,
+    budget: &mut Budget,
+) -> Result<(), Diagnostic> {
+    let by_name = declarations.iter().map(|d| (d.name.clone(), d)).collect();
+    let shape = Analysis {
+        engine,
+        declarations: &by_name,
+        locals,
+        budget,
+    }
+    .infer(expr)?;
+    if !fits(&shape, ty, engine, budget)? {
+        return Err(Diagnostic::new("result_type_mismatch", Some(expr.span)));
+    }
+    Ok(())
+}
+
+pub(super) fn array_element(
+    engine: &Engine,
+    declarations: &[Declaration],
+    locals: &BTreeMap<String, Shape>,
+    expr: &Expr,
+    budget: &mut Budget,
+) -> Result<Shape, Diagnostic> {
+    let by_name = declarations.iter().map(|d| (d.name.clone(), d)).collect();
+    let shape = Analysis {
+        engine,
+        declarations: &by_name,
+        locals,
+        budget,
+    }
+    .infer(expr)?;
+    let mut shapes = Vec::new();
+    variants(shape, &mut shapes);
+    let mut elements = Vec::new();
+    for shape in shapes {
+        match shape {
+            Shape::Known(Type::Array(inner)) => variants(declared(&inner, false), &mut elements),
+            Shape::Array(items) => elements.extend(items),
+            _ => return Err(Diagnostic::new("expected_array", Some(expr.span))),
+        }
+    }
+    Ok(if elements.is_empty() {
+        Shape::Missing
+    } else {
+        Shape::Union(elements)
+    })
 }

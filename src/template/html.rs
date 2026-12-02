@@ -21,12 +21,192 @@ use std::{
 use url::Url;
 
 const MARKER: &str = "fox-internal-slot-";
+pub(super) const CONTROL_MARKER: &str = "fox-c:";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Category {
+    Document,
+    Flow,
+    Phrasing,
+}
+
+fn phrasing_element(tag: &str) -> bool {
+    matches!(
+        tag,
+        "a" | "abbr"
+            | "area"
+            | "audio"
+            | "b"
+            | "bdi"
+            | "bdo"
+            | "br"
+            | "button"
+            | "cite"
+            | "code"
+            | "data"
+            | "datalist"
+            | "del"
+            | "dfn"
+            | "em"
+            | "embed"
+            | "i"
+            | "img"
+            | "input"
+            | "ins"
+            | "kbd"
+            | "label"
+            | "map"
+            | "mark"
+            | "meter"
+            | "noscript"
+            | "output"
+            | "picture"
+            | "progress"
+            | "q"
+            | "ruby"
+            | "rp"
+            | "rt"
+            | "s"
+            | "samp"
+            | "select"
+            | "slot"
+            | "small"
+            | "span"
+            | "strong"
+            | "sub"
+            | "sup"
+            | "textarea"
+            | "time"
+            | "u"
+            | "var"
+            | "video"
+            | "wbr"
+    )
+}
+
+fn phrasing_parent(tag: &str) -> bool {
+    phrasing_element(tag) && !matches!(tag, "a" | "audio" | "del" | "ins" | "map" | "video")
+        || matches!(
+            tag,
+            "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "summary"
+        )
+}
+
+fn forbidden_control_parent(tag: &str) -> bool {
+    matches!(
+        tag,
+        "html"
+            | "head"
+            | "table"
+            | "caption"
+            | "colgroup"
+            | "col"
+            | "thead"
+            | "tbody"
+            | "tfoot"
+            | "tr"
+            | "td"
+            | "th"
+            | "select"
+            | "optgroup"
+            | "option"
+            | "textarea"
+            | "title"
+            | "script"
+            | "style"
+            | "svg"
+            | "math"
+            | "template"
+    )
+}
+
+fn flow_container(tag: &str) -> bool {
+    phrasing_parent(tag)
+        || matches!(
+            tag,
+            "body"
+                | "a"
+                | "address"
+                | "article"
+                | "aside"
+                | "blockquote"
+                | "dd"
+                | "details"
+                | "dialog"
+                | "div"
+                | "fieldset"
+                | "figcaption"
+                | "figure"
+                | "footer"
+                | "form"
+                | "header"
+                | "hgroup"
+                | "li"
+                | "main"
+                | "nav"
+                | "search"
+                | "section"
+                | "del"
+                | "ins"
+                | "audio"
+                | "video"
+                | "map"
+                | "legend"
+                | "dt"
+        )
+        || tag.contains('-')
+}
+
+fn flow_element(tag: &str) -> bool {
+    phrasing_element(tag)
+        || matches!(
+            tag,
+            "address"
+                | "article"
+                | "aside"
+                | "blockquote"
+                | "details"
+                | "dialog"
+                | "div"
+                | "dl"
+                | "fieldset"
+                | "figure"
+                | "footer"
+                | "form"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "header"
+                | "hgroup"
+                | "hr"
+                | "main"
+                | "menu"
+                | "nav"
+                | "ol"
+                | "p"
+                | "pre"
+                | "search"
+                | "section"
+                | "table"
+                | "ul"
+        )
+        || tag.contains('-')
+}
 
 pub(super) struct HtmlPlan {
     instructions: Vec<Instruction>,
+    depth: usize,
+    category: Category,
 }
 
 enum Instruction {
+    Control {
+        index: usize,
+        depth: usize,
+    },
     Literal(String),
     Text(Vec<Part>),
     Attribute {
@@ -58,6 +238,30 @@ impl HtmlPlan {
         offset: usize,
         names: &BTreeSet<String>,
         budget: &mut Budget,
+    ) -> Result<Self, Diagnostic> {
+        Self::compile_inner(source, offset, names, budget, None, &BTreeMap::new(), false)
+    }
+
+    pub(super) fn compile_composed(
+        source: &str,
+        offset: usize,
+        names: &BTreeSet<String>,
+        budget: &mut Budget,
+        fragment: Option<Category>,
+        controls: &BTreeMap<usize, Category>,
+    ) -> Result<Self, Diagnostic> {
+        Self::compile_inner(source, offset, names, budget, fragment, controls, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_inner(
+        source: &str,
+        offset: usize,
+        names: &BTreeSet<String>,
+        budget: &mut Budget,
+        fragment: Option<Category>,
+        controls: &BTreeMap<usize, Category>,
+        composed: bool,
     ) -> Result<Self, Diagnostic> {
         let span = SourceSpan {
             start: offset,
@@ -96,11 +300,22 @@ impl HtmlPlan {
             }]),
             state: &state,
         };
-        let builder = TreeBuilder::new(sink, Default::default());
+        let builder = if fragment.is_some() {
+            let context = sink.create_element(
+                QualName::new(None, html5ever::ns!(html), html5ever::local_name!("div")),
+                Vec::new(),
+                ElementFlags::default(),
+            );
+            TreeBuilder::new_for_fragment(sink, context, None, Default::default())
+        } else {
+            TreeBuilder::new(sink, Default::default())
+        };
         let tokenizer = Tokenizer::new(
             Guard {
                 inner: builder,
                 state: &state,
+                fragment: fragment.is_some(),
+                composed,
             },
             Default::default(),
         );
@@ -124,13 +339,22 @@ impl HtmlPlan {
         let nodes = tokenizer.sink.inner.sink.nodes.borrow();
         let mut instructions = Vec::new();
         let mut seen = vec![0usize; slots.len()];
+        let mut controls_seen = BTreeSet::new();
+        let mut plan_depth = 0;
+        let mut category = Category::Phrasing;
         let mut traversal = vec![(0, 0, false)];
         while let Some((index, depth, closing)) = traversal.pop() {
             let mut state = state.borrow_mut();
             state.budget.depth(depth)?;
+            plan_depth = plan_depth.max(depth);
             let node = &nodes[index];
+            let synthetic = fragment.is_some()
+                && node.parent == Some(0)
+                && matches!(&node.kind, Kind::Element(name, _) if name.local.as_ref() == "html");
             if closing {
-                if let Kind::Element(name, _) = &node.kind {
+                if let Kind::Element(name, _) = &node.kind
+                    && !synthetic
+                {
                     instructions.push(Instruction::Literal(format!("</{}>", name.local)));
                 }
                 continue;
@@ -142,7 +366,75 @@ impl HtmlPlan {
                 }
                 Kind::Comment(text) => {
                     state.budget.charge(text.len())?;
-                    instructions.push(Instruction::Literal(format!("<!--{text}-->")));
+                    if composed && text.starts_with(CONTROL_MARKER) {
+                        let control =
+                            usize::from_str_radix(text[CONTROL_MARKER.len()..].trim_end(), 16)
+                                .ok()
+                                .filter(|index| controls.contains_key(index))
+                                .ok_or_else(|| {
+                                    Diagnostic::new("invalid_control_marker", Some(span))
+                                })?;
+                        if !controls_seen.insert(control) {
+                            return Err(Diagnostic::new("invalid_control_context", Some(span)));
+                        }
+                        let child_category = controls[&control];
+                        if node
+                            .parent
+                            .is_none_or(|parent| !matches!(nodes[parent].kind, Kind::Element(_, _)))
+                        {
+                            return Err(Diagnostic::new("invalid_control_context", Some(span)));
+                        }
+                        let mut ancestor = node.parent;
+                        let mut phrasing_context = fragment == Some(Category::Phrasing);
+                        while let Some(index) = ancestor {
+                            state.budget.charge(1)?;
+                            if let Kind::Element(name, _) = &nodes[index].kind {
+                                let tag = name.local.as_ref();
+                                let root = nodes[index].parent == Some(0) && fragment.is_some();
+                                if Some(index) == node.parent && !root && !flow_container(tag) {
+                                    return Err(Diagnostic::new(
+                                        "invalid_control_context",
+                                        Some(span),
+                                    ));
+                                }
+                                if !root && !(tag == "html" && Some(index) != node.parent) {
+                                    if forbidden_control_parent(tag)
+                                        || name.ns != html5ever::ns!(html)
+                                    {
+                                        return Err(Diagnostic::new(
+                                            "invalid_control_context",
+                                            Some(span),
+                                        ));
+                                    }
+                                    phrasing_context |= phrasing_parent(tag);
+                                }
+                            }
+                            ancestor = nodes[index].parent;
+                        }
+                        if child_category == Category::Document {
+                            if fragment != Some(Category::Document)
+                                || node
+                                    .parent
+                                    .is_none_or(|parent| nodes[parent].parent != Some(0))
+                            {
+                                return Err(Diagnostic::new(
+                                    "document_component_context",
+                                    Some(span),
+                                ));
+                            }
+                        } else if phrasing_context && child_category != Category::Phrasing {
+                            return Err(Diagnostic::new("fragment_category_mismatch", Some(span)));
+                        }
+                        if child_category != Category::Phrasing {
+                            category = Category::Flow;
+                        }
+                        instructions.push(Instruction::Control {
+                            index: control,
+                            depth,
+                        });
+                    } else {
+                        instructions.push(Instruction::Literal(format!("<!--{text}-->")));
+                    }
                 }
                 Kind::Text(text) => {
                     instructions.push(Instruction::Text(parts(
@@ -153,11 +445,40 @@ impl HtmlPlan {
                     )?));
                 }
                 Kind::Element(name, attrs) => {
+                    if synthetic {
+                        for child in node.children.iter().rev() {
+                            traversal.push((*child, depth + 1, false));
+                        }
+                        continue;
+                    }
+                    let root_child = fragment.is_some() && node.parent.is_some_and(|parent|
+                        nodes[parent].parent == Some(0) &&
+                        matches!(&nodes[parent].kind, Kind::Element(name, _) if name.local.as_ref() == "html"));
+                    let phrasing_required = fragment.is_some() &&
+                        (root_child && fragment == Some(Category::Phrasing) ||
+                         node.parent.is_some_and(|parent| matches!(&nodes[parent].kind, Kind::Element(name, _) if phrasing_parent(name.local.as_ref()))));
+                    if phrasing_required && !phrasing_element(name.local.as_ref()) {
+                        return Err(Diagnostic::new("fragment_category_mismatch", Some(span)));
+                    }
+                    if root_child && !phrasing_element(name.local.as_ref()) {
+                        category = Category::Flow;
+                        if !flow_element(name.local.as_ref()) {
+                            return Err(Diagnostic::new("fragment_category_mismatch", Some(span)));
+                        }
+                    }
                     instructions.push(Instruction::Literal(format!("<{}", name.local)));
                     for attr in attrs {
                         let attr_name = attr.name.local.as_ref();
                         let dynamic = attr.value.contains(MARKER);
-                        if dynamic && (!attr.name.ns.is_empty() || !dynamic_attribute(attr_name)) {
+                        if dynamic
+                            && (!attr.name.ns.is_empty()
+                                || !dynamic_attribute_context(
+                                    name.local.as_ref(),
+                                    attrs,
+                                    attr_name,
+                                    composed,
+                                ))
+                        {
                             return Err(Diagnostic::new(
                                 "unsupported_interpolation_context",
                                 Some(span),
@@ -193,13 +514,33 @@ impl HtmlPlan {
                 traversal.push((*child, depth + 1, false));
             }
         }
+        if controls_seen.len() != controls.len() {
+            return Err(Diagnostic::new("invalid_control_context", Some(span)));
+        }
         if let Some((index, _)) = seen.iter().enumerate().find(|(_, count)| **count != 1) {
             return Err(Diagnostic::new(
                 "unsupported_interpolation_context",
                 Some(slots[index].span),
             ));
         }
-        Ok(Self { instructions })
+        Ok(Self {
+            instructions,
+            depth: plan_depth,
+            category,
+        })
+    }
+
+    pub(super) fn category(&self) -> Category {
+        self.category
+    }
+
+    pub(super) fn wrap_document(&mut self) {
+        self.instructions
+            .insert(0, Instruction::Literal("<html><head></head><body>".into()));
+        self.instructions
+            .push(Instruction::Literal("</body></html>".into()));
+        self.depth += 2;
+        self.category = Category::Document;
     }
 
     pub(super) fn render(
@@ -208,12 +549,27 @@ impl HtmlPlan {
         budget: &mut Budget,
     ) -> Result<String, Diagnostic> {
         let mut out = String::new();
+        self.render_into(values, budget, &mut out, &mut |_, _, _, _| {
+            Err(Diagnostic::new("invalid_control_context", None))
+        })?;
+        Ok(out)
+    }
+
+    pub(super) fn render_into<E: From<Diagnostic>>(
+        &self,
+        values: &BTreeMap<String, Option<Value>>,
+        budget: &mut Budget,
+        out: &mut String,
+        control: &mut impl FnMut(usize, usize, &mut Budget, &mut String) -> Result<(), E>,
+    ) -> Result<(), E> {
+        budget.depth(self.depth)?;
         for instruction in &self.instructions {
             budget.charge(1)?;
             match instruction {
-                Instruction::Literal(text) => budget.write(&mut out, text)?,
+                Instruction::Control { index, depth } => control(*index, *depth, budget, out)?,
+                Instruction::Literal(text) => budget.write(out, text)?,
                 Instruction::Text(parts) => {
-                    render_parts(parts, values, budget, &mut out, false)?;
+                    render_parts(parts, values, budget, out, false)?;
                 }
                 Instruction::Attribute { parts, url } => {
                     if let Some(kind) = url {
@@ -231,14 +587,14 @@ impl HtmlPlan {
                             Some(span) => error.at(span),
                             None => error,
                         })?;
-                        escape(&value, true, budget, &mut out)?;
+                        escape(&value, true, budget, out)?;
                     } else {
-                        render_parts(parts, values, budget, &mut out, true)?;
+                        render_parts(parts, values, budget, out, true)?;
                     }
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -558,6 +914,24 @@ fn dynamic_attribute(name: &str) -> bool {
     )
 }
 
+fn dynamic_attribute_context(tag: &str, attrs: &[Attribute], name: &str, composed: bool) -> bool {
+    dynamic_attribute(name)
+        || composed
+            && match (tag, name) {
+                ("html" | "a", "lang") | ("a" | "link", "hreflang") => true,
+                ("meta", "content") => {
+                    attrs.iter().any(|attr| {
+                        attr.name.ns.is_empty()
+                            && attr.name.local.as_ref() == "name"
+                            && attr.value.eq_ignore_ascii_case("description")
+                    }) && !attrs
+                        .iter()
+                        .any(|attr| matches!(attr.name.local.as_ref(), "http-equiv" | "charset"))
+                }
+                _ => false,
+            }
+}
+
 fn void_element(name: &str) -> bool {
     matches!(
         name,
@@ -645,6 +1019,8 @@ impl ParseState<'_> {
 struct Guard<'a, 'b> {
     inner: TreeBuilder<Handle, Arena<'a, 'b>>,
     state: &'a RefCell<ParseState<'b>>,
+    fragment: bool,
+    composed: bool,
 }
 
 impl TokenSink for Guard<'_, '_> {
@@ -658,6 +1034,12 @@ impl TokenSink for Guard<'_, '_> {
             }
             match &token {
                 Token::TagToken(tag) => {
+                    if self.fragment && matches!(tag.name.as_ref(), "html" | "head" | "body") {
+                        state.reject("fragment_document_wrapper");
+                    }
+                    if self.composed && tag.name.starts_with("fox:") {
+                        state.reject("invalid_control_context");
+                    }
                     if !state.charge(tag.name.len() + tag.attrs.len()) {
                         return TokenSinkResult::Continue;
                     }
@@ -679,11 +1061,19 @@ impl TokenSink for Guard<'_, '_> {
                             || (attr.value.contains(MARKER)
                                 && (name.starts_with("on")
                                     || name == "srcdoc"
-                                    || !dynamic_attribute(name)))
+                                    || !dynamic_attribute_context(
+                                        tag.name.as_ref(),
+                                        &tag.attrs,
+                                        name,
+                                        self.composed,
+                                    )))
                         {
                             state.reject("unsupported_interpolation_context");
                         }
                     }
+                }
+                Token::DoctypeToken(_) if self.fragment => {
+                    state.reject("fragment_document_wrapper");
                 }
                 Token::CommentToken(text) if text.contains(MARKER) => {
                     state.reject("unsupported_interpolation_context");

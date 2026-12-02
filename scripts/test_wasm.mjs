@@ -3,12 +3,12 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { readFile, writeFile, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { resolve, relative, sep, extname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 const root = resolve(import.meta.dirname, "../target/wasm-demo");
 const native = JSON.parse(await readFile(resolve(root, "native.json"), "utf8"));
+const nativeComposition = JSON.parse(await readFile(resolve(root, "native-composition.json"), "utf8"));
 const initial = JSON.parse(await readFile(resolve(root, "data.json"), "utf8"));
 assert.equal(native.ok, true);
 const requests = [];
@@ -37,7 +37,7 @@ const server = createServer(async (req, res) => {
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 const origin = `http://127.0.0.1:${server.address().port}`;
-const profile = await mkdtemp(resolve(tmpdir(), "fox-wasm-browser-"));
+const profile = await mkdtemp(resolve(root, "fox-wasm-browser-"));
 const browser = spawn(process.env.CHROME_BIN ?? "chromium", [
   "--headless", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run",
   "--no-default-browser-check", "--disable-background-networking",
@@ -125,6 +125,22 @@ try {
   await call("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await navigate("/");
   await state("ready");
+  const wasmComposition = await evaluate(`(async () => {
+    const module = await import("/pkg/fox_wasm_demo.js");
+    await module.default();
+    return JSON.parse(module.composition_proof());
+  })()`);
+  assert.deepEqual(wasmComposition, nativeComposition, "identical native/real-WASM bundle fixtures, diagnostics, limits and recovery");
+  const compositionCases = Object.fromEntries(wasmComposition.cases.map((item) => [item.case, item]));
+  assert.equal(compositionCases["ordered-slots-scopes"].result.ok, true);
+  assert.equal(compositionCases["empty-array"].result.ok, true);
+  assert.deepEqual(compositionCases.recovery.result, compositionCases["ordered-slots-scopes"].result);
+  for (const name of ["type-error", "child-url-error", "invalid-json", "aggregate-output", "aggregate-work", "cancelled"]) {
+    assert.equal(compositionCases[name].result.ok, false, name);
+    assert.equal(Object.hasOwn(compositionCases[name].result, "html"), false, name);
+  }
+  assert.equal(compositionCases["unused-cycle"].compileDiagnostic.diagnostic.code, "module_cycle");
+  assert.equal(compositionCases["skipped-type-error"].compileDiagnostic.diagnostic.code, "result_type_mismatch");
   assert.equal(await evaluate('document.querySelector("#html").textContent'), native.html, "native/WASM byte-for-byte HTML parity");
   assert.ok(await evaluate('document.querySelector("#source").textContent.includes("Input::title")'), "real .fox source loaded");
   assert.ok(await evaluate('JSON.parse(document.querySelector("#contract").textContent).contentSchema'), "real engine contract exported");
@@ -184,4 +200,4 @@ try {
   // Chromium helpers may finish profile writes after the main process exits.
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
-console.log("PASS: native/WASM HTML parity, live Worker render, escaped values, Missing fallback, typed errors, raw JSON limit, recovery, cancellation/restart, template-fetch retry, sandbox and 390px layout.");
+console.log("PASS: native/WASM document and bundle parity, lexical slots, ordered/empty loops, skipped-branch types, cycles, shared limits/cancellation/recovery; existing live Worker, sandbox and 390px layout.");
