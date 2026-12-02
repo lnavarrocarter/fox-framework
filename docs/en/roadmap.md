@@ -7,7 +7,9 @@
 H1 remains in documentation review. H2 has an [experimental implementation](engine.md)
 in [#58](https://github.com/lnavarrocarter/fox-framework/issues/58) and executable
 shared contracts in [#60](https://github.com/lnavarrocarter/fox-framework/issues/60).
-H3/H4 implementation is available on unmerged branches; H5-H7 remain planned.
+H3/H4 implementation is available on unmerged branches. The selected H5/H6
+adapters and mobile artifact are implemented for review; H7 still requires
+physical-device evidence and owner acceptance.
 The [real Fox website](sites.md) replaces the provisional generator, including API pages.
 The HTTP alpha comes from PR #44. Neither branch means the template roadmap is complete.
 

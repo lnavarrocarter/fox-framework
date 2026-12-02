@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fox #81 / Aceptación móvil</title>
+<link rel="stylesheet" href="./mobile.css">
+<script type="module" src="./mobile.js"></script>
+</head>
+<body><main>
+<h1>Fox #81 — physical mobile / móvil físico</h1>
+<p>Public fixtures only. No private input, UA, identifiers or uploads.
+Solo datos públicos; sin identificadores ni envíos.</p>
+<p><strong>Hardware acceptance: PENDING / PENDIENTE.</strong>
+A report is not physical-device proof. Un informe no acredita hardware.</p>
+<button id="run">Run automatic checks / Ejecutar pruebas</button>
+<p id="provenance">Source provenance not checked / Procedencia aún sin comprobar</p>
+<p id="status" role="status">Ready / Listo</p>
+<pre id="results"></pre>
+<iframe id="preview" title="Real WASM public output" sandbox=""></iframe>
+<h2>Touch and keyboard / Tacto y teclado</h2>
+<p>After automatic checks: focus this field with touch, open the software keyboard,
+type exactly <code>Fox é 🦊</code>, then tap Render. Confirm the preview heading
+and no horizontal scrolling in portrait and landscape.
+Tras las pruebas: tocar el campo, abrir teclado, escribir el texto indicado,
+tocar Render y comprobar título y ausencia de desbordamiento en ambas orientaciones.</p>
+<label for="touch">Public test text / Texto público</label>
+<input id="touch" autocomplete="off" maxlength="24">
+<button id="touch-render">Render / Renderizar</button>
+<h2>Separate operator declaration / Declaración separada</h2>
+<label>Physical browser selected by operator / Navegador físico declarado
+<select id="device"><option value="unattested">Not attested / Sin declarar</option>
+<option value="iphone-safari">Real iPhone + Safari</option>
+<option value="android-chrome">Real Android + Chrome</option></select></label>
+<p>No auto-detection. Choose only on the physical phone.
+Sin detección automática; seleccionar solo en el teléfono físico.</p>
+<label>OS version only / Solo versión del SO <input id="os" maxlength="24" placeholder="e.g. 18.1"></label>
+<label>Browser version only / Solo versión del navegador <input id="browser" maxlength="24" placeholder="e.g. 130.0"></label>
+<label><input id="physical" type="checkbox"> I operated the declared physical phone, not emulation /
+Usé el teléfono físico declarado, no emulación</label>
+<label><input id="touch-attested" type="checkbox"> Touch controls and Render succeeded /
+Controles táctiles y Render funcionaron</label>
+<label><input id="keyboard" type="checkbox"> Software keyboard entry succeeded /
+Entrada con teclado en pantalla funcionó</label>
+<label><input id="orientations" type="checkbox"> Portrait and landscape usable, no horizontal overflow /
+Vertical y horizontal utilizables sin desbordamiento</label>
+<button id="download" disabled>Download JSON report / Descargar informe JSON</button>
+<p>Return both phone reports to the owner for review. Gate stays pending here.
+Entregar ambos informes para revisión; la aceptación permanece pendiente.</p>
+</main></body></html>

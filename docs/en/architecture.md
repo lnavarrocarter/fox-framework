@@ -14,8 +14,10 @@ actually bound `Server`, which accepts and drains connections. Closures capture
 application state; there is no global singleton. `Next` is a one-use middleware
 continuation. See [current source](../../src/lib.rs).
 
-The alpha buffers bodies and responses. It has no streaming, HTTP/2,
-WebSocket or TLS. H2 adds template compilation/rendering as a separate module.
+The default alpha buffers bodies and responses. Optional native `streaming`
+adds SSE and WebSockets while preserving the public buffered Response type.
+HTTP/2 and TLS remain outside the server. H2 template compilation/rendering is
+a separate portable module.
 
 ## Experimental engine architecture
 
@@ -46,10 +48,34 @@ values and must obey their reviewed capability/resource contract.
 H2 owns parsing, evaluation, rendering and diagnostics. H3 owns site discovery,
 assets, routes, output confinement and CLI build/preview. H4 owns HTTP renderer
 integration and web/API controls. The [engine module](engine.md) now implements the first H2 vertical slice;
-the H3/H4 integrations remain future work.
+the H3/H4 integrations are implemented on unmerged branches.
 
 Compilation may cache immutable parsed documents in a future design. Request
 contexts must never leak between renders; output caching is a separate feature.
 No workspace split, trait signatures or helper ABI is finalized in H1.
+
+## Selected H5/H6 adapter decisions
+
+The [owner-selected contract](mobile-h5-h7.md) keeps `auth`, `streaming` and `ai`
+native and opt-in. The pure engine and core-only WASM acquire none of their
+database, network or identity capabilities.
+
+The [first auth adapter](auth.md) uses local Argon2id users, hashed opaque
+server sessions, transactional SQLite roles/ownership, exact Origin and CSRF.
+The reference content editor renders trusted Fox templates; credentials and
+permission acquisition stay outside evaluation.
+
+[Realtime](realtime.md) uses a private single-use transport extension, bounded
+channels and protocol-library WebSockets. The server tracks upgraded callbacks
+in the same shutdown task set, not unowned background connections.
+Ordinary body-transforming middleware must recognize streaming responses.
+
+The [AI client](ai.md) obtains untrusted JSON from an explicit compatible endpoint
+and model, then applies the engine's existing data schema/validator. It does not
+run model-generated templates, scripts or tools. Neither HTTP clients nor model
+selection become engine globals.
+
+These are reduced new adapters, not compatibility ports of every 1.x package.
+Physical mobile reports and the H7 review remain separate acceptance gates.
 
 See [language](fox-language.md) and [security](security.md).

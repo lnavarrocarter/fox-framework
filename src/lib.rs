@@ -2,10 +2,14 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(feature = "ai")]
+pub mod ai;
 #[cfg(feature = "server")]
 pub mod api;
 #[cfg(feature = "server")]
 mod app;
+#[cfg(feature = "auth")]
+pub mod auth;
 #[cfg(feature = "server")]
 mod error;
 #[cfg(feature = "server")]
@@ -24,6 +28,8 @@ mod router;
 mod server;
 #[cfg(feature = "site")]
 pub mod site;
+#[cfg(feature = "streaming")]
+pub mod streaming;
 pub mod template;
 #[cfg(feature = "server")]
 pub mod web;
