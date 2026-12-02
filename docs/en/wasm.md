@@ -32,11 +32,10 @@ Templates, schemas and browser data are visible to the client; do not embed secr
 
 ## Build and run
 
-Requirements: the pinned Rust toolchain, Git and Python 3.11+.
-Before the stacked PRs merge, use the MVP branch:
+Requirements: the pinned Rust toolchain and Python 3.11+, from the reviewed
+stacked implementation checkout:
 
 ```sh
-git switch feat/wasm-mobile-mvp
 rustup target add wasm32-unknown-unknown
 ```
 
@@ -94,9 +93,12 @@ Chromium desktop and a 390px mobile-emulated viewport are tested. The latter
 checks the host layout and a byte-identical native-reference output page,
 including UTF-8 text. It is **not** an Android/iOS device test.
 
-Before calling this mobile-supported, verify real Android Chrome/WebView and
-iOS Safari/WKWebView versions, startup/download/memory, rendering and errors,
-cancellation, touch/keyboard behavior and host security policy.
+The owner selected **Safari on a real iPhone and Chrome on a real Android**,
+not native apps or WebViews. Use the downloadable public-fixture
+[physical acceptance artifact and bilingual run procedure](mobile-acceptance.md).
+Automatic results and operator physical/touch/keyboard declarations are separate;
+both device reports require owner review. Desktop smoke cannot complete H7.
 No native bindings, app packaging, offline cache or OS capabilities exist yet.
-The Python/rustdoc website remains a documentation prototype; this MVP does
-not migrate the full website to Fox or authorize publication.
+The bilingual guide/API website is now Fox-rendered using the shared engine,
+with Python/rustdoc build tooling; see [sites](sites.md). Neither that migration
+nor this MVP authorizes publication.

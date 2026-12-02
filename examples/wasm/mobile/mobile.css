@@ -1,0 +1,9 @@
+:root { font: 16px/1.5 system-ui, sans-serif; color: #23332c; background: #fffef9; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 52rem; margin: auto; padding: 1rem; overflow-wrap: anywhere; }
+label { display: block; margin: 1rem 0; }
+input:not([type=checkbox]), select { display: block; width: 100%; max-width: 32rem; font: inherit; padding: .6rem; }
+button { font: inherit; min-height: 48px; padding: .6rem; margin: .4rem 0; max-width: 100%; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+iframe { width: 100%; height: 28rem; border: 1px solid #bbc; background: white; }

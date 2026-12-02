@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp, test/h2-boundary-coherence, test/h2-bounded-fuzzing, review/h1-h2-consolidation, docs/h3-h4-contracts, feat/h3-typed-composition, feat/h3-shared-composition]
+    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp, test/h2-boundary-coherence, test/h2-bounded-fuzzing, review/h1-h2-consolidation, docs/h3-h4-contracts, feat/h3-typed-composition, feat/h3-shared-composition, feat/h5-h7-contracts, feat/h5-h7-implementation]
   workflow_dispatch:
 
 permissions:
@@ -50,9 +50,29 @@ jobs:
       - name: Verify packaged engine conformance
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          cargo test --all-features --lib --test template --test composition --test site --test web --test api --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
+          cargo test --all-features --lib --test template --test composition --test site --test web --test api --test auth --test ai --test streaming --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
       - name: Build example container
         run: docker build --tag fox-example:ci .
+
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned dependency auditor
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit locked dependencies
+        run: |
+          mkdir -p target
+          sha256sum Cargo.lock > target/dependency-audit.lock.sha256
+          cargo audit --json > target/dependency-audit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fox-dependency-audit
+          path: |
+            target/dependency-audit.json
+            target/dependency-audit.lock.sha256
 
   wasm:
     runs-on: ubuntu-latest
@@ -78,6 +98,59 @@ jobs:
         run: |
           node --test scripts/wasm_browser.test.mjs
           node scripts/test_wasm.mjs
+      - name: Attest clean committed mobile inputs
+        run: |
+          python3 - <<'PY'
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+
+          def require_clean():
+              if git("status", "--porcelain=v1", "--untracked-files=all"):
+                  raise SystemExit("Refusing dirty checkout")
+
+          require_clean()
+          commit = git("rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+          sys.path.insert(0, "scripts")
+          from mobile import source_hashes
+          from mobile_server import canonical, digest
+
+          working = source_hashes()
+          committed = {
+              name: digest(git("cat-file", "blob", f"{commit}:{name}"))
+              for name in working
+          }
+          if working != committed:
+              raise SystemExit("Working inputs differ from committed Git blobs")
+          require_clean()
+          if git("rev-parse", "HEAD").decode().strip() != commit:
+              raise SystemExit("HEAD changed")
+          provenance = {
+              "schemaVersion": 1,
+              "sourceState": "clean",
+              "sourceCommit": commit,
+              "sourceSha256": digest(canonical(committed)),
+          }
+          Path("target/mobile-source.json").write_bytes(canonical(provenance))
+          PY
+      - name: Build physical-device acceptance artifact and desktop smoke
+        env:
+          CHROME_BIN: google-chrome
+        run: |
+          python3 scripts/mobile.py build --provenance target/mobile-source.json
+          python3 target/mobile-acceptance/serve.py --verify-only
+          node scripts/mobile_smoke.mjs
+          (cd target && sha256sum -c fox-mobile-acceptance.zip.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fox-mobile-acceptance
+          path: |
+            target/fox-mobile-acceptance.zip
+            target/fox-mobile-acceptance.zip.sha256
+            target/mobile-source.json
       - uses: actions/upload-artifact@v4
         with:
           name: fox-wasm-mvp

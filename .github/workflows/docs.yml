@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp, test/h2-boundary-coherence, test/h2-bounded-fuzzing, review/h1-h2-consolidation, docs/h3-h4-contracts, feat/h3-typed-composition, feat/h3-shared-composition]
+    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp, test/h2-boundary-coherence, test/h2-bounded-fuzzing, review/h1-h2-consolidation, docs/h3-h4-contracts, feat/h3-typed-composition, feat/h3-shared-composition, feat/h5-h7-contracts, feat/h5-h7-implementation]
   workflow_dispatch:
 
 permissions:

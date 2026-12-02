@@ -7,7 +7,9 @@
 H1 sigue en revisión documental. H2 tiene [implementación experimental](engine.md)
 en [#58](https://github.com/lnavarrocarter/fox-framework/issues/58) y contratos
 compartidos ejecutables en [#60](https://github.com/lnavarrocarter/fox-framework/issues/60).
-H3/H4 tienen implementación en ramas sin fusionar; H5-H7 siguen planificados.
+H3/H4 tienen implementación en ramas sin fusionar. Los adaptadores elegidos H5/H6
+y el artefacto móvil están implementados para revisión; H7 sigue requiriendo
+evidencia física y aceptación del propietario.
 La [website Fox real](sites.md) sustituye el generador provisional, incluida la API.
 La alpha HTTP viene del PR #44. Ninguna rama completa el roadmap.
 

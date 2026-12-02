@@ -14,9 +14,10 @@ TcpListener -> Hyper HTTP/1.1 -> límites de cuerpo/plazo -> router Fox
 Los closures capturan el estado; no existe singleton global. `Next` es una
 continuación de middleware de un solo uso. Ver [código actual](../../src/lib.rs).
 
-La alpha almacena cuerpos y respuestas completos en memoria. No incluye
-streaming, HTTP/2, WebSocket ni TLS. H2 añade compilación/renderizado de
-plantillas como módulo separado.
+La alpha por defecto almacena cuerpos/respuestas completos. La feature nativa
+opcional `streaming` agrega SSE/WebSockets conservando Response público.
+HTTP/2 y TLS siguen fuera del servidor. H2 mantiene compilación/renderizado
+de plantillas como módulo portable separado.
 
 ## Arquitectura experimental del motor
 
@@ -47,10 +48,35 @@ explícitos y deben cumplir su contrato revisado de capacidades y recursos.
 H2 comprende parsing, evaluación, renderizado y diagnósticos. H3 comprende
 descubrimiento del sitio, assets, rutas, aislamiento de salida y CLI build/preview.
 H4 comprende integración HTTP y controles web/API. El [módulo del motor](engine.md)
-implementa la primera entrega vertical H2; las integraciones H3/H4 son futuras.
+implementa la primera entrega vertical H2; H3/H4 están en ramas sin fusionar.
 
 Un diseño futuro puede cachear documentos parseados inmutables. Los contextos
 por solicitud nunca deben filtrarse entre renders; cachear respuestas es otra
 funcionalidad. H1 no fija crates, firmas de traits ni ABI de helpers.
+
+## Decisiones de adaptadores H5/H6 elegidos
+
+El [contrato elegido por el propietario](mobile-h5-h7.md) mantiene `auth`,
+`streaming` y `ai` nativos y opt-in. El motor puro y WASM core-only no adquieren
+sus capacidades de base de datos, red ni identidad.
+
+El [primer adaptador auth](auth.md) usa usuarios Argon2id locales, sesiones
+opacas hasheadas, roles/ownership SQLite transaccionales y Origin/CSRF exactos.
+El editor renderiza plantillas Fox confiables; obtener credenciales/permisos
+permanece fuera de evaluación.
+
+[Tiempo real](realtime.md) usa extensión privada de transporte de un solo uso,
+canales acotados y librería de protocolo WebSocket. El servidor sigue los
+callbacks upgrade en el mismo conjunto de tareas de apagado, no como conexiones
+background sin propietario. Middleware que transforma cuerpos debe reconocer
+respuestas streaming.
+
+El [cliente IA](ai.md) obtiene JSON no confiable de endpoint/modelo explícitos
+y aplica el esquema/validador existentes. No ejecuta plantillas, scripts ni
+herramientas generadas. Clientes HTTP y selección de modelos no se vuelven
+globals del motor.
+
+Son adaptadores nuevos reducidos, no ports compatibles de todos los paquetes
+1.x. Reportes móviles físicos y revisión H7 siguen siendo gates separados.
 
 Ver [lenguaje](fox-language.md) y [seguridad](security.md).
