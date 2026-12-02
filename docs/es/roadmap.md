@@ -42,9 +42,10 @@ El [MVP WASM](wasm.md), seguido en
 ejecución `.fox` en navegador y paridad con salida nativa. Se comprueba layout
 Chromium móvil emulado; sigue pendiente aceptación Android/iOS real.
 
-1. [#62](https://github.com/lnavarrocarter/fox-framework/issues/62): ampliar
-   fronteras de tipos/accesos/HTML/recursos implementados y comprobar coherencia
-   entre JSON Schema exportado y validación del render.
+1. [#62](https://github.com/lnavarrocarter/fox-framework/issues/62): fronteras
+   dirigidas de tipos/accesos/HTML/recursos y pruebas independientes de
+   coherencia JSON Schema/render implementadas en la rama de trabajo. Ver
+   [alcance y exclusiones semánticas](engine.md); siguen requiriendo revisión.
 2. Seguir con fuzzing acotado y regresiones; revisar la pila de PRs abiertas.
    CI verde no completa H1/H2 ni autoriza fusiones automáticas.
 3. Revisar contratos de composición antes de añadir layouts, componentes o iteración.

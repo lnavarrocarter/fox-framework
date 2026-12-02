@@ -20,6 +20,7 @@ does not merge it, publish a crate or close historical npm updates.
 | Async middleware, typed JSON/errors, HTTP limits/drain | Yes | H4 web/API controls |
 | Rust HTTP-project CLI | Yes | H3 `.fox` site build/preview |
 | `.fox` parser, functions/helpers, HTML rendering | Experimental H2 branch | [Implemented subset](engine.md), no complete H2 claim |
+| Exported schema / render coherence | Directed H2 tests with independent draft 2020-12 validation | [Structural boundaries and semantic exclusions](engine.md); fuzzing pending |
 | Layouts, components, assets and site generation | No | H2 reviewed composition; H3 site workflow |
 | HTTP validation, CORS, rate limiting, OpenAPI | No dedicated features | H4 |
 | Logging | Optional tracing middleware | H4 broader observability |
