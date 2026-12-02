@@ -28,6 +28,7 @@ Use it before the historical design references below.
 - [Vision and scope](vision.md)
 - [Architecture: current and proposed](architecture.md)
 - [Approved H3/H4 implementation contract](sites-web.md)
+- [Owner-selected mobile and H5-H7 contract](mobile-h5-h7.md)
 - [Fox language: proposed specification](fox-language.md)
 - [Approved type contract](types.md)
 - [Approved expressions and dependency contract](expressions.md)
