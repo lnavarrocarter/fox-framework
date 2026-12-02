@@ -8,15 +8,17 @@ Functional and contract review for
 [#70](https://github.com/lnavarrocarter/fox-framework/issues/70), before H3
 composition. The reviewed implementation is the accumulated tree at
 `210b82e84e26dac71c25aaa5d00e4cb430b5e5be`, not the historical default branch.
-This report adds documentation and CI branch coverage, not engine capabilities.
+Consolidation changes documentation, CI branch coverage and offline CLI test
+resolution, not engine capabilities or generated application behavior.
 
 The owner approved shared-engine composition for static/HTTP/WASM adapters and
 **preparing and reviewing PRs without merging**. That does not approve a grammar,
 publication, a release, legacy parity or real-device compatibility. Detailed
 H3/H4 contracts require their own review; they are not implemented by #70.
 
-No new functional regression or conflict requiring a production-code fix was
-confirmed in the examined paths. This is not exhaustive proof, an independent
+One offline-test reproducibility defect was confirmed and fixed below; no new
+production-code regression was confirmed in the examined paths.
+This is not exhaustive proof, an independent
 security audit, a mobile acceptance test or approval to mark H2 complete.
 
 ## Pinned stack
@@ -76,6 +78,32 @@ does not supply these automatically. Transport/parser/body/deadline errors
 can occur outside the application middleware pipeline.
 
 ## Verification gate
+
+The first consolidation CI run,
+[#46933766933](https://github.com/lnavarrocarter/fox-framework/actions/runs/46933766933),
+failed at `tests/cli.rs:64` on head
+`2299c01364c094b0ca8df93da73238e51409a628`. A new scaffold had no lockfile;
+`cargo check --offline` tried fresh dependency resolution, but the cached
+`pin-project-lite 0.2.18` had been yanked. The workspace itself still correctly
+builds that previously locked version.
+
+Refreshing only registry metadata reproduced the CI failure locally without
+changing `Cargo.lock`:
+
+```sh
+cargo update --dry-run --package pin-project-lite
+cargo test --locked --test cli
+```
+
+The existing integration test now seeds **only its temporary generated project**
+with the workspace lock before offline checking. Cargo still checks the actual
+generated manifest and application; no dependency substitution, online retry,
+ignored failure or generator behavior change. This validates compilation with
+the dependency graph actually cached/validated by the workspace, not a clean
+online resolution against a mutable registry. Root and fuzz locks stay unchanged.
+The same test failed before this change and passes afterward with refreshed
+metadata. Real newly generated applications still resolve their own dependencies
+on their first normal Cargo build.
 
 Run the existing CI suite on the consolidation PR head: formatting, Clippy,
 workspace/core-only tests, doctests, authoring example, packaged/extracted
