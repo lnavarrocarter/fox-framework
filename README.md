@@ -10,13 +10,16 @@ or other HTTP application framework is used.
 
 The experimental H2 branch adds a typed `.fox` compiler and bounded HTML
 renderer, with registered Rust helpers and JSON Schema export for AI authoring.
-Static and dynamic callers share the same render API. It invokes no models
-and is not a full JavaScript runtime, site builder or production-ready engine.
+Static, HTTP and WASM callers share typed bundle composition, lexical slots,
+ordered loops and one render budget. The unmerged H3/H4 implementation adds
+confined static sites, a preview CLI, bounded HTTP rendering, typed JSON,
+explicit OpenAPI 3.1, CORS, peer quotas and transport observations.
+It invokes no models and is not a general JavaScript runtime or production release.
 
-The provisional bilingual website lives on `docs/bilingual-website`, stacked
-on the engine conformance PR. Its landing, guides and runnable-example catalog
-use the existing Python/rustdoc generator, without Node. Migration of the
-website to Fox itself is later H3 work, not an implemented capability.
+The bilingual website now renders its landing, guides **and API reference**
+through Fox. Python's standard library prepares trusted inputs; an isolated
+pinned nightly extracts public API metadata, not rustdoc HTML. No Node service
+is required. Publication and real-mobile acceptance remain separate gates.
 
 The `feat/wasm-mobile-mvp` branch adds a separate real-engine browser proof:
 compile `.fox` inside a WASM Worker, edit typed JSON and view sandboxed HTML.
@@ -24,23 +27,22 @@ See the [WASM guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/w
 viewport are checked, **not real Android/iOS devices or native bindings**.
 The documentation website remains a prototype, not approved for publication.
 
-[English guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/index.md) |
-[Guía en español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/index.md) |
-[Roadmap](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/roadmap.md) |
-[Contrato `.fox`](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/fox-language.md)
+[English guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/index.md) |
+[Guía en español](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/es/index.md) |
+[Roadmap](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/roadmap.md) |
+[Contrato `.fox`](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/es/fox-language.md)
 
 ## Run from source
 
 Install Rust with rustup, then:
-Before this migration is merged, check out `migration/rust-framework` before
-running Cargo commands.
-The experimental engine is on `feat/h2-template-engine`, stacked on the
-unmerged migration and contract PRs. Run `cargo run --locked --example marketing`
-there for the schema/compile/render example with human and simulated AI content.
+Before this migration is merged, use the unmerged implementation branch, not
+the historical TypeScript `main`. `marketing` demonstrates shared content
+contracts; `web_api` demonstrates actual HTTP rendering and validated JSON.
 
 ```sh
 git clone https://github.com/lnavarrocarter/fox-framework.git
 cd fox-framework
+git switch feat/h3-shared-composition
 cargo run --locked --example hello
 # In another terminal:
 curl http://127.0.0.1:3000/health
@@ -109,9 +111,13 @@ There is no `npx`, npm runtime, deployment command or controller generator.
 - Async middleware, short-circuiting, typed JSON and explicit handler errors.
 - Body limits, header/request deadlines, connection limits and bounded graceful shutdown.
 - Tracing request logging and optional conservative response headers.
-- A Rust project CLI, runnable example, Cargo tests and static rustdoc.
+- Rust HTTP/site CLIs and runnable examples.
 - Experimental typed template engine, normalized HTML, cooperative limits and
   machine-readable content contracts; see the engine guide.
+- Shared typed composition for static/HTTP/WASM, confined site build/preview,
+  and a real Fox-rendered bilingual guide/API website.
+- Opt-in bounded SSR, registered JSON validation/OpenAPI, static snapshots,
+  exact CORS, peer token buckets and bounded transport observations.
 
 Authentication, databases, model providers, agents, vectors, caching, events, plugins,
 cloud deployment and the Next.js website are **not ported**. TLS, HTTP/2 and
@@ -122,17 +128,16 @@ claims are made.
 
 The engine requires reviewed templates. Generated source needs review and an
 isolated preview; compilation is not HTML sanitization or a native-helper
-sandbox. Layouts/components/loops, site commands and dedicated HTTP template
-integration are not included. See the
-[engine guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h2-template-engine/docs/en/engine.md).
+sandbox. See the implemented composition/site/HTTP guides alongside the
+[engine guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/engine.md).
 
 ## Validation and documentation
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --all-targets --locked
-cargo test --doc --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-targets --all-features --locked
+cargo test --workspace --all-features --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --lib --locked
 cargo doc --no-deps --lib --open
 python3 scripts/docs.py check
@@ -140,16 +145,23 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 RUSTDOCFLAGS="-D warnings" python3 scripts/docs.py build
 ```
 
-On `docs/bilingual-website`, open `target/doc/index.html` after the Python build
-for the landing, English/Spanish guides, examples and API navigation.
-Python 3 uses only its standard library; rustdoc renders
-the Markdown. Checks cover counterpart files and local links, not semantic
-translation accuracy or execution of proposed `.fox` samples.
+Install metadata-only `nightly-2026-11-30` before the website build.
+Open `target/fox-website-source/dist/index.html`, or run
+`cargo run --locked --features site --bin fox -- site preview target/fox-website-source/fox.site.json`.
+Fox renders every page; public API metadata excludes private items.
+Checks cover paired guides, links, API anchors and source-publication boundaries,
+not semantic translation accuracy or real-device compatibility.
 
-See the [migration guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/migration.md),
-[architecture](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/architecture.md)
-and [contributing guide](https://github.com/lnavarrocarter/fox-framework/blob/main/CONTRIBUTING.md).
-The documentation workflow builds paired guides and rustdoc on PRs and deploys
+```sh
+cargo run --locked --features site --bin fox -- site new ../my-site
+cargo run --locked --features site --bin fox -- site build ../my-site/fox.site.json
+cargo run --locked --features site --bin fox -- site preview ../my-site/fox.site.json
+```
+
+See the [migration guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/migration.md),
+[architecture](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/architecture.md)
+and [contributing guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/CONTRIBUTING.md).
+The documentation workflow builds the real Fox website on PRs and deploys
 static pages only after a push to `main` or a manual run on `main`.
 
 MIT licensed. Historical TypeScript sources are available in Git history at

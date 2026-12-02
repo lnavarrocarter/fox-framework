@@ -1,0 +1,38 @@
+Use::link = "link.fox";
+Input::title: string = () => data.title;
+Input::language: string = () => data.language;
+Input::description: string = () => data.description;
+Input::css_url: string = () => data.css_url;
+Input::home_url: string = () => data.home_url;
+Input::alternate_url: string = () => data.alternate_url;
+Input::alternate_language: string = () => data.alternate_language;
+Input::alternate_label: string = () => data.alternate_label;
+Input::skip_label: string = () => data.skip_label;
+Input::nav_label: string = () => data.nav_label;
+Input::status: string = () => data.status;
+Input::generator: string = () => data.generator;
+Input::source_url: string = () => data.source_url;
+Slot::body: flow;
+<!doctype html>
+<html lang="$language">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="description" content="$description">
+<title>$title</title>
+<link rel="stylesheet" href="$css_url">
+<link rel="alternate" hreflang="$alternate_language" href="$alternate_url">
+</head>
+<body>
+<a class="skip-link" href="#main-content">$skip_label</a>
+<header class="site-header"><div class="header-inner">
+<a class="brand" href="$home_url"><span class="brand-mark" aria-hidden="true">F</span>Fox<span class="brand-tag">Rust / alpha</span></a>
+<nav aria-label="$nav_label">
+<fox:each items="data.links" as="link"><fox:component name="link" props='{"label":locals.link.label,"url":locals.link.url}'></fox:component></fox:each>
+<a class="language-switch" href="$alternate_url" lang="$alternate_language" hreflang="$alternate_language">$alternate_label</a>
+</nav></div></header>
+<main id="main-content" class="site-content guide" tabindex="-1"><fox:slot name="body"></fox:slot></main>
+<footer class="site-footer"><div><strong>Fox Framework</strong><p>$status</p><p>$generator</p></div><a href="$source_url">GitHub</a></footer>
+</body>
+</html>

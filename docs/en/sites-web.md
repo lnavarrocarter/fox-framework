@@ -1,10 +1,12 @@
-# H3/H4 contract proposal
+# Approved H3/H4 contract
 
 [Guide](index.md) | [Español](../es/sites-web.md)
 
 ## Status and boundaries
 
-**Owner-approved implementation contract, not implemented syntax or runnable commands.**
+**Owner-approved contract; implementation is available on the unmerged branch.**
+See [composition](composition.md), [sites](sites.md), [HTTP](http-adapters.md)
+and [web controls](web-controls.md) for executable APIs and limitations.
 The owner approved this proposal with one change: the API reference must also
 be rendered with Fox, with no passthrough rustdoc-page exception.
 Composition belongs in the shared engine, identical across static/HTTP/WASM adapters.
@@ -35,11 +37,11 @@ Unknown imports and every import cycle fail before rendering, even in unused
 branches. A bundle has at most 128 modules; source bytes count all unique
 reachable module sources against the engine ceiling.
 
-Proposed complete example: `pages/home.fox` calls a document layout and passes
+Approved complete example: `pages/home.fox` calls a document layout and passes
 typed records to a fragment. The host registers closed `Page` and `Card` records;
 `Page` contains `title: string` and `cards: Card[]`; `Card` contains
-`heading: string`. These code fences deliberately use `text` because the grammar
-is not executable yet.
+`heading: string`. These `text` fences retain the approved normative example;
+bundle compilation now implements this grammar.
 
 ```text
 Use::shell = "layouts/base.fox";
@@ -121,7 +123,7 @@ API compatible by wrapping it for the new bundle API.
 
 ## H3-B: explicit site, build and preview
 
-Proposed commands, not available today:
+Approved commands, now available with the explicit `site` feature:
 
 ```text
 fox site new <directory>
@@ -191,7 +193,7 @@ Responsive checks are not a substitute for pending real-mobile acceptance.
 All additions are explicit server-adapter APIs; existing plain routes and
 middleware retain their behavior. Specification/tests precede each block.
 
-| Block | Proposed contract and acceptance |
+| Block | Approved contract and acceptance |
 | --- | --- |
 | Rendering | Compile immutable bundles at startup; request/data acquisition stays in an explicit host provider. Render off the async executor with a bounded concurrency permit held until work finishes. Dropping/timing out a request cancels cooperating work; saturation returns 503, not an unbounded queue. Native noncooperating helpers are still not forcibly interruptible. Return complete UTF-8 HTML or a sanitized error, never partial HTML/private diagnostics. |
 | Typed validation | Reuse registered closed types and the engine's pure validation path, not fake template renders or a second schema evaluator. New validated endpoints distinguish malformed JSON (400), unsupported media type (415) and structural/type violations (422); old `Request::json` keeps its existing 400 behavior. No coercion; expose stable codes without submitted values. Additional business rules remain explicit host validation, not inferred from schema. |

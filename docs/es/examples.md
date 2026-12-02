@@ -37,6 +37,15 @@ ni inicia un servidor de preview.
 
 ## Comprobar el comportamiento
 
+El [ejemplo web/API](../../examples/web_api.rs) añade render HTTP Fox real,
+JSON tipado y OpenAPI montado explícitamente:
+
+```sh
+cargo run --locked --example web_api
+```
+
+Ver [adaptadores HTTP](http-adapters.md) y [comandos de sitios reales](sites.md).
+
 ```sh
 cargo test --locked --test template
 cargo test --locked --lib template::conformance -- --nocapture
@@ -51,7 +60,7 @@ H1 no prometen que toda construcción propuesta esté implementada.
 
 Para compilar `.fox` realmente dentro del navegador, seguir la
 [guía del MVP WebAssembly](wasm.md). Esa demo usa el motor; esta website
-documental sigue usando Python/rustdoc y no está aprobada para lanzar el producto.
+documental ya renderiza todas sus páginas con Fox, sin aprobar un lanzamiento público.
 
 ```sh
 python3 scripts/docs.py check
@@ -59,13 +68,14 @@ python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/docs.py build
 ```
 
-Abrir `target/doc/index.html` o servir el directorio generado localmente:
+Instalar antes `nightly-2026-11-30` aislado para metadata de API pública.
+Abrir `target/fox-website-source/dist/index.html` o previsualizar la publicación:
 
 ```sh
-python3 -m http.server 8000 --bind 127.0.0.1 --directory target/doc
+cargo run --locked --features site --bin fox -- site preview target/fox-website-source/fox.site.json
 ```
 
-Visitar `http://127.0.0.1:8000/`. Detener con Ctrl-C.
-Es el servidor estático local de Python, **no un comando `fox preview` implementado**.
-La website requiere Python 3, Git y el toolchain Rust fijado, no Node.js.
-Es un sitio provisional Python/rustdoc; migrarlo a Fox corresponde a H3.
+Visitar `http://127.0.0.1:4173/`. Detener con Ctrl-C.
+Python 3/Git preparan entradas; Rust stable renderiza HTML Fox y nightly aislado
+extrae metadata estructurada de API. No usa servicio Node ni HTML rustdoc.
+Siguen abiertos los criterios de dispositivos reales y publicación.

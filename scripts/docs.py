@@ -187,64 +187,9 @@ def localize_html(document, language):
 
 
 def build(root=ROOT):
-    root = root.resolve()
-    pages = check(root)
-    subprocess.run(
-        ["cargo", "doc", "--no-deps", "--lib", "--locked"],
-        cwd=root,
-        check=True,
-    )
-    site = root / "target" / "doc"
-    commit = subprocess.run(
-        ["git", "rev-parse", "--verify", "HEAD"], cwd=root,
-        check=True, capture_output=True, text=True,
-    ).stdout.strip()
-    source_url = SOURCE_URL.replace("/main/", f"/{commit}/")
-    generated = []
-    with tempfile.TemporaryDirectory(prefix="fox-guides-") as directory:
-        for source in pages:
-            relative = source.relative_to(root / "docs")
-            output = (site / relative).with_suffix(".html")
-            markdown = Path(directory) / relative
-            markdown.parent.mkdir(parents=True, exist_ok=True)
-            markdown.write_text(
-                render_links(root, source, output, source.read_text(encoding="utf-8"), source_url),
-                encoding="utf-8",
-            )
-            chrome = []
-            for name, content in zip(("head", "before", "after"), page_chrome(source, root)):
-                fragment = Path(directory) / f"{name}.html"
-                fragment.write_text(content, encoding="utf-8")
-                chrome.append(str(fragment))
-            output.parent.mkdir(parents=True, exist_ok=True)
-            subprocess.run(
-                [
-                    "rustdoc", "--edition=2024", "-D", "warnings",
-                    "--markdown-no-toc",
-                    "--html-in-header", chrome[0],
-                    "--html-before-content", chrome[1],
-                    "--html-after-content", chrome[2],
-                    "--output", str(output.parent), str(markdown),
-                ],
-                cwd=root,
-                check=True,
-            )
-            output.write_text(
-                localize_html(output.read_text(encoding="utf-8"), relative.parts[0]),
-                encoding="utf-8",
-            )
-            generated.append(output)
-    shutil.copyfile(root / "docs" / "index.html", site / "index.html")
-    shutil.copyfile(root / "docs" / "site.css", site / "site.css")
-    (site / ".nojekyll").write_text("", encoding="utf-8")
-    for output in [*generated, site / "index.html", site / "fox_framework" / "index.html"]:
-        parser = ResourceLinks()
-        parser.feed(output.read_text(encoding="utf-8"))
-        for link in parser.links:
-            target = local_target(output, link)
-            if target is not None and not target.is_file():
-                raise ValueError(f"{output.relative_to(site)}: missing resource {link}")
-    print(f"Built {len(generated)} bilingual guide pages and Rust API docs")
+    from website import build as build_website
+
+    return build_website(root)
 
 
 def main():
