@@ -23,6 +23,7 @@ Use it before the historical design references below.
 
 - [Vision and scope](vision.md)
 - [Architecture: current and proposed](architecture.md)
+- [H3/H4 composition, site and web/API proposal](sites-web.md)
 - [Fox language: proposed specification](fox-language.md)
 - [Approved type contract](types.md)
 - [Approved expressions and dependency contract](expressions.md)

@@ -23,6 +23,7 @@ Leerla antes de las referencias históricas de diseño siguientes.
 
 - [Visión y alcance](vision.md)
 - [Arquitectura: actual y propuesta](architecture.md)
+- [Propuesta H3/H4 de composición, sitios y web/API](sites-web.md)
 - [Lenguaje Fox: especificación propuesta](fox-language.md)
 - [Contrato aprobado de tipos](types.md)
 - [Contrato aprobado de expresiones y dependencias](expressions.md)
