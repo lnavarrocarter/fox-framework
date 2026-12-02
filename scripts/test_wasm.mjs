@@ -5,6 +5,7 @@ import { readFile, writeFile, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { resolve, relative, sep, extname } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { connectBrowserPage } from "./wasm_browser.mjs";
 
 const root = resolve(import.meta.dirname, "../target/wasm-demo");
 const native = JSON.parse(await readFile(resolve(root, "native.json"), "utf8"));
@@ -45,25 +46,13 @@ const browser = spawn(process.env.CHROME_BIN ?? "chromium", [
   `--user-data-dir=${profile}`, ...(process.env.GITHUB_ACTIONS ? ["--no-sandbox"] : []),
   "about:blank",
 ], { stdio: ["ignore", "ignore", "pipe"] });
-const spawned = once(browser, "spawn");
 const browserClosed = new Promise((resolve) => browser.once("close", resolve));
 let browserLog = "";
 let socket;
 browser.stderr.on("data", (chunk) => { browserLog = (browserLog + chunk).slice(-12000); });
 
 try {
-  await spawned;
-  let port;
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try { port = (await readFile(resolve(profile, "DevToolsActivePort"), "utf8")).split("\n")[0]; break; }
-    catch (error) { if (error.code !== "ENOENT") throw error; }
-    if (browser.exitCode !== null) throw new Error("Chromium exited before DevTools was ready");
-    await delay(100);
-  }
-  assert.ok(port, "Chromium DevTools must become ready");
-  const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
-  socket = new WebSocket(targets.find((target) => target.type === "page").webSocketDebuggerUrl);
-  await once(socket, "open");
+  socket = await connectBrowserPage(browser, profile, { browserLog: () => browserLog });
   let sequence = 0;
   const pending = new Map();
   const events = new Map();
