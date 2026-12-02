@@ -50,7 +50,11 @@ layout is checked; actual Android/iOS acceptance is still pending.
    [bounded compiler/render fuzzing](fuzzing.md), reviewed seeds and CI artifacts.
    Longer campaigns and review of the open PR stack remain pending.
    Passing CI does not finish H1/H2 or authorize automatic merges.
-3. Review composition contracts before adding layouts, components or iteration.
+3. [#70](https://github.com/lnavarrocarter/fox-framework/issues/70):
+   [consolidation review](stack-review.md) of the pinned stack. The owner approved
+   shared-engine composition for static/HTTP/WASM and preparing PRs without merging.
+   The [H3/H4 contract proposal](sites-web.md) still requires detailed approval
+   before adding layouts, components, iteration or the new adapters.
 4. Build a real Fox reference site under H3; integrate the renderer with HTTP
    under H4. Neither adapter is implied by the shared render primitive.
 

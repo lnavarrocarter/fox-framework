@@ -50,7 +50,11 @@ Chromium móvil emulado; sigue pendiente aceptación Android/iOS real.
    [fuzzing acotado de compilador/render](fuzzing.md), semillas revisadas y
    artefactos de CI. Siguen pendientes campañas largas y revisión de la pila.
    CI verde no completa H1/H2 ni autoriza fusiones automáticas.
-3. Revisar contratos de composición antes de añadir layouts, componentes o iteración.
+3. [#70](https://github.com/lnavarrocarter/fox-framework/issues/70):
+   [revisión de consolidación](stack-review.md) de la pila fijada. El propietario
+   aprobó composición compartida estática/HTTP/WASM y preparar PR sin fusionar.
+   La [propuesta de contratos H3/H4](sites-web.md) todavía requiere aprobación
+   detallada antes de añadir layouts, componentes, iteración o adaptadores nuevos.
 4. Construir un sitio Fox real de referencia en H3; integrar el renderer con
    HTTP en H4. La primitiva compartida no implementa esos adaptadores.
 
