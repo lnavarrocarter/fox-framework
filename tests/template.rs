@@ -987,3 +987,47 @@ fn value_depth_is_independent_of_expression_nesting() {
         .unwrap();
     assert!(html.contains("ok"));
 }
+
+#[test]
+fn collection_types_are_covariant_but_not_contravariant() {
+    let engine = Arc::new(
+        builder()
+            .helper(Helper::new(
+                "list.count",
+                "1",
+                vec![Type::parse("(string | null)[]").unwrap()],
+                Type::Number,
+                |args, _| Ok(json!(args[0].as_array().unwrap().len())),
+            ))
+            .unwrap()
+            .build()
+            .unwrap(),
+    );
+    // string[] and map<string> fit their nullable-element counterparts (#92).
+    let template = engine
+        .compile(
+            r#"
+Input::tags: (string | null)[] = () => data.tags;
+Input::labels: map<string | null> = () => data.labels;
+Input::count: number = () => helpers.list.count(data.tags);
+<p>$count</p>"#,
+        )
+        .unwrap();
+    assert!(
+        template
+            .render(&data(), &json!({}))
+            .unwrap()
+            .contains(">1<")
+    );
+    // The reverse direction stays rejected.
+    let error = engine
+        .compile(
+            r#"
+Input::loose: (string | null)[] = [null];
+Input::strict: string[] = () => inputs.loose;
+<p></p>"#,
+        )
+        .err()
+        .expect("nullable elements must not fit string[]");
+    assert_eq!(error.code, "result_type_mismatch");
+}
