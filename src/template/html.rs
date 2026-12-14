@@ -242,6 +242,39 @@ pub(super) struct HtmlPlan {
     instructions: Vec<Instruction>,
     depth: usize,
     category: Category,
+    contains: Nesting,
+    contexts: BTreeMap<usize, Nesting>,
+}
+
+/// Elements that the HTML parser restructures when nested in themselves:
+/// interactive `a`/`button` inside `a`/`button`, and `form` inside `form`.
+/// Composition must not create such nesting across component/slot boundaries,
+/// because the browser's DOM would then differ from the checked tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Nesting {
+    interactive: bool,
+    form: bool,
+}
+
+impl Nesting {
+    pub(super) fn union(self, other: Self) -> Self {
+        Self {
+            interactive: self.interactive || other.interactive,
+            form: self.form || other.form,
+        }
+    }
+
+    /// Whether `content` may not be placed in a context with these ancestors.
+    pub(super) fn conflicts(self, content: Self) -> bool {
+        self.interactive && content.interactive || self.form && content.form
+    }
+
+    fn of(tag: &str) -> Self {
+        Self {
+            interactive: matches!(tag, "a" | "button"),
+            form: tag == "form",
+        }
+    }
 }
 
 enum Instruction {
@@ -295,7 +328,7 @@ impl HtmlPlan {
         names: &BTreeSet<String>,
         budget: &mut Budget,
         fragment: Option<Category>,
-        controls: &BTreeMap<usize, Category>,
+        controls: &BTreeMap<usize, (Category, Nesting)>,
     ) -> Result<Self, Diagnostic> {
         Self::compile_inner(source, offset, names, budget, fragment, controls, true)
     }
@@ -307,7 +340,7 @@ impl HtmlPlan {
         names: &BTreeSet<String>,
         budget: &mut Budget,
         fragment: Option<Category>,
-        controls: &BTreeMap<usize, Category>,
+        controls: &BTreeMap<usize, (Category, Nesting)>,
         composed: bool,
     ) -> Result<Self, Diagnostic> {
         let span = SourceSpan {
@@ -388,6 +421,8 @@ impl HtmlPlan {
         let mut controls_seen = BTreeSet::new();
         let mut plan_depth = 0;
         let mut category = Category::Phrasing;
+        let mut contains = Nesting::default();
+        let mut contexts = BTreeMap::new();
         let mut traversal = vec![(0, 0, false)];
         while let Some((index, depth, closing)) = traversal.pop() {
             let mut state = state.borrow_mut();
@@ -423,7 +458,8 @@ impl HtmlPlan {
                         if !controls_seen.insert(control) {
                             return Err(Diagnostic::new("invalid_control_context", Some(span)));
                         }
-                        let child_category = controls[&control];
+                        let (child_category, child_contains) = controls[&control];
+                        let mut ancestors = Nesting::default();
                         if node
                             .parent
                             .is_none_or(|parent| !matches!(nodes[parent].kind, Kind::Element(_, _)))
@@ -436,6 +472,7 @@ impl HtmlPlan {
                             state.budget.charge(1)?;
                             if let Kind::Element(name, _) = &nodes[index].kind {
                                 let tag = name.local.as_ref();
+                                ancestors = ancestors.union(Nesting::of(tag));
                                 let root = nodes[index].parent == Some(0) && fragment.is_some();
                                 if Some(index) == node.parent && !root && !flow_container(tag) {
                                     return Err(Diagnostic::new(
@@ -474,6 +511,11 @@ impl HtmlPlan {
                         if child_category != Category::Phrasing {
                             category = Category::Flow;
                         }
+                        if ancestors.conflicts(child_contains) {
+                            return Err(Diagnostic::new("nested_interactive_content", Some(span)));
+                        }
+                        contexts.insert(control, ancestors);
+                        contains = contains.union(child_contains);
                         instructions.push(Instruction::Control {
                             index: control,
                             depth,
@@ -501,6 +543,7 @@ impl HtmlPlan {
                     // the content model of their parent, so the context is that
                     // of the nearest non-transparent ancestor.
                     let tag = name.local.as_ref();
+                    contains = contains.union(Nesting::of(tag));
                     let context =
                         content_context(&nodes, node.parent, fragment.is_some(), state.budget)?;
                     let phrasing_required = match context {
@@ -574,11 +617,23 @@ impl HtmlPlan {
             instructions,
             depth: plan_depth,
             category,
+            contains,
+            contexts,
         })
     }
 
     pub(super) fn category(&self) -> Category {
         self.category
+    }
+
+    /// `a`/`button`/`form` anywhere in this plan, including nested controls.
+    pub(super) fn contains(&self) -> Nesting {
+        self.contains
+    }
+
+    /// Interactive/form ancestors of a control marker within this plan.
+    pub(super) fn context(&self, control: usize) -> Nesting {
+        self.contexts.get(&control).copied().unwrap_or_default()
     }
 
     pub(super) fn wrap_document(&mut self) {

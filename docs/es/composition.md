@@ -93,7 +93,13 @@ No hay else, valores HTML crudos, recursión, importaciones dinámicas ni otra
 gramática de expresiones.
 
 Los fragmentos declaran `flow` o `phrasing`; se comprueban sus categorías y
-contextos de inserción. Un layout documental solo puede ser el componente raíz
+contextos de inserción. Los elementos transparentes (a, del, ins, map, audio,
+video) toman el modelo de contenido de su padre, así que `<a><div>…</div></a>`
+es contenido flow y no puede insertarse en `<p>`. La composición tampoco anida
+`a`/`button` dentro de `a`/`button`, ni `form` dentro de `form`, a través de
+componentes, slots, fills, if o each (`nested_interactive_content`): el
+navegador reestructuraría ese markup y su DOM diferiría del árbol comprobado.
+Un layout documental solo puede ser el componente raíz
 único de la entrada. El resultado contiene exactamente un documento HTML;
 el análisis de fragmentos no emite envolturas html/head/body sintéticas.
 Los controles nuevos solo admiten contenido flow/phrasing normal, nunca
