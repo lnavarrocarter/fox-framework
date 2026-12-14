@@ -38,6 +38,19 @@ fn app(config: ServerConfig) -> App {
             }))
         })
         .unwrap()
+        .route(Method::GET, "/files/:name", |request| async move {
+            Ok(text(request.param("name").unwrap_or_default().to_owned()))
+        })
+        .unwrap()
+        .route(Method::GET, "/prod/status", |_| async {
+            Ok(text("app status"))
+        })
+        .unwrap()
+        .route(Method::GET, "/header", |request| async move {
+            let value = request.headers().get("x-name").unwrap().as_bytes().to_vec();
+            Ok(Response::new(Full::new(value.into())))
+        })
+        .unwrap()
         .route(Method::POST, "/upload", |request| async move {
             let mut response = Response::new(Full::new(request.body().clone()));
             response.headers_mut().insert(
@@ -92,6 +105,23 @@ fn app(config: ServerConfig) -> App {
                     sender.send(SseEvent::new("two")).await.unwrap();
                 });
                 Ok(response)
+            }
+        })
+        .unwrap()
+        .route(Method::GET, "/forever", {
+            let realtime = Realtime::new(StreamLimits::default()).unwrap();
+            move |_| {
+                let realtime = realtime.clone();
+                async move {
+                    let (response, sender) = realtime.sse()?;
+                    // A heartbeat stream that never ends on its own.
+                    tokio::spawn(async move {
+                        while sender.send(SseEvent::new("tick")).await.is_ok() {
+                            tokio::time::sleep(Duration::from_millis(20)).await;
+                        }
+                    });
+                    Ok(response)
+                }
             }
         })
         .unwrap()
@@ -332,4 +362,117 @@ async fn other_events_are_function_errors() {
         lambda().handle(alb).await,
         Err(LambdaError::UnsupportedEvent)
     ));
+}
+
+#[tokio::test]
+async fn literal_percent_signs_survive_decoded_and_raw_paths() {
+    let lambda = lambda();
+    // Payload 1.0 paths are decoded: a `%` is a literal character.
+    for (path, name) in [("/files/a%41", "a%41"), ("/files/100%", "100%")] {
+        let mut event = fixture("rest_api");
+        event["path"] = json!(path);
+        let response = lambda.handle(event).await.unwrap();
+        assert_eq!(response["body"], name, "{path}");
+    }
+    // Payload 2.0 raw paths keep their escapes; invalid characters are escaped.
+    for (path, name) in [
+        ("/files/a%2541", "a%41"),
+        ("/files/a%20b", "a b"),
+        ("/files/a b", "a b"),
+        ("/files/100%", "100%"),
+        ("/files/caf%C3%A9", "café"),
+    ] {
+        let response = lambda.handle(v2("GET", path)).await.unwrap();
+        assert_eq!(response["body"], name, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn non_ascii_header_values_are_accepted() {
+    let mut event = v2("GET", "/header");
+    event["headers"]["x-name"] = json!("josé");
+    let response = lambda().handle(event).await.unwrap();
+    assert_eq!(response["statusCode"], 200, "{response}");
+    assert_eq!(response["body"], "josé");
+    // Control characters are still rejected.
+    let mut event = v2("GET", "/header");
+    event["headers"]["x-name"] = json!("a\nb");
+    assert_eq!(lambda().handle(event).await.unwrap()["statusCode"], 400);
+}
+
+#[tokio::test]
+async fn http_api_payload_1_0_strips_the_stage_and_answers_in_1_0_format() {
+    let event = fixture("http_api_v1");
+    assert_eq!(EventKind::detect(&event), Some(EventKind::HttpApiV1));
+    let response = lambda().handle(event).await.unwrap();
+    assert_eq!(response["statusCode"], 200, "{response}");
+    assert_eq!(
+        response["multiValueHeaders"]["content-type"],
+        json!(["application/json"])
+    );
+    let body = body_json(&response);
+    assert_eq!(body["id"], "42");
+    assert_eq!(body["query"], "page=2");
+    assert_eq!(body["tags"], json!(["a", "b"]));
+    assert_eq!(body["peer"], "198.51.100.23");
+}
+
+#[tokio::test]
+async fn the_stage_is_only_stripped_when_the_path_carries_it() {
+    let lambda = lambda();
+    // A custom domain maps to the `prod` stage without putting it in the
+    // path, so `/prod/status` is the app's own route.
+    for name in ["http_api", "http_api_v1"] {
+        let mut event = fixture(name);
+        event["requestContext"]["domainName"] = json!("api.example.com");
+        event["rawPath"] = json!("/prod/status");
+        event["path"] = json!("/prod/status");
+        let response = lambda.handle(event).await.unwrap();
+        assert_eq!(response["body"], "app status", "{name}");
+    }
+    // REST APIs never put the stage in `path`.
+    let mut event = fixture("rest_api");
+    event["path"] = json!("/prod/status");
+    let response = lambda.handle(event).await.unwrap();
+    assert_eq!(response["body"], "app status");
+    // On the execute-api domain the stage is stripped.
+    let mut event = fixture("http_api");
+    event["rawPath"] = json!("/prod/prod/status");
+    let response = lambda.handle(event).await.unwrap();
+    assert_eq!(response["body"], "app status");
+}
+
+#[tokio::test]
+async fn endless_sse_returns_what_it_sent_before_the_invocation_deadline() {
+    let lambda = FoxLambda::new(
+        app(ServerConfig::default()),
+        LambdaConfig {
+            deadline_margin: Duration::from_millis(300),
+            ..LambdaConfig::default()
+        },
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let deadline = std::time::SystemTime::now() + Duration::from_millis(1000);
+    let response = lambda
+        .handle_until(v2("GET", "/forever"), deadline)
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(600), "{elapsed:?}");
+    assert!(elapsed < Duration::from_millis(1000), "{elapsed:?}");
+    assert_eq!(response["statusCode"], 200);
+    let body = response["body"].as_str().unwrap();
+    assert!(body.starts_with("data: tick\n\n"), "{body}");
+    assert!(body.matches("data: tick").count() >= 5, "{body}");
+
+    // A plain handler slower than the invocation deadline gets 408 in time.
+    let started = std::time::Instant::now();
+    let deadline = std::time::SystemTime::now() + Duration::from_millis(800);
+    let response = lambda
+        .handle_until(v2("GET", "/slow"), deadline)
+        .await
+        .unwrap();
+    assert_eq!(response["statusCode"], 408);
+    assert!(started.elapsed() < Duration::from_millis(800));
 }

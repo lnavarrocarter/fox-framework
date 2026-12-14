@@ -14,6 +14,7 @@ rutas, middleware y endpoints de salud responden eventos HTTP de:
 | --- | --- | --- |
 | API REST de API Gateway (integración proxy de Lambda) | 1.0 | `RestApi` |
 | API HTTP de API Gateway | 2.0 | `HttpApi` |
+| API HTTP de API Gateway | 1.0 | `HttpApiV1` |
 | Function URL de Lambda | 2.0 | `FunctionUrl` |
 
 Los demás eventos (ALB, SQS, programaciones, APIs WebSocket) son errores de
@@ -54,8 +55,10 @@ después por el mismo pipeline que en el servidor propio de Fox:
   el código de estado: sin ruta, query, cabeceras, cuerpo ni IP;
 - observabilidad y `x-request-id`, si están activos;
 - el middleware global, también para 404 y 405;
-- `ServerConfig::max_body_bytes` (413) y `request_timeout` (408), y los
-  pánicos como 500;
+- `ServerConfig::max_body_bytes` (413) y un plazo (408): lo que llegue antes
+  entre `request_timeout` y el plazo de la invocación menos
+  `LambdaConfig::deadline_margin`, así siempre se envía una respuesta antes de
+  que Lambda detenga la función; los pánicos son 500;
 - `HEAD` respondido como `GET`, con la longitud pero sin cuerpo.
 
 `ServerConfig::listen_addr`, `write_timeout`, `shutdown_timeout` y
@@ -65,13 +68,21 @@ es dueña de las conexiones.
 ## Correspondencia
 
 **Método y ruta.** Las APIs REST dan la ruta sin el stage. Las APIs HTTP
-mantienen un stage con nombre en `rawPath` (`/prod/users`); `strip_stage`
-(activo por defecto) lo quita para que las rutas nunca lo mencionen. Los
-stages `$default` y las Function URLs no tienen. Con un dominio propio,
-configura `base_path` con el mapeo (`/api`) y se quita antes de enrutar; solo
-coinciden segmentos completos, así que `/apiusers` queda igual. Las rutas
-decodificadas se vuelven a codificar con porcentajes antes de enrutar, y los
-parámetros de ruta llegan decodificados como siempre.
+llamadas en su dominio `execute-api` mantienen un stage con nombre en la ruta
+(`/prod/users`, en ambas versiones del payload); `strip_stage` (activo por
+defecto) lo quita para que las rutas nunca lo mencionen. Los dominios propios
+apuntan a un stage sin ponerlo en la ruta, así que allí una ruta como
+`/prod/status` se enruta tal cual; los stages `$default` y las Function URLs
+no tienen stage. Con un dominio propio, configura `base_path` con el mapeo
+(`/api`) y se quita antes de enrutar; solo coinciden segmentos completos, así
+que `/apiusers` queda igual.
+
+Las rutas del payload 1.0 llegan decodificadas, así que se vuelven a codificar
+con porcentajes antes de enrutar, `%` incluido: un `/files/a%41` decodificado
+llega a la ruta como `a%41`, no `aA`. El `rawPath` del payload 2.0 conserva
+los escapes `%XX` válidos del cliente; solo se escapan los caracteres que una
+URI no admite (espacios, no ASCII, un `%` suelto). Los parámetros de ruta
+llegan decodificados como siempre.
 
 **Query.** Las APIs HTTP y las Function URLs pasan `rawQueryString` sin
 cambios. Las APIs REST solo entregan valores decodificados, así que la query
@@ -79,8 +90,9 @@ se reconstruye desde `multiValueQueryStringParameters`: se conservan todos los
 valores de una clave repetida, las claves salen ordenadas y los valores se
 codifican con porcentajes.
 
-**Cabeceras y cookies.** Las APIs REST usan `multiValueHeaders`, así que las
-cabeceras repetidas siguen separadas. El payload 2.0 une las cabeceras
+**Cabeceras y cookies.** El payload 1.0 usa `multiValueHeaders`, así que las
+cabeceras repetidas siguen separadas. Como en el servidor propio, se aceptan
+valores no ASCII y solo se rechazan los caracteres de control. El payload 2.0 une las cabeceras
 repetidas con comas y mueve las cookies a `cookies`; se vuelven a unir en una
 sola cabecera `cookie`.
 
@@ -92,7 +104,7 @@ si falta.
 mal formado (método, cabecera o base64 inválidos) recibe una respuesta 400.
 
 **Respuestas.** El estado, las cabeceras y el cuerpo se devuelven en el
-formato del evento: `multiValueHeaders` para APIs REST; en el payload 2.0,
+formato del evento: `multiValueHeaders` para el payload 1.0; en el payload 2.0,
 cabeceras unidas con `, ` y cada `Set-Cookie` en `cookies`. Las cabeceras
 hop-by-hop (`connection`, `transfer-encoding`, …) se descartan. Los cuerpos
 van como texto cuando no hay `Content-Encoding`, el tipo de medio es textual
@@ -108,8 +120,9 @@ necesitan nada.
 | `LambdaConfig::strip_stage` | `true` | Quita de la ruta un stage con nombre de la API HTTP |
 | `LambdaConfig::base_path` | ninguno | Prefijo que se quita antes de enrutar |
 | `LambdaConfig::max_response_bytes` | 6 MiB | Respuestas serializadas mayores pasan a `500 response too large` |
+| `LambdaConfig::deadline_margin` | 1 s | Las peticiones terminan este tiempo antes del plazo de la invocación (máximo 60 s) |
 | `ServerConfig::max_body_bytes` | 1 MiB | Cuerpos de petición decodificados mayores reciben 413 |
-| `ServerConfig::request_timeout` | 30 s | Plazo del handler (408); mantenlo por debajo del timeout de la función |
+| `ServerConfig::request_timeout` | 30 s | Plazo del handler (408); ponlo por debajo del timeout de la función |
 
 Los límites propios de Lambda siguen aplicando: 6 MB para payloads de
 petición y respuesta en invocaciones síncronas, y el timeout de la función
@@ -118,9 +131,12 @@ en APIs HTTP).
 
 **Streaming.** API Gateway no transmite las respuestas de Lambda por partes,
 así que una respuesta de server-sent events de `fox_framework::streaming` se
-reúne en un solo cuerpo: hasta que se sueltan todos los emisores, termina la
-vida del stream o vence el plazo de la petición. Sus presupuestos de bytes y
-eventos siguen aplicando. Los WebSockets necesitan una conexión y fallan con
+reúne en un solo cuerpo y se envía una vez: cuando se sueltan todos los
+emisores, termina la vida del stream o vence el plazo de la petición, lo que
+ocurra primero. Un stream que nunca termina por sí solo (heartbeats) devuelve
+por tanto sus eventos al vencer el plazo, y la invocación se factura hasta
+entonces: en Lambda, prefiere handlers SSE que terminen, o respuestas
+normales. Los presupuestos de bytes y eventos del stream siguen aplicando. Los WebSockets necesitan una conexión y fallan con
 500; las APIs WebSocket de API Gateway son otro modelo de eventos y no están
 soportadas.
 
@@ -140,8 +156,9 @@ defecto: habla HTTP plano con la API del runtime en el host local, así que no
 hay pila TLS ni OpenSSL. Lee las variables que define Lambda
 (`AWS_LAMBDA_RUNTIME_API`, `AWS_LAMBDA_FUNCTION_NAME`, …) y entra en pánico si
 faltan, así que `run` solo funciona dentro de Lambda o de un emulador como
-`cargo lambda watch`. `FoxLambda::handle` recibe un evento como JSON y es como
-los tests prueban todo sin AWS. El crate en sí no lee variables: el stage y la
+`cargo lambda watch`. `FoxLambda::handle` (sin plazo de invocación) y
+`FoxLambda::handle_until` reciben un evento como JSON; así es como los tests
+prueban todo sin AWS. El crate en sí no lee variables: el stage y la
 ruta base son configuración explícita.
 
 ## Despliegue con SAM

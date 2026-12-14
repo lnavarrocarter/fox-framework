@@ -14,6 +14,7 @@ middleware and health endpoints answer HTTP events from:
 | --- | --- | --- |
 | API Gateway REST API (Lambda proxy integration) | 1.0 | `RestApi` |
 | API Gateway HTTP API | 2.0 | `HttpApi` |
+| API Gateway HTTP API | 1.0 | `HttpApiV1` |
 | Lambda Function URL | 2.0 | `FunctionUrl` |
 
 Other events (ALB, SQS, schedules, WebSocket APIs) are function errors
@@ -54,8 +55,10 @@ same pipeline as on Fox's own server:
   status code: no path, query, headers, body or IP;
 - observability and `x-request-id`, when enabled;
 - global middleware, including for 404 and 405;
-- `ServerConfig::max_body_bytes` (413) and `request_timeout` (408), and
-  panics as 500;
+- `ServerConfig::max_body_bytes` (413) and a deadline (408): the sooner of
+  `request_timeout` and the invocation deadline minus
+  `LambdaConfig::deadline_margin`, so a response is always sent before Lambda
+  stops the function; panics are 500;
 - `HEAD` answered like `GET` with the length but no body.
 
 `ServerConfig::listen_addr`, `write_timeout`, `shutdown_timeout` and
@@ -64,21 +67,29 @@ environment and owns the connections.
 
 ## Mapping
 
-**Method and path.** REST APIs give the path without the stage. HTTP APIs keep
-a named stage in `rawPath` (`/prod/users`); `strip_stage` (on by default)
-removes it so routes never mention the stage. `$default` stages and Function
-URLs have none. With a custom domain, set `base_path` to the mapping (`/api`)
-and it is removed before routing; only whole segments match, so `/apiusers`
-is left alone. Decoded paths are percent-encoded again before routing, and
-route parameters come back decoded as usual.
+**Method and path.** REST APIs give the path without the stage. HTTP APIs
+called on their `execute-api` domain keep a named stage in the path
+(`/prod/users`, both payload versions); `strip_stage` (on by default) removes
+it so routes never mention the stage. Custom domains map to a stage without
+putting it in the path, so there a path such as `/prod/status` is routed as
+it is; `$default` stages and Function URLs have no stage. With a custom
+domain, set `base_path` to the mapping (`/api`) and it is removed before
+routing; only whole segments match, so `/apiusers` is left alone.
+
+Payload 1.0 paths arrive decoded, so they are percent-encoded again before
+routing, `%` included: a decoded `/files/a%41` reaches the route as `a%41`,
+not `aA`. Payload 2.0 `rawPath` keeps the client's valid `%XX` escapes; only
+characters a URI cannot hold (spaces, non-ASCII, a stray `%`) are escaped.
+Route parameters come back decoded as usual.
 
 **Query.** HTTP APIs and Function URLs pass `rawQueryString` unchanged. REST
 APIs only give decoded values, so the query is rebuilt from
 `multiValueQueryStringParameters`: every value of a repeated key is kept,
 keys come in sorted order and values are percent-encoded.
 
-**Headers and cookies.** REST APIs use `multiValueHeaders`, so repeated
-headers stay separate. Payload 2.0 joins repeated headers with commas, and
+**Headers and cookies.** Payload 1.0 uses `multiValueHeaders`, so repeated
+headers stay separate. As on the native server, non-ASCII values are
+accepted and only control characters are rejected. Payload 2.0 joins repeated headers with commas, and
 moves cookies into `cookies`; they are joined back into one `cookie` header.
 
 **Peer address.** `Request::peer_addr` is the client IP API Gateway or the
@@ -88,7 +99,7 @@ Function URL reports (`sourceIp`), with port 0, or `0.0.0.0` when missing.
 method, header or base64) gets a 400 response.
 
 **Responses.** The status, headers and body are returned in the event's
-format: `multiValueHeaders` for REST APIs; for payload 2.0, headers joined with
+format: `multiValueHeaders` for payload 1.0; for payload 2.0, headers joined with
 `, ` and every `Set-Cookie` in `cookies`. Hop-by-hop headers (`connection`,
 `transfer-encoding`, …) are dropped. Bodies are text when there is no
 `Content-Encoding`, the media type is textual (`text/*`, JSON, XML, form
@@ -103,8 +114,9 @@ REST APIs only deliver binary responses when the API lists binary media types
 | `LambdaConfig::strip_stage` | `true` | Remove a named HTTP API stage from the path |
 | `LambdaConfig::base_path` | none | Prefix removed before routing |
 | `LambdaConfig::max_response_bytes` | 6 MiB | Larger serialized responses become `500 response too large` |
+| `LambdaConfig::deadline_margin` | 1 s | Requests end this long before the invocation deadline (at most 60 s) |
 | `ServerConfig::max_body_bytes` | 1 MiB | Larger decoded request bodies get 413 |
-| `ServerConfig::request_timeout` | 30 s | Handler deadline (408); keep it below the function timeout |
+| `ServerConfig::request_timeout` | 30 s | Handler deadline (408); set it below the function timeout |
 
 Lambda's own limits still apply: 6 MB request and response payloads for
 synchronous invocations, and the function timeout (API Gateway itself stops
@@ -112,8 +124,12 @@ waiting after 29 s on REST APIs by default and 30 s on HTTP APIs).
 
 **Streaming.** API Gateway does not stream Lambda responses, so a
 server-sent events response from `fox_framework::streaming` is collected into
-one body: until all senders are dropped, the stream lifetime ends or the
-request deadline passes. Its byte and event budgets still apply. WebSockets
+one body and sent once: when all senders are dropped, the stream lifetime
+ends or the request deadline passes, whichever comes first. A stream that
+never ends on its own (heartbeats) therefore returns its events at the
+deadline, and the invocation is billed until then: on Lambda, prefer SSE
+handlers that finish, or plain responses. The stream's byte and event
+budgets still apply. WebSockets
 need a connection and fail with 500; API Gateway WebSocket APIs are a
 different event model and are not supported.
 
@@ -132,8 +148,9 @@ client, without default features: it talks plain HTTP to the runtime API on
 the local host, so there is no TLS stack and no OpenSSL. It reads the variables
 Lambda sets (`AWS_LAMBDA_RUNTIME_API`, `AWS_LAMBDA_FUNCTION_NAME`, …) and panics
 when they are missing, so `run` only works inside Lambda or an emulator such
-as `cargo lambda watch`. `FoxLambda::handle` takes an event as JSON and is how
-the tests exercise everything without AWS. The crate itself reads no
+as `cargo lambda watch`. `FoxLambda::handle` (no invocation deadline) and
+`FoxLambda::handle_until` take an event as JSON; they are how the tests
+exercise everything without AWS. The crate itself reads no
 variables: stage and base path are explicit configuration.
 
 ## Deploying with SAM

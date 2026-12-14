@@ -251,7 +251,20 @@ impl Dispatcher {
         request: http::Request<crate::Bytes>,
         peer: SocketAddr,
     ) -> Response {
-        crate::server::handle_buffered(&self.app, request, peer).await
+        crate::server::handle_buffered(&self.app, request, peer, None).await
+    }
+
+    /// Like [`Dispatcher::dispatch`], but the request also ends at `deadline`
+    /// when that comes before `request_timeout`: a slower handler gets 408,
+    /// and a buffered SSE response returns the events sent so far. Use it
+    /// when the transport has a hard end, such as a Lambda invocation.
+    pub async fn dispatch_until(
+        &self,
+        request: http::Request<crate::Bytes>,
+        peer: SocketAddr,
+        deadline: std::time::Instant,
+    ) -> Response {
+        crate::server::handle_buffered(&self.app, request, peer, Some(deadline)).await
     }
 }
 

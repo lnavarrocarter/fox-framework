@@ -1,7 +1,7 @@
 //! Run a Fox [`App`] on AWS Lambda without changing its handlers.
 //!
-//! The function answers HTTP events from API Gateway REST APIs (payload 1.0),
-//! HTTP APIs (payload 2.0) and Lambda Function URLs. Each event becomes an
+//! The function answers HTTP events from API Gateway REST APIs, HTTP APIs
+//! (payload 1.0 and 2.0) and Lambda Function URLs. Each event becomes an
 //! ordinary Fox request and goes through the same pipeline as on Fox's own
 //! server ([`Dispatcher`]): routes, middleware, health endpoints, telemetry,
 //! body limit and request deadline. The app is built once per execution
@@ -10,10 +10,16 @@
 //! ```no_run
 //! use fox_framework::{FoxFactory, Method, ServerConfig, text};
 //! use fox_lambda::{FoxLambda, LambdaConfig};
+//! use std::time::Duration;
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let app = FoxFactory::create(ServerConfig::default())?
+//!     // Below the function timeout, so slow handlers get a 408 response.
+//!     let config = ServerConfig {
+//!         request_timeout: Duration::from_secs(25),
+//!         ..ServerConfig::default()
+//!     };
+//!     let app = FoxFactory::create(config)?
 //!         .route(Method::GET, "/hello", |_| async { Ok(text("hello")) })?;
 //!     FoxLambda::new(app, LambdaConfig::default())?.run().await?;
 //!     Ok(())
@@ -32,12 +38,13 @@ use serde_json::{Map, Value, json};
 use std::{
     fmt,
     net::{IpAddr, Ipv4Addr, SocketAddr},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Largest response payload Lambda accepts for a synchronous invocation.
 pub const LAMBDA_RESPONSE_LIMIT: usize = 6 * 1024 * 1024;
 
-/// Characters escaped when a decoded path is put back into a URI.
+/// Characters escaped in a path that is already percent-encoded.
 const PATH: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
@@ -53,6 +60,10 @@ const PATH: &AsciiSet = &CONTROLS
     .add(b'^')
     .add(b'[')
     .add(b']');
+
+/// Characters escaped when a decoded path is put back into a URI: `%` too,
+/// so a decoded `%41` stays three characters instead of becoming `A`.
+const DECODED_PATH: &AsciiSet = &PATH.add(b'%');
 
 /// Characters escaped in a query key or value rebuilt from a REST API event.
 const QUERY: &AsciiSet = &NON_ALPHANUMERIC
@@ -77,9 +88,11 @@ const HOP_BY_HOP: [&str; 7] = [
 pub struct LambdaConfig {
     /// Remove the API Gateway stage from the path when the event carries it.
     ///
-    /// HTTP APIs keep a named stage in `rawPath` (`/prod/users`); REST APIs
-    /// already leave it out of `path`, and `$default` stages and Function URLs
-    /// have none. Defaults to `true`, so routes are written without the stage.
+    /// HTTP APIs called on their `execute-api` domain keep a named stage in
+    /// the path (`/prod/users`). REST APIs already leave it out, custom domain
+    /// mappings never include it, and `$default` stages and Function URLs have
+    /// none: those paths are routed as they are. Defaults to `true`, so routes
+    /// are written without the stage.
     pub strip_stage: bool,
     /// Prefix removed from every path before routing, such as a custom domain's
     /// base path mapping (`/api`). Must start with `/` and not end with one.
@@ -88,6 +101,12 @@ pub struct LambdaConfig {
     /// Largest serialized response returned to Lambda, at most
     /// [`LAMBDA_RESPONSE_LIMIT`]. A larger one becomes a 500 response.
     pub max_response_bytes: usize,
+    /// Time kept before the invocation deadline to finish and send the
+    /// response. The request ends at the deadline minus this margin (or at
+    /// `request_timeout`, if sooner): a slower handler gets 408, and a
+    /// buffered SSE response returns the events sent so far. Defaults to one
+    /// second; at most 60 seconds.
+    pub deadline_margin: Duration,
 }
 
 impl Default for LambdaConfig {
@@ -96,6 +115,7 @@ impl Default for LambdaConfig {
             strip_stage: true,
             base_path: None,
             max_response_bytes: LAMBDA_RESPONSE_LIMIT,
+            deadline_margin: Duration::from_secs(1),
         }
     }
 }
@@ -106,6 +126,11 @@ impl LambdaConfig {
         if self.max_response_bytes == 0 || self.max_response_bytes > LAMBDA_RESPONSE_LIMIT {
             return Err(LambdaError::Config(
                 "max_response_bytes must be between 1 and 6 MiB",
+            ));
+        }
+        if self.deadline_margin > Duration::from_secs(60) {
+            return Err(LambdaError::Config(
+                "deadline_margin must be at most 60 seconds",
             ));
         }
         if let Some(base) = &self.base_path {
@@ -176,16 +201,20 @@ pub enum EventKind {
     RestApi,
     /// API Gateway HTTP API, payload format 2.0.
     HttpApi,
+    /// API Gateway HTTP API, payload format 1.0: REST-like fields, but the
+    /// path keeps a named stage like payload 2.0.
+    HttpApiV1,
     /// Lambda Function URL (payload format 2.0).
     FunctionUrl,
 }
 
 impl EventKind {
-    /// Short label: `rest_api`, `http_api` or `function_url`.
+    /// Short label: `rest_api`, `http_api`, `http_api_v1` or `function_url`.
     pub fn label(self) -> &'static str {
         match self {
             Self::RestApi => "rest_api",
             Self::HttpApi => "http_api",
+            Self::HttpApiV1 => "http_api_v1",
             Self::FunctionUrl => "function_url",
         }
     }
@@ -208,13 +237,19 @@ impl EventKind {
             });
         }
         if event.get("httpMethod").is_some() && context.get("elb").is_none() {
-            return Some(Self::RestApi);
+            // HTTP APIs mark payload 1.0 with a version; REST APIs send none.
+            let http_api = event.get("version").and_then(Value::as_str) == Some("1.0");
+            return Some(if http_api {
+                Self::HttpApiV1
+            } else {
+                Self::RestApi
+            });
         }
         None
     }
 
     fn v2(self) -> bool {
-        !matches!(self, Self::RestApi)
+        matches!(self, Self::HttpApi | Self::FunctionUrl)
     }
 }
 
@@ -235,11 +270,37 @@ impl FoxLambda {
         })
     }
 
-    /// Answer one event payload with the matching response payload.
+    /// Answer one event payload with the matching response payload, with no
+    /// invocation deadline (only `request_timeout` applies).
     ///
     /// A malformed HTTP event (bad method, header or base64 body) gets a 400
     /// response; only events of another kind are errors.
     pub async fn handle(&self, event: Value) -> Result<Value, LambdaError> {
+        self.handle_inner(event, None).await
+    }
+
+    /// Like [`FoxLambda::handle`] for an invocation that Lambda stops at
+    /// `deadline`: the request ends [`LambdaConfig::deadline_margin`] before
+    /// it, so the response is still sent. [`FoxLambda::run`] passes the
+    /// deadline of each invocation.
+    pub async fn handle_until(
+        &self,
+        event: Value,
+        deadline: SystemTime,
+    ) -> Result<Value, LambdaError> {
+        let left = deadline
+            .duration_since(SystemTime::now())
+            .unwrap_or(Duration::ZERO)
+            .saturating_sub(self.config.deadline_margin);
+        self.handle_inner(event, Instant::now().checked_add(left))
+            .await
+    }
+
+    async fn handle_inner(
+        &self,
+        event: Value,
+        deadline: Option<Instant>,
+    ) -> Result<Value, LambdaError> {
         let kind = EventKind::detect(&event).ok_or(LambdaError::UnsupportedEvent)?;
         let span = tracing::info_span!(
             "fox.lambda",
@@ -249,11 +310,17 @@ impl FoxLambda {
         );
         let response = match self.request(kind, &event) {
             Ok((request, peer)) => {
-                tracing::Instrument::instrument(
-                    self.dispatcher.dispatch(request, peer),
-                    span.clone(),
-                )
-                .await
+                let dispatch = async {
+                    match deadline {
+                        Some(deadline) => {
+                            self.dispatcher
+                                .dispatch_until(request, peer, deadline)
+                                .await
+                        }
+                        None => self.dispatcher.dispatch(request, peer).await,
+                    }
+                };
+                tracing::Instrument::instrument(dispatch, span.clone()).await
             }
             Err(message) => {
                 tracing::debug!(parent: &span, reason = message, "malformed HTTP event");
@@ -284,7 +351,8 @@ impl FoxLambda {
         let handler =
             lambda_runtime::service_fn(move |event: lambda_runtime::LambdaEvent<Value>| {
                 let this = self.clone();
-                async move { this.handle(event.payload).await }
+                let deadline = UNIX_EPOCH + Duration::from_millis(event.context.deadline);
+                async move { this.handle_until(event.payload, deadline).await }
             });
         lambda_runtime::run(handler)
             .await
@@ -297,35 +365,41 @@ impl FoxLambda {
         event: &Value,
     ) -> Result<(http::Request<Bytes>, SocketAddr), &'static str> {
         let context = &event["requestContext"];
-        let (method, path, query, source) = if kind.v2() {
+        // Payload 1.0 `path` is decoded, so every `%` in it is a literal one.
+        // Payload 2.0 `rawPath` keeps the client's escapes; `encoded_path`
+        // only escapes what is not valid in a URI.
+        let (method, mut path, query, source) = if kind.v2() {
             let http = &context["http"];
-            let mut path = text(event, "rawPath").unwrap_or("/");
-            if self.config.strip_stage
-                && let Some(stage) = text(context, "stage").filter(|stage| *stage != "$default")
-            {
-                path = strip_prefix(path, stage);
-            }
             (
                 text(http, "method"),
-                path.to_owned(),
+                text(event, "rawPath").unwrap_or("/"),
                 text(event, "rawQueryString").unwrap_or("").to_owned(),
                 text(http, "sourceIp"),
             )
         } else {
             (
                 text(event, "httpMethod"),
-                text(event, "path").unwrap_or("/").to_owned(),
+                text(event, "path").unwrap_or("/"),
                 rest_query(event)?,
                 text(&context["identity"], "sourceIp"),
             )
         };
+        if self.config.strip_stage
+            && kind != EventKind::RestApi
+            && let Some(stage) = carried_stage(context)
+        {
+            path = strip_prefix(path, stage);
+        }
         let method = Method::from_bytes(method.ok_or("missing HTTP method")?.as_bytes())
             .map_err(|_| "invalid HTTP method")?;
-        let mut path = path.as_str();
         if let Some(base) = &self.config.base_path {
             path = strip_prefix(path, base.trim_start_matches('/'));
         }
-        let mut uri = utf8_percent_encode(path, PATH).to_string();
+        let mut uri = if kind.v2() {
+            encoded_path(path)
+        } else {
+            utf8_percent_encode(path, DECODED_PATH).to_string()
+        };
         if !uri.starts_with('/') {
             uri.insert(0, '/');
         }
@@ -369,6 +443,43 @@ fn strip_prefix<'a>(path: &'a str, segment: &str) -> &'a str {
     } else {
         path
     }
+}
+
+/// The stage the event's path starts with, if any: only HTTP APIs called on
+/// their own `execute-api` domain with a named stage put it in the path.
+/// Custom domains map to a stage without showing it, so a path like
+/// `/prod/status` there is the app's own.
+fn carried_stage(context: &Value) -> Option<&str> {
+    let stage = text(context, "stage").filter(|stage| !stage.is_empty() && *stage != "$default")?;
+    let domain = text(context, "domainName")?;
+    domain.contains(".execute-api.").then_some(stage)
+}
+
+/// A payload 2.0 path as a URI path: valid `%XX` escapes are kept as sent,
+/// and anything a URI cannot hold (spaces, non-ASCII, a stray `%`) is escaped.
+fn encoded_path(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = String::with_capacity(path.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let escape = b == b'%'
+            && bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+            && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit);
+        if escape {
+            out.push_str(&path[i..i + 3]);
+            i += 3;
+        } else if b == b'%' {
+            out.push_str("%25");
+            i += 1;
+        } else {
+            // One whole character, escaped by the PATH set if needed.
+            let len = path[i..].chars().next().map_or(1, char::len_utf8);
+            out.extend(utf8_percent_encode(&path[i..i + len], PATH));
+            i += len;
+        }
+    }
+    out
 }
 
 /// REST API events carry decoded query parameters; rebuild an encoded query,
@@ -415,7 +526,10 @@ fn headers(kind: EventKind, event: &Value) -> Result<HeaderMap, &'static str> {
     let mut map = HeaderMap::new();
     let mut add = |name: &str, value: &str| -> Result<(), &'static str> {
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "invalid header name")?;
-        let value = HeaderValue::from_str(value).map_err(|_| "invalid header value")?;
+        // Bytes, not `from_str`: like the native server, accept obs-text
+        // (non-ASCII) values and reject only control characters.
+        let value =
+            HeaderValue::from_bytes(value.as_bytes()).map_err(|_| "invalid header value")?;
         map.append(name, value);
         Ok(())
     };

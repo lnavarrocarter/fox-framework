@@ -456,8 +456,12 @@ pub(crate) async fn handle_buffered(
     app: &App,
     mut request: http::Request<Bytes>,
     peer: SocketAddr,
+    limit: Option<std::time::Instant>,
 ) -> Response {
-    let deadline = Instant::now() + app.config.request_timeout;
+    let mut deadline = Instant::now() + app.config.request_timeout;
+    if let Some(limit) = limit {
+        deadline = deadline.min(Instant::from_std(limit));
+    }
     let head = request.method() == http::Method::HEAD;
     let pattern = crate::router::pattern(&app.routes, request.method(), request.uri().path());
     let trace_context = crate::telemetry::TraceContext::from_headers(request.headers());

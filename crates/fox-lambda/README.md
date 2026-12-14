@@ -1,15 +1,21 @@
 # fox-lambda
 
-Run a Fox app on AWS Lambda behind API Gateway REST APIs (payload 1.0), HTTP
-APIs (payload 2.0) and Lambda Function URLs, without changing its handlers.
+Run a Fox app on AWS Lambda behind API Gateway REST APIs, HTTP APIs (payload
+1.0 and 2.0) and Lambda Function URLs, without changing its handlers.
 
 ```rust,no_run
 use fox_framework::{FoxFactory, Method, ServerConfig, text};
 use fox_lambda::{FoxLambda, LambdaConfig};
+use std::time::Duration;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = FoxFactory::create(ServerConfig::default())?
+    // Below the function timeout, so slow handlers get a 408 response.
+    let config = ServerConfig {
+        request_timeout: Duration::from_secs(25),
+        ..ServerConfig::default()
+    };
+    let app = FoxFactory::create(config)?
         .route(Method::GET, "/hello", |_| async { Ok(text("hello")) })?;
     FoxLambda::new(app, LambdaConfig::default())?.run().await?;
     Ok(())
@@ -18,11 +24,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 - Every event goes through the app's normal pipeline (`fox_framework::Dispatcher`):
   middleware, health endpoints, telemetry, `max_body_bytes`, `request_timeout`.
-- Paths: the HTTP API stage is removed (`strip_stage`), and an optional
-  `base_path` is removed before routing.
+- Requests also end `deadline_margin` (1 s) before the invocation deadline, so
+  a response is always sent before Lambda stops the function.
+- Paths: a named HTTP API stage is removed when the path carries it
+  (`strip_stage`), and an optional `base_path` is removed before routing.
 - Repeated headers, repeated query values and cookies are kept both ways;
   binary bodies travel as base64.
-- SSE responses are buffered into one body; WebSockets are not available.
+- SSE responses are buffered into one body, returned when the stream ends or
+  at the deadline; WebSockets are not available.
 - Responses over `max_response_bytes` (Lambda's 6 MiB at most) become 500.
 
 The runtime loop is the official [`lambda_runtime`](https://crates.io/crates/lambda_runtime)

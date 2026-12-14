@@ -1,0 +1,47 @@
+{
+  "version": "1.0",
+  "resource": "/{proxy+}",
+  "path": "/prod/users/42",
+  "httpMethod": "GET",
+  "headers": {
+    "accept": "application/json",
+    "host": "r3pmxmplak.execute-api.us-east-2.amazonaws.com",
+    "x-tag": "b"
+  },
+  "multiValueHeaders": {
+    "accept": ["application/json"],
+    "host": ["r3pmxmplak.execute-api.us-east-2.amazonaws.com"],
+    "x-tag": ["a", "b"]
+  },
+  "queryStringParameters": { "page": "2" },
+  "multiValueQueryStringParameters": { "page": ["2"] },
+  "requestContext": {
+    "accountId": "123456789012",
+    "apiId": "r3pmxmplak",
+    "domainName": "r3pmxmplak.execute-api.us-east-2.amazonaws.com",
+    "domainPrefix": "r3pmxmplak",
+    "extendedRequestId": "JTHd9j2EoAMEPEA=",
+    "httpMethod": "GET",
+    "identity": {
+      "accessKey": null,
+      "accountId": null,
+      "caller": null,
+      "sourceIp": "198.51.100.23",
+      "user": null,
+      "userAgent": "curl/8.0.1",
+      "userArn": null
+    },
+    "path": "/prod/users/42",
+    "protocol": "HTTP/1.1",
+    "requestId": "JTHd9j2EoAMEPEA=",
+    "requestTime": "10/Mar/2025:05:16:23 +0000",
+    "requestTimeEpoch": 1741583783011,
+    "resourceId": "ANY /{proxy+}",
+    "resourcePath": "/{proxy+}",
+    "stage": "prod"
+  },
+  "pathParameters": { "proxy": "users/42" },
+  "stageVariables": null,
+  "body": null,
+  "isBase64Encoded": false
+}
