@@ -29,6 +29,7 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Streaming/WebSockets | `streaming` opcional: transportes nativos acotados | [Contrato de wire/duración](realtime.md) |
 | Health checks y readiness | `health` opcional: `/healthz`, `/readyz`, checks acotados y drenaje | [Salud](health.md); resiliencia y OpenTelemetry en H8 |
 | Generación de datos IA | `ai` opcional: endpoint/modelo compatible explícitos | [Datos validados, no ejecución de fuentes generadas](ai.md) |
+| Resiliencia (reintentos, circuit breaker, bulkheads) | `resilience` opcional: políticas componibles sin servidor | [Políticas y eventos](resilience.md); adaptadores H9–H11 |
 | Agentes autónomos, caché/eventos/plugins | No | Integraciones H6 separadas |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
 | Sitio Next.js/Nextra | Retirado; guías/API bilingües renderizadas con Fox | [Build y publicación](sites.md) |
@@ -36,7 +37,8 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 Los primeros adaptadores nuevos de identidad local/SQLite y modelo compatible
 no prometen compatibilidad de API histórica. Los restantes adaptadores de
 datos/identidad/proveedor/vectores/telemetría/serverless, caché, eventos y
-plugins/resiliencia siguen sin portarse. El roadmap no demuestra implementación.
+plugins siguen sin portarse; la resiliencia tiene sus políticas base
+(`resilience`), no la API heredada. El roadmap no demuestra implementación.
 
 ## Migrar aplicaciones HTTP
 

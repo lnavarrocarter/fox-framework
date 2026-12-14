@@ -22,6 +22,8 @@ pub mod observe;
 pub mod render;
 #[cfg(feature = "server")]
 mod request;
+#[cfg(feature = "resilience")]
+pub mod resilience;
 #[cfg(feature = "server")]
 mod response;
 #[cfg(feature = "server")]

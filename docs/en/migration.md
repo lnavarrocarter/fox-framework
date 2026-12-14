@@ -29,13 +29,15 @@ does not merge it, publish a crate or close historical npm updates.
 | Streaming/WebSockets | Optional `streaming`: bounded native transports | [Wire/lifetime contract](realtime.md) |
 | Health checks and readiness | Optional `health`: `/healthz`, `/readyz`, bounded checks and draining | [Health](health.md); resilience and OpenTelemetry in H8 |
 | AI data generation | Optional `ai`: explicit compatible endpoint/model | [Validated data, not generated-source execution](ai.md) |
+| Resilience (retries, circuit breaker, bulkheads) | Optional `resilience`: composable policies without the server | [Policies and events](resilience.md); H9–H11 adapters |
 | Autonomous agents, cache/events/plugins | No | Separate H6 integrations |
 | TLS and HTTP/2 | No | Not promised by these milestones |
 | Next.js/Nextra website | Removed; real Fox-rendered bilingual guide/API website | [Build and publication gates](sites.md) |
 
 The first new local identity/SQLite and compatible-model adapters do not promise
 legacy API compatibility. Remaining DB/identity/provider/vector/telemetry/serverless,
-cache, events and plugin/resilience integrations remain unported.
+cache, events and plugin integrations remain unported; resilience has its
+core policies (`resilience`), not the legacy API.
 A roadmap item is not implementation evidence.
 
 ## HTTP application migration

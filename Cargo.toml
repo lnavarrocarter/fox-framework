@@ -22,6 +22,7 @@ auth = ["server", "dep:argon2", "dep:base64", "dep:rand_core", "dep:rusqlite", "
 streaming = ["server", "dep:base64", "dep:futures-util", "dep:tokio-tungstenite"]
 ai = ["server", "dep:reqwest"]
 health = ["server"]
+resilience = ["dep:tokio", "dep:tracing"]
 
 [dependencies]
 argon2 = { version = "0.5", optional = true }
@@ -54,6 +55,7 @@ url = "2"
 jsonschema = { version = "0.64", default-features = false }
 libc = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 
 [[bin]]
 name = "fox"
@@ -87,6 +89,10 @@ required-features = ["server"]
 [[test]]
 name = "health"
 required-features = ["health"]
+
+[[test]]
+name = "resilience"
+required-features = ["resilience"]
 
 # Lowers the process descriptor limit, so it runs in its own test binary.
 [[test]]
