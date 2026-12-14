@@ -23,6 +23,7 @@ RUSTDOC_FORMAT = 61
 REPOSITORY = "https://github.com/lnavarrocarter/fox-framework"
 PROJECT = Path("target/fox-website-source")
 INVENTORY = ".fox-website-files.json"
+JOURNAL = ".fox-website-files.pending.json"
 PAGE_FIELDS = (
     "title", "language", "description", "css_url", "home_url", "alternate_url",
     "alternate_language", "alternate_label", "skip_label", "nav_label", "status",
@@ -77,34 +78,88 @@ def digest(content):
     return hashlib.sha256(content).hexdigest()
 
 
+def write_atomic(destination, content):
+    """Replace one file by rename, so readers never see a half-written file."""
+    temporary = destination.with_name(f".{destination.name}.fox-tmp")
+    temporary.write_bytes(content)
+    os.replace(temporary, destination)
+
+
+def read_inventory(path, description):
+    value = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict) or any(not isinstance(name, str) for name in value):
+        fail(f"Invalid generated source {description}")
+    return value
+
+
+def recover_interrupted(project, journal):
+    """Accept a half-applied publication: every file is old, new or absent."""
+    pending = read_inventory(journal, "journal")
+    recovered = {}
+    for name, allowed in pending.items():
+        if not isinstance(allowed, list) or not all(
+            item is None or isinstance(item, str) for item in allowed
+        ):
+            fail("Invalid generated source journal")
+        destination = confined(project, name)
+        temporary = destination.with_name(f".{destination.name}.fox-tmp")
+        if temporary.is_file() and not temporary.is_symlink():
+            temporary.unlink()
+        if destination.exists():
+            if not destination.is_file():
+                fail(f"Refusing to overwrite unknown generated project file: {destination}")
+            current = digest(destination.read_bytes())
+            if current not in allowed:
+                fail(f"Generated source was modified; refusing to overwrite: {destination}")
+            recovered[name] = current
+        elif None not in allowed:
+            fail(f"Inventoried source is missing: {destination}")
+    return recovered
+
+
 def publish_sources(project, files):
-    """Replace only inventoried, unmodified files; leave the last dist alone."""
+    """Replace only inventoried, unmodified files; leave the last dist alone.
+
+    A journal listing each file's accepted old and new digests is written
+    before any file changes and removed after the new inventory is in place,
+    so an interrupted run (Ctrl-C, full disk) can be repeated safely.
+    """
     if project.is_symlink():
         fail(f"Symlink project directory: {project}")
     inventory = confined(project, INVENTORY)
-    old = json.loads(inventory.read_text(encoding="utf-8")) if inventory.exists() else {}
-    if not isinstance(old, dict) or any(
-        not isinstance(name, str) or not isinstance(value, str)
-        for name, value in old.items()
-    ):
-        fail("Invalid generated source inventory")
-    for name in set(old) | set(files):
-        destination = confined(project, name)
-        if destination.exists():
-            if name not in old or not destination.is_file():
-                fail(f"Refusing to overwrite unknown generated project file: {destination}")
-            if digest(destination.read_bytes()) != old[name]:
-                fail(f"Generated source was modified; refusing to overwrite: {destination}")
-        elif name in old:
-            fail(f"Inventoried source is missing: {destination}")
+    journal = confined(project, JOURNAL)
+    if journal.exists():
+        old = recover_interrupted(project, journal)
+    else:
+        old = read_inventory(inventory, "inventory") if inventory.exists() else {}
+        if any(not isinstance(value, str) for value in old.values()):
+            fail("Invalid generated source inventory")
+        for name in set(old) | set(files):
+            destination = confined(project, name)
+            if destination.exists():
+                if name not in old or not destination.is_file():
+                    fail(f"Refusing to overwrite unknown generated project file: {destination}")
+                if digest(destination.read_bytes()) != old[name]:
+                    fail(f"Generated source was modified; refusing to overwrite: {destination}")
+            elif name in old:
+                fail(f"Inventoried source is missing: {destination}")
+    for name in files.keys() - old.keys():
+        if confined(project, name).exists():
+            fail(f"Refusing to overwrite unknown generated project file: {confined(project, name)}")
+    new = {name: digest(value) for name, value in files.items()}
     project.mkdir(parents=True, exist_ok=True)
+    write_atomic(journal, json_bytes({
+        name: sorted({old.get(name), new.get(name)}, key=lambda item: item or "")
+        for name in set(old) | set(new)
+    }))
     for name, content in files.items():
         destination = confined(project, name)
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(content)
+        write_atomic(destination, content)
     for name in old.keys() - files.keys():
         confined(project, name).unlink()
-    inventory.write_bytes(json_bytes({name: digest(value) for name, value in files.items()}))
+    write_atomic(inventory, json_bytes(new))
+    journal.unlink()
 
 
 def map_prose(text, transform):
