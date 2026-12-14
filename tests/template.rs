@@ -914,3 +914,76 @@ fn reused_plan_enforces_exact_utf8_input_and_encoded_output_limits() {
         assert_eq!(template.render(&data, &bindings).unwrap(), expected);
     }
 }
+
+#[test]
+fn data_references_charge_only_the_selected_value() {
+    // A large data root read through several small accesses must not be cloned
+    // or charged once per reference (issue #92).
+    let engine = engine();
+    let template = engine
+        .compile(
+            r#"
+Input::a: string = () => data.title;
+Input::b: string = () => data.url;
+Input::c: string = () => data.tags[0] ?? "none";
+Input::d: string = () => data.labels["hello"] ?? "none";
+<p>$a $b $c $d</p>"#,
+        )
+        .unwrap();
+    let mut big = data();
+    big["tags"] = Value::Array(
+        std::iter::once(Value::String("Fast".into()))
+            .chain((0..1500).map(|i| Value::String(format!("{i:0>180}"))))
+            .collect(),
+    );
+    // About 300 KB of data: each whole-root copy would cost more than 300K work.
+    let html = template.render(&big, &json!({})).unwrap();
+    assert!(html.contains("Fox &amp; Rust"));
+    assert!(html.contains("Fast"));
+    // Computed bases are still accessible.
+    let computed = engine
+        .compile(r#"Input::x: string = () => ["a", "b"][1] ?? "z"; <p>$x</p>"#)
+        .unwrap();
+    assert!(
+        computed
+            .render(&data(), &json!({}))
+            .unwrap()
+            .contains(">b<")
+    );
+}
+
+#[test]
+fn value_depth_is_independent_of_expression_nesting() {
+    // Data at the depth ceiling stays renderable when read through nested
+    // expressions: expression depth must not be added to value depth (#92).
+    let mut deep_type = Type::String;
+    let mut deep_value = Value::String("leaf".into());
+    for _ in 0..63 {
+        deep_type = Type::Array(Box::new(deep_type));
+        deep_value = Value::Array(vec![deep_value]);
+    }
+    let engine = Arc::new(
+        EngineBuilder::new("Deep")
+            .record(
+                "Deep",
+                Record::new([
+                    ("a", Field::required(Type::String)),
+                    ("deep", Field::required(deep_type)),
+                ])
+                .unwrap(),
+            )
+            .unwrap()
+            .build()
+            .unwrap(),
+    );
+    let brackets = "[]".repeat(63);
+    let template = engine
+        .compile(&format!(
+            "Input::a: string = () => data.a;\nInput::d: string{brackets} = () => data.deep ?? [];\n<p>$a</p>"
+        ))
+        .unwrap();
+    let html = template
+        .render(&json!({"a": "ok", "deep": deep_value}), &json!({}))
+        .unwrap();
+    assert!(html.contains("ok"));
+}

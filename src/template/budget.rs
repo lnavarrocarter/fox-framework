@@ -119,6 +119,18 @@ impl Budget {
         Ok(())
     }
 
+    /// Check the depth of a runtime value. Values are always measured from
+    /// their own root: the syntax/markup nesting of the expression or element
+    /// that reaches them does not count towards their depth.
+    pub(super) fn value_depth(&mut self, depth: usize) -> Result<(), Diagnostic> {
+        self.charge(1)?;
+        if depth > self.limits.depth {
+            return Err(Diagnostic::limit("depth", None));
+        }
+        self.max_depth = self.max_depth.max(depth);
+        Ok(())
+    }
+
     pub(super) fn nested<T, E: From<Diagnostic>>(
         &mut self,
         additional: usize,
