@@ -607,6 +607,15 @@ pub enum StreamEvent {
     TextDelta(String),
     /// A complete tool call (providers assemble partial arguments first).
     ToolCall(ToolCall),
+    /// A complete opaque provider block (for example an Anthropic thinking
+    /// block with its signature), kept so the turn can be replayed; see
+    /// [`Part::Opaque`].
+    Opaque {
+        /// The provider that produced it.
+        provider: String,
+        /// The raw block.
+        data: Value,
+    },
     /// The last event of a successful stream.
     Finished {
         /// Why generation stopped.
@@ -670,14 +679,18 @@ impl ChatStream {
 
     /// Replay a complete response as events.
     pub fn from_response(response: ChatResponse) -> Self {
-        let mut events = Vec::new();
-        let text = response.message.text();
-        if !text.is_empty() {
-            events.push(Ok(StreamEvent::TextDelta(text)));
-        }
-        for call in response.message.tool_calls() {
-            events.push(Ok(StreamEvent::ToolCall(call.clone())));
-        }
+        let mut events: Vec<Result<StreamEvent, ModelError>> = response
+            .message
+            .parts
+            .into_iter()
+            .filter_map(|part| match part {
+                Part::Text { text } if text.is_empty() => None,
+                Part::Text { text } => Some(Ok(StreamEvent::TextDelta(text))),
+                Part::ToolCall(call) => Some(Ok(StreamEvent::ToolCall(call))),
+                Part::Opaque { provider, data } => Some(Ok(StreamEvent::Opaque { provider, data })),
+                Part::ToolResult(_) => None,
+            })
+            .collect();
         events.push(Ok(StreamEvent::Finished {
             stop_reason: response.stop_reason,
             usage: response.usage,
@@ -712,24 +725,25 @@ impl ChatStream {
         event
     }
 
-    /// Consume the stream and assemble a [`ChatResponse`].
+    /// Consume the stream and assemble a [`ChatResponse`]. Parts keep the
+    /// order in which they were streamed, so opaque blocks can be replayed.
     pub async fn collect(mut self) -> Result<ChatResponse, ModelError> {
-        let mut text = String::new();
-        let mut calls = Vec::new();
+        let mut parts: Vec<Part> = Vec::new();
         while let Some(event) = self.next().await {
             match event? {
-                StreamEvent::TextDelta(delta) => text.push_str(&delta),
-                StreamEvent::ToolCall(call) => calls.push(call),
+                StreamEvent::TextDelta(delta) => match parts.last_mut() {
+                    Some(Part::Text { text }) => text.push_str(&delta),
+                    _ => parts.push(Part::Text { text: delta }),
+                },
+                StreamEvent::ToolCall(call) => parts.push(Part::ToolCall(call)),
+                StreamEvent::Opaque { provider, data } => {
+                    parts.push(Part::Opaque { provider, data })
+                }
                 StreamEvent::Finished {
                     stop_reason,
                     usage,
                     model,
                 } => {
-                    let mut parts = Vec::new();
-                    if !text.is_empty() {
-                        parts.push(Part::Text { text });
-                    }
-                    parts.extend(calls.into_iter().map(Part::ToolCall));
                     return Ok(ChatResponse {
                         message: Message {
                             role: Role::Assistant,

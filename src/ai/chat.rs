@@ -422,6 +422,8 @@ pub struct OpenAiStream {
     sse: SseDecoder,
     calls: BTreeMap<u64, PartialCall>,
     finish: Option<StopReason>,
+    refused: bool,
+    last_index: Option<u64>,
     usage: Usage,
     model: String,
     done: bool,
@@ -435,6 +437,8 @@ impl OpenAiStream {
             sse: SseDecoder::new(limit),
             calls: BTreeMap::new(),
             finish: None,
+            refused: false,
+            last_index: None,
             usage: Usage::default(),
             model,
             done: false,
@@ -453,7 +457,11 @@ impl OpenAiStream {
             .map_err(|_| ModelError::ResponseTooLarge)?
         {
             if event.data == "[DONE]" {
-                let stop_reason = self.finish.ok_or(ModelError::InvalidResponse)?;
+                let mut stop_reason = self.finish.ok_or(ModelError::InvalidResponse)?;
+                // A refusal wins over the final finish_reason, as in parse_completion.
+                if self.refused {
+                    stop_reason = StopReason::Refusal;
+                }
                 for (_, call) in std::mem::take(&mut self.calls) {
                     if call.id.is_empty() || call.name.is_empty() {
                         return Err(ModelError::InvalidResponse);
@@ -503,7 +511,7 @@ impl OpenAiStream {
                 out.push(StreamEvent::TextDelta(text.to_owned()));
             }
             if super::present(delta.get("refusal")) {
-                self.finish = Some(StopReason::Refusal);
+                self.refused = true;
             }
             for call in delta
                 .get("tool_calls")
@@ -511,13 +519,41 @@ impl OpenAiStream {
                 .into_iter()
                 .flatten()
             {
-                let index = call.get("index").and_then(Value::as_u64).unwrap_or(0);
+                let index = match call.get("index").and_then(Value::as_u64) {
+                    Some(index) => index,
+                    // No index: a delta with a new id starts a new call; one
+                    // without an id continues the current call.
+                    None => {
+                        let id = call
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty());
+                        let next = self.calls.keys().next_back().map_or(0, |last| last + 1);
+                        match (self.last_index, id) {
+                            (Some(last), None) => last,
+                            (Some(last), Some(id))
+                                if self
+                                    .calls
+                                    .get(&last)
+                                    .is_some_and(|c| c.id.is_empty() || c.id == id) =>
+                            {
+                                last
+                            }
+                            _ => next,
+                        }
+                    }
+                };
+                self.last_index = Some(index);
                 if self.calls.len() >= crate::models::MAX_TOOLS && !self.calls.contains_key(&index)
                 {
                     return Err(ModelError::InvalidResponse);
                 }
                 let entry = self.calls.entry(index).or_default();
-                if let Some(id) = call.get("id").and_then(Value::as_str) {
+                if let Some(id) = call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                {
                     entry.id = id.to_owned();
                 }
                 if let Some(function) = call.get("function") {
@@ -571,6 +607,53 @@ mod tests {
         assert_eq!(messages[3]["tool_call_id"], "c1");
         assert_eq!(body["tools"][0]["function"]["parameters"]["type"], "object");
         assert_eq!(body["tool_choice"], "auto");
+    }
+
+    fn decode(chunks: &[&str]) -> Vec<StreamEvent> {
+        let mut stream = OpenAiStream::new(1 << 16, "m".into());
+        let mut events = Vec::new();
+        for chunk in chunks {
+            events.extend(
+                stream
+                    .push(format!("data: {chunk}\n\n").as_bytes())
+                    .unwrap(),
+            );
+        }
+        events
+    }
+
+    #[test]
+    fn streamed_refusal_survives_the_final_finish_reason() {
+        let events = decode(&[
+            r#"{"choices":[{"delta":{"refusal":"I can't help with that."}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            "[DONE]",
+        ]);
+        let Some(StreamEvent::Finished { stop_reason, .. }) = events.last() else {
+            panic!("finish expected");
+        };
+        assert_eq!(*stop_reason, StopReason::Refusal);
+    }
+
+    #[test]
+    fn tool_deltas_without_index_are_split_by_id() {
+        let events = decode(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"a","function":{"name":"t","arguments":"{\"x\""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":":1}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"b","function":{"name":"u","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            "[DONE]",
+        ]);
+        let calls: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::ToolCall(call) => {
+                    Some((call.id.as_str(), call.name.as_str(), call.arguments.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls, [("a", "t", json!({"x": 1})), ("b", "u", json!({}))]);
     }
 
     #[test]

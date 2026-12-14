@@ -198,6 +198,66 @@ async fn streaming_text_and_tool_calls() {
 }
 
 #[tokio::test]
+async fn streamed_thinking_and_tool_use_turn_replays_unchanged() {
+    let events = [
+        json!({"type": "message_start", "message": {"model": "claude-opus-5-5", "usage": {"input_tokens": 20}}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Need "}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "weather."}}),
+        json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "EqQB"}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "content_block_start", "index": 1, "content_block": {"type": "redacted_thinking", "data": "opaque"}}),
+        json!({"type": "content_block_stop", "index": 1}),
+        json!({"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {}}}),
+        json!({"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"city\":\"Lima\"}"}}),
+        json!({"type": "content_block_stop", "index": 2}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 9}}),
+        json!({"type": "message_stop"}),
+    ];
+    let chunks = events
+        .iter()
+        .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+        .collect();
+    let done = json!({"type": "message", "model": "claude-opus-5-5", "content": [{"type": "text", "text": "Sunny"}],
+                      "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": 1}});
+    let mock = Mock::start(vec![
+        Reply::stream("text/event-stream", chunks),
+        Reply::json(200, done),
+    ])
+    .await;
+    let claude = client(&mock);
+    let request = ChatRequest::new(vec![Message::user("Weather?")]).tool(weather());
+    let turn = claude
+        .stream(request.clone())
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(turn.stop_reason, StopReason::ToolUse);
+    let mut follow_up = request;
+    follow_up.messages.push(turn.message);
+    follow_up.messages.push(Message::tool_results([ToolResult {
+        call_id: "toolu_1".into(),
+        name: "get_weather".into(),
+        content: "sunny".into(),
+        is_error: false,
+    }]));
+    claude.chat(follow_up).await.unwrap();
+    let replayed = &mock.requests()[1].body["messages"][1]["content"];
+    assert_eq!(
+        replayed[0],
+        json!({"type": "thinking", "thinking": "Need weather.", "signature": "EqQB"})
+    );
+    assert_eq!(
+        replayed[1],
+        json!({"type": "redacted_thinking", "data": "opaque"})
+    );
+    assert_eq!(replayed[2]["type"], "tool_use");
+    assert_eq!(replayed[2]["input"], json!({"city": "Lima"}));
+}
+
+#[tokio::test]
 async fn overloaded_and_rate_limited_errors() {
     // 529 then 429, then success: non-streaming calls retry transient errors.
     let ok = json!({"type": "message", "model": "claude-opus-5-5", "content": [{"type": "text", "text": "ok"}],

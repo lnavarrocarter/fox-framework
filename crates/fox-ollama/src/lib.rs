@@ -345,6 +345,10 @@ impl Chunk {
     }
 
     fn stop_reason(&self) -> StopReason {
+        // Truncation wins: tool calls cut by the token limit must not run.
+        if self.reason.as_deref() == Some("length") {
+            return StopReason::MaxTokens;
+        }
         if !self.calls.is_empty() {
             return StopReason::ToolUse;
         }

@@ -92,12 +92,41 @@ async fn ndjson_streaming() {
             StreamEvent::Finished {
                 stop_reason, usage, ..
             } => finish = Some((stop_reason, usage.total())),
-            StreamEvent::ToolCall(_) => panic!("no tools"),
+            StreamEvent::ToolCall(_) | StreamEvent::Opaque { .. } => panic!("no tools"),
         }
     }
     assert_eq!(text, "Hello");
     assert_eq!(finish, Some((StopReason::MaxTokens, 7)));
     assert_eq!(mock.requests()[0].body["stream"], true);
+}
+
+#[tokio::test]
+async fn truncated_tool_calls_report_max_tokens() {
+    let truncated = json!({
+        "model": "llama3.2",
+        "message": {"role": "assistant", "content": "",
+                    "tool_calls": [{"function": {"name": "get_weather", "arguments": {"city": "Li"}}}]},
+        "done": true, "done_reason": "length", "prompt_eval_count": 4, "eval_count": 64
+    });
+    let mock = Mock::start(vec![
+        Reply::json(200, truncated.clone()),
+        Reply::stream("application/x-ndjson", vec![format!("{truncated}\n")]),
+    ])
+    .await;
+    let ollama = client(&mock);
+    let response = ollama
+        .chat(ChatRequest::new(vec![Message::user("x")]))
+        .await
+        .unwrap();
+    assert_eq!(response.stop_reason, StopReason::MaxTokens);
+    let streamed = ollama
+        .stream(ChatRequest::new(vec![Message::user("x")]))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(streamed.stop_reason, StopReason::MaxTokens);
 }
 
 #[tokio::test]

@@ -376,7 +376,8 @@ enum Partial {
         name: String,
         json: String,
     },
-    Other,
+    /// Any other block (thinking, redacted thinking…), replayed opaquely.
+    Other(Value),
 }
 
 /// Incremental decoder of a Messages API SSE stream.
@@ -455,7 +456,7 @@ impl AnthropicStream {
                                 .to_owned(),
                             json: String::new(),
                         },
-                        _ => Partial::Other,
+                        _ => Partial::Other(block.clone()),
                     };
                     self.blocks.insert(index, partial);
                 }
@@ -482,12 +483,38 @@ impl AnthropicStream {
                                     .unwrap_or_default(),
                             );
                         }
+                        (Some(Partial::Other(block)), Some(kind)) => {
+                            // thinking_delta / signature_delta append to the
+                            // field of the same name; others are ignored.
+                            let field = match kind {
+                                "thinking_delta" => "thinking",
+                                "signature_delta" => "signature",
+                                _ => continue,
+                            };
+                            let piece =
+                                delta.get(field).and_then(Value::as_str).unwrap_or_default();
+                            let Some(object) = block.as_object_mut() else {
+                                return Err(ModelError::InvalidResponse);
+                            };
+                            let current = object.entry(field).or_insert_with(|| Value::from(""));
+                            let mut text = current.as_str().unwrap_or_default().to_owned();
+                            text.push_str(piece);
+                            *current = Value::from(text);
+                        }
                         (Some(_), _) => {}
                         (None, _) => return Err(ModelError::InvalidResponse),
                     }
                 }
                 "content_block_stop" => {
-                    if let Some(Partial::Tool { id, name, json }) = self.blocks.remove(&index) {
+                    if let Some(Partial::Other(block)) = self.blocks.get(&index) {
+                        out.push(StreamEvent::Opaque {
+                            provider: PROVIDER.into(),
+                            data: block.clone(),
+                        });
+                        self.blocks.remove(&index);
+                    } else if let Some(Partial::Tool { id, name, json }) =
+                        self.blocks.remove(&index)
+                    {
                         let arguments = if json.trim().is_empty() {
                             json!({})
                         } else {

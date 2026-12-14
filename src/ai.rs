@@ -135,6 +135,8 @@ pub enum ConfigError {
     SchemaTooLarge,
     /// The HTTP transport could not be initialized.
     Transport,
+    /// A configured header name is invalid or reserved by the transport.
+    Header,
 }
 
 impl fmt::Display for ConfigError {
@@ -146,6 +148,7 @@ impl fmt::Display for ConfigError {
             Self::Credential => "invalid AI credential",
             Self::SchemaTooLarge => "AI schema exceeds byte limit",
             Self::Transport => "AI transport initialization failed",
+            Self::Header => "invalid or reserved AI header name",
         })
     }
 }

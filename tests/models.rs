@@ -5,7 +5,7 @@
 mod mock_http;
 
 use fox_framework::{
-    ai::{ChatClient, ChatConfig, EndpointPolicy},
+    ai::{ChatClient, ChatConfig, ConfigError, EndpointPolicy, transport::Header},
     health::HealthCheck,
     models::{
         ChatLimits, ChatModel, ChatRequest, Message, ModelError, StopReason, StreamEvent,
@@ -145,7 +145,7 @@ async fn streaming_is_assembled_and_never_retried() {
             StreamEvent::Finished {
                 stop_reason, usage, ..
             } => finished = Some((stop_reason, usage.total())),
-            StreamEvent::ToolCall(_) => panic!("no tools"),
+            StreamEvent::ToolCall(_) | StreamEvent::Opaque { .. } => panic!("no tools"),
         }
     }
     assert_eq!(text, "Hello");
@@ -243,4 +243,56 @@ fn invalid_configuration_is_rejected() {
     config.model = "m".into();
     config.limits.concurrency = 0;
     assert!(ChatClient::new(config).is_err());
+}
+
+#[tokio::test]
+async fn header_names_are_validated_without_panicking() {
+    let mock = Mock::start(vec![Reply::json(
+        200,
+        completion(json!({"content": "ok"}), "stop"),
+    )])
+    .await;
+    let mut good = config(&mock);
+    good.headers = vec![Header::new("X-Custom-Tag", "fox")];
+    let client = ChatClient::new(good).unwrap();
+    client
+        .chat(ChatRequest::new(vec![Message::user("x")]))
+        .await
+        .unwrap();
+    assert_eq!(mock.requests()[0].header("x-custom-tag"), Some("fox"));
+
+    for name in ["bad name", "X-Bad\u{e9}", "", "Content-Type", "Host"] {
+        let mut bad = config(&mock);
+        bad.headers = vec![Header::new(name, "v")];
+        assert_eq!(
+            ChatClient::new(bad).unwrap_err(),
+            ConfigError::Header,
+            "{name:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn health_check_passes_while_chat_slots_are_busy() {
+    let mock = Mock::start(vec![
+        Reply::json(200, completion(json!({"content": "slow"}), "stop"))
+            .delayed(Duration::from_millis(200)),
+        Reply::json(200, json!({"data": []})),
+    ])
+    .await;
+    let mut config = config(&mock);
+    config.limits = ChatLimits {
+        concurrency: 1,
+        ..ChatLimits::default()
+    };
+    let client = ChatClient::new(config).unwrap();
+    let health = client.health_check("openai").unwrap();
+    let busy = client.chat(ChatRequest::new(vec![Message::user("x")]));
+    let probe = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        health.check().await
+    };
+    let (chat, probe) = tokio::join!(busy, probe);
+    assert!(chat.is_ok());
+    assert!(probe.is_ok(), "readiness must not fail on a busy provider");
 }

@@ -34,7 +34,7 @@ pub fn parse_endpoint(raw: &str, policy: EndpointPolicy) -> Result<Url, ConfigEr
 /// A header sent with every request.
 #[derive(Clone)]
 pub struct Header {
-    /// Lowercase header name.
+    /// Header name (any case; validated, and reserved framing names are refused).
     pub name: &'static str,
     /// Header value (visible ASCII).
     pub value: String,
@@ -125,7 +125,7 @@ impl Transport {
             {
                 return Err(ConfigError::Credential);
             }
-            let name = header::HeaderName::from_static(item.name);
+            let name = header_name(item.name)?;
             let mut value =
                 header::HeaderValue::from_str(&item.value).map_err(|_| ConfigError::Credential)?;
             value.set_sensitive(item.sensitive);
@@ -212,9 +212,9 @@ impl Transport {
     }
 
     /// GET `url` and succeed on any 2xx; one attempt under the timeout. Used
-    /// by health checks.
+    /// by health checks, so it does not take a chat concurrency slot: a busy
+    /// provider must not fail readiness.
     pub async fn get(&self, url: &Url) -> Result<(), ModelError> {
-        let _slot = self.slot()?;
         let request = self.0.http.get(url.clone()).headers(self.0.headers.clone());
         let response = tokio::time::timeout(self.0.limits.timeout, request.send())
             .await
@@ -301,6 +301,26 @@ impl Transport {
         );
         Ok(stream.abort_on_drop(task.abort_handle()))
     }
+}
+
+/// Headers the transport sets itself or that would break framing.
+const RESERVED_HEADERS: [&str; 7] = [
+    "accept",
+    "connection",
+    "content-length",
+    "content-type",
+    "host",
+    "te",
+    "transfer-encoding",
+];
+
+/// Validate a configured header name (any case) without panicking.
+fn header_name(name: &str) -> Result<header::HeaderName, ConfigError> {
+    let lower = name.to_ascii_lowercase();
+    if RESERVED_HEADERS.contains(&lower.as_str()) {
+        return Err(ConfigError::Header);
+    }
+    header::HeaderName::from_bytes(lower.as_bytes()).map_err(|_| ConfigError::Header)
 }
 
 fn transport_error(error: reqwest::Error) -> ModelError {
