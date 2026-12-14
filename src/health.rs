@@ -21,7 +21,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -223,6 +223,8 @@ pub(crate) struct HealthState {
     config: OnceLock<HealthConfig>,
     draining: AtomicBool,
     cache: tokio::sync::Mutex<Option<(Instant, Report)>>,
+    /// Number of completed evaluations, read before waiting for `cache`.
+    evaluations: AtomicU64,
 }
 
 impl HealthState {
@@ -276,11 +278,14 @@ impl HealthState {
             };
         }
         let config = self.config.get().cloned().unwrap_or_default();
-        // Single flight: concurrent probes wait for one evaluation.
+        // Single flight: a probe that waited while another evaluation ran
+        // reuses that result even when it is already older than `cache_ttl`
+        // (including `cache_ttl = 0`), so waiters never evaluate serially.
+        let seen = self.evaluations.load(Ordering::Acquire);
         let mut cache = self.cache.lock().await;
         if let Some((at, report)) = cache.as_ref()
-            && !config.cache_ttl.is_zero()
-            && at.elapsed() < config.cache_ttl
+            && (self.evaluations.load(Ordering::Acquire) != seen
+                || (!config.cache_ttl.is_zero() && at.elapsed() < config.cache_ttl))
         {
             return report.clone();
         }
@@ -291,6 +296,7 @@ impl HealthState {
             .clone();
         let report = evaluate(&checks, config.total_timeout).await;
         *cache = Some((Instant::now(), report.clone()));
+        self.evaluations.fetch_add(1, Ordering::Release);
         report
     }
 }

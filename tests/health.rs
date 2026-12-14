@@ -356,3 +356,45 @@ fn invalid_health_configuration_is_rejected() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn concurrent_probes_share_one_evaluation_without_caching() {
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counter = runs.clone();
+    let server = start(
+        app()
+            .health_check(health::from_fn("slow", move || {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    sleep(Duration::from_millis(400)).await;
+                    Ok(())
+                }
+            }))
+            .unwrap()
+            .health_endpoints(no_cache())
+            .unwrap(),
+    )
+    .await;
+    let address = server.address;
+    let started = std::time::Instant::now();
+    let probes: Vec<_> = (0..3)
+        .map(|_| {
+            tokio::spawn(async move {
+                let answer = probe(address, "/readyz").await;
+                (answer, started.elapsed())
+            })
+        })
+        .collect();
+    for probe in probes {
+        let ((status, _), elapsed) = probe.await.unwrap();
+        assert_eq!(status, 200);
+        // Serial evaluation would answer at ~400/800/1200 ms.
+        assert!(elapsed < Duration::from_millis(750), "{elapsed:?}");
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "waiters re-ran the checks");
+    // With caching disabled, a later probe evaluates again.
+    assert_eq!(probe(address, "/readyz").await.0, 200);
+    assert_eq!(runs.load(Ordering::SeqCst), 2);
+    stop(server).await;
+}
