@@ -25,14 +25,17 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Layouts, componentes, assets y generación de sitios | H3 implementado, sin fusionar | [Composición](composition.md), [sitios](sites.md) |
 | Validación HTTP, CORS, rate limiting, OpenAPI | H4 implementado, opt-in | [Adaptadores](http-adapters.md), [controles](web-controls.md) |
 | Logging | Tracing y observaciones de transporte acotadas opt-in | [Alcance y privacidad](http-adapters.md) |
-| Autenticación/autorización, adaptadores de datos | No | H5, recuperación progresiva |
-| Streaming/WebSockets, agentes/IA, caché/eventos/plugins | No | H6, contratos separados |
+| Autenticación/autorización, adaptadores de datos | `auth` opcional: sesiones/roles locales y SQLite | [Editor con permisos](auth.md); otros adaptadores diferidos |
+| Streaming/WebSockets | `streaming` opcional: transportes nativos acotados | [Contrato de wire/duración](realtime.md) |
+| Generación de datos IA | `ai` opcional: endpoint/modelo compatible explícitos | [Datos validados, no ejecución de fuentes generadas](ai.md) |
+| Agentes autónomos, caché/eventos/plugins | No | Integraciones H6 separadas |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
 | Sitio Next.js/Nextra | Retirado; guías/API bilingües renderizadas con Fox | [Build y publicación](sites.md) |
 
-Los ocho adaptadores de datos, seis de autenticación, paquetes de modelos,
-vectores, telemetría y serverless, caché, eventos y plugins/resiliencia
-siguen sin portarse. Un elemento del roadmap no demuestra implementación.
+Los primeros adaptadores nuevos de identidad local/SQLite y modelo compatible
+no prometen compatibilidad de API histórica. Los restantes adaptadores de
+datos/identidad/proveedor/vectores/telemetría/serverless, caché, eventos y
+plugins/resiliencia siguen sin portarse. El roadmap no demuestra implementación.
 
 ## Migrar aplicaciones HTTP
 

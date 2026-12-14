@@ -25,14 +25,17 @@ does not merge it, publish a crate or close historical npm updates.
 | Layouts, components, assets and site generation | Implemented, unmerged H3 | [Shared composition](composition.md), [sites](sites.md) |
 | HTTP validation, CORS, rate limiting, OpenAPI | Implemented, opt-in H4 | [Adapters](http-adapters.md), [controls](web-controls.md) |
 | Logging | Tracing plus opt-in bounded transport observations | [Scope and privacy](http-adapters.md) |
-| Authentication/authorization, database adapters | No | H5, selected progressively |
-| Streaming/WebSockets, agents/AI, cache/events/plugins | No | H6, separate contracts |
+| Authentication/authorization, database adapters | Optional `auth`: local sessions/roles and SQLite | [Permission-aware editor](auth.md); other identity/data adapters deferred |
+| Streaming/WebSockets | Optional `streaming`: bounded native transports | [Wire/lifetime contract](realtime.md) |
+| AI data generation | Optional `ai`: explicit compatible endpoint/model | [Validated data, not generated-source execution](ai.md) |
+| Autonomous agents, cache/events/plugins | No | Separate H6 integrations |
 | TLS and HTTP/2 | No | Not promised by these milestones |
 | Next.js/Nextra website | Removed; real Fox-rendered bilingual guide/API website | [Build and publication gates](sites.md) |
 
-The former eight DB and six auth adapters, model/vector/telemetry/serverless
-packages, cache, events and plugin/resilience integrations remain
-unported. A roadmap item is not implementation evidence.
+The first new local identity/SQLite and compatible-model adapters do not promise
+legacy API compatibility. Remaining DB/identity/provider/vector/telemetry/serverless,
+cache, events and plugin/resilience integrations remain unported.
+A roadmap item is not implementation evidence.
 
 ## HTTP application migration
 
