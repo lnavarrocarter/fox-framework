@@ -1,0 +1,26 @@
+[package]
+name = "fox-agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Bounded tool-using agents over Fox chat models"
+readme = "README.md"
+
+[dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1", features = ["models"] }
+jsonschema = { version = "0.64", default-features = false }
+schemars = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+tracing = "0.1"
+
+[features]
+default = []
+## Derive tool argument schemas from `schemars::JsonSchema` types.
+schemars = ["dep:schemars"]
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time", "test-util"] }

@@ -21,6 +21,7 @@ HTTP alpha implements the server and project CLI. The H2 branch adds the
 - [Health: liveness and readiness](health.md)
 - [Configurable generation of typed AI data](ai.md)
 - [Model providers: Anthropic, Ollama, GitHub Models and OpenAI-compatible](models.md)
+- [Agents: bounded tool loops over any model](agents.md)
 - [Resilience policies: timeouts, retries, circuit breakers and bulkheads](resilience.md)
 - [Telemetry: tracing conventions and OpenTelemetry](telemetry.md)
 - [SQL databases: PostgreSQL and MySQL/MariaDB](sql.md)

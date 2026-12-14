@@ -11,7 +11,7 @@ default-run = "fox"
 include = ["src/**", "tests/**", "docs/contracts/*.json", "examples/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [workspace]
-members = ["crates/fox-wasm-demo", "crates/fox-otel", "crates/fox-redis", "crates/fox-mongo", "crates/fox-dynamodb", "crates/fox-sql", "crates/fox-vectors", "crates/fox-qdrant", "crates/fox-chroma", "crates/fox-pinecone", "crates/fox-anthropic", "crates/fox-ollama", "crates/fox-github-models"]
+members = ["crates/fox-wasm-demo", "crates/fox-otel", "crates/fox-redis", "crates/fox-mongo", "crates/fox-dynamodb", "crates/fox-sql", "crates/fox-vectors", "crates/fox-qdrant", "crates/fox-chroma", "crates/fox-pinecone", "crates/fox-anthropic", "crates/fox-ollama", "crates/fox-github-models", "crates/fox-agents"]
 resolver = "3"
 
 # Lockstep versioning for the core and adapter crates (see docs/en/adapters.md).

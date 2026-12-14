@@ -5,11 +5,11 @@
 **Estado:** disponible. Seguimiento en
 [#110](https://github.com/lnavarrocarter/fox-framework/issues/110); sigue el
 [ADR de adaptadores](adapters.md). Los agentes construidos encima están en
-agentes (#111).
+[agentes](agents.md).
 
 Fox tiene un único contrato neutral para modelos de chat, `ChatModel`, en la
 feature `models` del núcleo. Los proveedores lo implementan, así los handlers y
-los agentes (#111) pueden cambiar de proveedor sin cambiar código:
+los [agentes](agents.md) pueden cambiar de proveedor sin cambiar código:
 
 | Proveedor | Dónde | `gen_ai.provider.name` |
 | --- | --- | --- |

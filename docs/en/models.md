@@ -4,11 +4,11 @@
 
 **Status:** available. Tracked in
 [#110](https://github.com/lnavarrocarter/fox-framework/issues/110); it follows
-the [adapter ADR](adapters.md). Agents built on top are in agents (#111).
+the [adapter ADR](adapters.md). Agents built on top are in [agents](agents.md).
 
 Fox has one provider-neutral contract for chat models, `ChatModel`, in the core
 `models` feature. Providers implement it, so handlers and
-agents (#111) can switch between them without code changes:
+[agents](agents.md) can switch between them without code changes:
 
 | Provider | Where | `gen_ai.provider.name` |
 | --- | --- | --- |

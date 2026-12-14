@@ -35,7 +35,8 @@ does not merge it, publish a crate or close historical npm updates.
 | Document stores (MongoDB, DynamoDB) | `fox-mongo` and `fox-dynamodb` crates: typed repositories with versions and pagination | [Document stores](documents.md) |
 | Vector stores (pgvector, Qdrant, Chroma, Pinecone) | `fox-vectors` contract with portable filters and an in-memory store; `fox-qdrant`, `fox-chroma`, `fox-pinecone` crates and the `pgvector` feature of `fox-sql` | [Vector stores](vectors.md) |
 | Chat models (Anthropic, Ollama, GitHub Models/Copilot, OpenAI-compatible) | Optional `models`/`ai` contract plus `fox-anthropic`, `fox-ollama`, `fox-github-models` crates: tools, streaming, typed errors | [Model providers](models.md) |
-| Autonomous agents, events/plugins | No | Separate H10/H11 integrations |
+| Tool-using agents | `fox-agents` crate: bounded loop with validated tools, approval hook and limits | [Agents](agents.md); vectors in [#112](https://github.com/lnavarrocarter/fox-framework/issues/112) |
+| Events/plugins | No | Separate H11 integrations |
 | TLS and HTTP/2 | No | Not promised by these milestones |
 | Next.js/Nextra website | Removed; real Fox-rendered bilingual guide/API website | [Build and publication gates](sites.md) |
 
