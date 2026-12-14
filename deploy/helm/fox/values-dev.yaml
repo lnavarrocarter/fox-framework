@@ -1,0 +1,21 @@
+# Development overlay: one replica, no autoscaling, verbose logs.
+#   helm upgrade --install fox deploy/helm/fox -f deploy/helm/fox/values-dev.yaml
+replicaCount: 1
+autoscaling:
+  enabled: false
+podDisruptionBudget:
+  enabled: false
+topologySpread:
+  enabled: false
+config:
+  FOX_SERVICE_NAME: fox-app-dev
+  RUST_LOG: debug
+shutdown:
+  grace: 1
+  drain: 5
+resources:
+  requests:
+    cpu: 50m
+    memory: 32Mi
+  limits:
+    memory: 128Mi

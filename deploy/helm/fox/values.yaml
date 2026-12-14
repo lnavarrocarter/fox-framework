@@ -1,0 +1,124 @@
+# Defaults for the fox chart (docs/en/deploy.md). Environment overlays:
+# values-dev.yaml and values-prod.yaml.
+
+image:
+  # The image built from deploy/docker/Dockerfile, pushed to your registry.
+  repository: registry.example.com/fox-app
+  tag: ""            # defaults to the chart's appVersion
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+replicaCount: 2
+
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  # The app needs no Kubernetes API access.
+  automount: false
+
+service:
+  type: ClusterIP
+  port: 80
+
+# Port the container listens on (FOX_ADDR).
+containerPort: 8080
+
+# Non-secret settings, rendered into a ConfigMap and loaded as environment.
+config:
+  FOX_SERVICE_NAME: fox-app
+  RUST_LOG: info
+  # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.observability:4318
+
+# Secret settings (DATABASE_URL, REDIS_URL…). Prefer existingSecret: a Secret
+# created by your secret manager (External Secrets, Sealed Secrets, Vault).
+# Values listed here are rendered into a chart-owned Secret instead.
+secrets: {}
+existingSecret: ""
+
+# Shutdown, in seconds. On SIGTERM readiness fails at once and the listener
+# stays open for `grace` so endpoints stop routing to the pod; connections
+# then get `drain` to finish. terminationGracePeriodSeconds is grace + drain
+# + preStopSleep + 5.
+shutdown:
+  grace: 5
+  drain: 10
+  # Extra pause before SIGTERM (Kubernetes' native sleep action, no shell
+  # needed). Usually 0: the app's own grace period already covers it.
+  preStopSleep: 0
+
+probes:
+  liveness:
+    path: /healthz
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+  readiness:
+    path: /readyz
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 2
+  startup:
+    path: /healthz
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 30
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+  # targetMemoryUtilizationPercentage: 80
+
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities:
+    drop: ["ALL"]
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: fox.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+# Spread replicas across nodes by default.
+topologySpread:
+  enabled: true
+  maxSkew: 1
+  topologyKey: kubernetes.io/hostname

@@ -1,0 +1,10 @@
+apiVersion: v2
+name: fox
+description: A Fox service on Kubernetes with health probes, autoscaling and graceful shutdown
+type: application
+version: 0.1.0
+appVersion: "2.0.0-alpha.1"
+kubeVersion: ">=1.29.0-0"
+home: https://github.com/lnavarrocarter/fox-framework
+sources:
+  - https://github.com/lnavarrocarter/fox-framework/tree/main/deploy/helm/fox

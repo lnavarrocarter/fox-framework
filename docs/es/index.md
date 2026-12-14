@@ -30,6 +30,7 @@ La alpha HTTP implementa el servidor y CLI Rust. La rama H2 añade el
 - [Bases documentales: MongoDB y DynamoDB](documents.md)
 - [Almacenes vectoriales: pgvector, Qdrant, Chroma y Pinecone](vectors.md)
 - [Eventos: bus tipado, outbox transaccional y brokers](events.md)
+- [Despliegue: Docker, Compose, Kubernetes, systemd y LXC](deploy.md)
 - [Artefacto de aceptación iPhone/Android real](mobile-acceptance.md)
 - [Render real en navegador: MVP WebAssembly y límites móviles](wasm.md)
 - [Fuzzing acotado del motor y reproducción](fuzzing.md)

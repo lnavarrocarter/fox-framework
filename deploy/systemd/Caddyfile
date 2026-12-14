@@ -1,0 +1,16 @@
+# Caddy in front of fox-app.service: automatic HTTPS, then proxy to the app.
+# /etc/caddy/Caddyfile; replace the host name.
+fox.example.com {
+	encode zstd gzip
+
+	# Keep readiness and liveness for local checks only.
+	@health path /healthz /readyz
+	respond @health 404
+
+	reverse_proxy 127.0.0.1:8080 {
+		# Stop sending requests to an instance that is draining.
+		health_uri /readyz
+		health_interval 5s
+		health_timeout 2s
+	}
+}

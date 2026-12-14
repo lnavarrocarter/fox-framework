@@ -1,0 +1,31 @@
+# OpenTelemetry collector for the Compose example: receives OTLP/HTTP from
+# the app and prints a summary of traces and metrics to its log. Replace the
+# debug exporter with your backend (Tempo, Jaeger, an OTLP vendor…).
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch: {}
+
+exporters:
+  debug:
+    verbosity: basic
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]
