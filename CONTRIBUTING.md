@@ -18,6 +18,15 @@ Server instances bind before serving. Respect body/concurrency limits, preserve
 HEAD and method semantics, and await graceful shutdown. A security-related
 feature needs its own design and tests; do not implement homegrown cryptography.
 
-To preview documentation, run `cargo doc --no-deps --lib --open`. Rustdoc is the
-API reference and is compiled in PR CI. Do not report unmeasured throughput,
-coverage percentages or production readiness.
+Keep `docs/en/` and `docs/es/` paired and distinguish available capabilities,
+approved direction and proposed details. New `.fox` examples are draft text,
+not runnable examples until a conforming engine exists.
+
+Run `python3 scripts/docs.py check` and
+`python3 -m unittest discover -s scripts -p 'test_*.py'`. Build the bilingual
+site with `RUSTDOCFLAGS="-D warnings" python3 scripts/docs.py build`, then open
+`target/doc/index.html`. Python uses only the standard library. These checks
+do not certify semantic translation equivalence or future engine behavior.
+
+Rustdoc remains the API reference and is compiled in PR CI. Do not report
+unmeasured throughput, coverage percentages or production readiness.
