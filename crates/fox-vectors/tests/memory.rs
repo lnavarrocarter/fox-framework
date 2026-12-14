@@ -227,3 +227,64 @@ async fn store_health_wraps_a_probe() {
         "vector store unavailable: down"
     );
 }
+
+#[tokio::test]
+async fn every_operation_checks_the_stored_dimension_and_metric() {
+    let store = MemoryStore::new();
+    let docs = Collection::new("docs", 2, Metric::Cosine).unwrap();
+    store.ensure_collection(&docs).await.unwrap();
+    store
+        .upsert(&docs, &[Record::new("a", vec![1.0, 0.0])])
+        .await
+        .unwrap();
+    let dot = Collection::new("docs", 2, Metric::Dot).unwrap();
+    let wide = Collection::new("docs", 3, Metric::Cosine).unwrap();
+    assert!(matches!(
+        store.query(&dot, &Query::new(vec![1.0, 0.0], 1)).await,
+        Err(VectorError::Mismatch { what: "metric" })
+    ));
+    assert!(matches!(
+        store
+            .query(&wide, &Query::new(vec![1.0, 0.0, 0.0], 1))
+            .await,
+        Err(VectorError::Mismatch { what: "dimension" })
+    ));
+    assert!(matches!(
+        store
+            .upsert(&dot, &[Record::new("b", vec![1.0, 0.0])])
+            .await,
+        Err(VectorError::Mismatch { what: "metric" })
+    ));
+    assert!(matches!(
+        store.count(&dot).await,
+        Err(VectorError::Mismatch { .. })
+    ));
+}
+
+#[test]
+fn integral_range_bounds_are_sent_as_integers() {
+    let filter = Filter::range(
+        "year",
+        Bounds {
+            gte: Some(2024.0),
+            lt: Some(2025.5),
+            ..Bounds::default()
+        },
+    );
+    assert_eq!(
+        filter.to_operator_json().to_string(),
+        r#"{"$and":[{"year":{"$gte":2024}},{"year":{"$lt":2025.5}}]}"#
+    );
+}
+
+#[test]
+fn the_default_response_cap_fits_the_largest_valid_response() {
+    let largest =
+        fox_vectors::MAX_TOP_K * (fox_vectors::MAX_METADATA_BYTES + fox_vectors::MAX_ID_BYTES + 64);
+    assert!(fox_vectors::http::DEFAULT_RESPONSE_BYTES > largest);
+    assert_eq!(
+        fox_vectors::http::HttpSettings::default().max_response_bytes,
+        fox_vectors::http::DEFAULT_RESPONSE_BYTES
+    );
+    assert_eq!(VectorError::TooLarge.kind(), "too_large");
+}

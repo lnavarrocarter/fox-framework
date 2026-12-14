@@ -49,6 +49,8 @@ pub enum VectorError {
     },
     /// The response could not be decoded.
     Decode,
+    /// The response body exceeded the configured `max_response_bytes`.
+    TooLarge,
     /// `close()` was called on the store.
     Closed,
 }
@@ -88,6 +90,7 @@ impl VectorError {
             Self::Timeout => "timeout",
             Self::Unavailable { .. } => "unavailable",
             Self::Decode => "decode",
+            Self::TooLarge => "too_large",
             Self::Closed => "closed",
         }
     }
@@ -119,6 +122,7 @@ impl fmt::Display for VectorError {
             Self::Timeout => f.write_str("vector store operation timed out"),
             Self::Unavailable { reason, .. } => write!(f, "vector store unavailable: {reason}"),
             Self::Decode => f.write_str("vector store response could not be decoded"),
+            Self::TooLarge => f.write_str("vector store response exceeds max_response_bytes"),
             Self::Closed => f.write_str("vector store is closed"),
         }
     }

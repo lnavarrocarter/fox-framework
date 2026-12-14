@@ -74,6 +74,19 @@ struct Space {
     records: HashMap<String, Record>,
 }
 
+impl Space {
+    /// The stored space must have the collection's dimension and metric.
+    fn matches(&self, collection: &Collection) -> Result<(), VectorError> {
+        if self.dimension != collection.dimension() {
+            return Err(VectorError::Mismatch { what: "dimension" });
+        }
+        if self.metric != Some(collection.metric()) {
+            return Err(VectorError::Mismatch { what: "metric" });
+        }
+        Ok(())
+    }
+}
+
 /// A process-local store for tests, development and small corpora. Exact
 /// (brute-force) search; data is lost when the last clone is dropped.
 #[derive(Clone, Default)]
@@ -130,13 +143,7 @@ impl MemoryStore {
                 metric: Some(collection.metric()),
                 records: HashMap::new(),
             });
-        if space.dimension != collection.dimension() {
-            return Err(VectorError::Mismatch { what: "dimension" });
-        }
-        if space.metric != Some(collection.metric()) {
-            return Err(VectorError::Mismatch { what: "metric" });
-        }
-        Ok(())
+        space.matches(collection)
     }
 
     fn with_space<T>(
@@ -148,9 +155,7 @@ impl MemoryStore {
         let space = spaces
             .get_mut(collection.name())
             .ok_or(VectorError::NotFound)?;
-        if space.dimension != collection.dimension() {
-            return Err(VectorError::Mismatch { what: "dimension" });
-        }
+        space.matches(collection)?;
         Ok(f(space))
     }
 
@@ -158,6 +163,7 @@ impl MemoryStore {
         collection.check_query(query)?;
         let spaces = self.read()?;
         let space = spaces.get(collection.name()).ok_or(VectorError::NotFound)?;
+        space.matches(collection)?;
         let metric = collection.metric();
         let mut matches: Vec<Match> = space
             .records

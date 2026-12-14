@@ -231,3 +231,40 @@ async fn invalid_arguments_never_reach_the_network() {
     assert!(seen.lock().unwrap().is_empty());
     assert!(!format!("{store:?}").contains("pc-test-key"));
 }
+
+#[tokio::test]
+async fn upserts_are_split_under_the_request_size_limit() {
+    let (url, seen) = double(vec![(200, json!({}))]).await;
+    let store = client(&url, Metric::Cosine);
+    let docs = Collection::new("docs", 2, Metric::Cosine).unwrap();
+    let text = "x".repeat(39 * 1024);
+    let records: Vec<Record> = (0..60)
+        .map(|i| Record::new(format!("r{i}"), vec![1.0, 0.0]).with("text", text.clone()))
+        .collect();
+    store.upsert(&docs, &records).await.unwrap();
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.len() >= 2, "60 records of ~39 KiB need two requests");
+    let mut total = 0;
+    for request in &seen {
+        let size = serde_json::to_vec(&request.body).unwrap().len();
+        assert!(size < 2_000_000, "request of {size} bytes");
+        total += request.body["vectors"].as_array().unwrap().len();
+    }
+    assert_eq!(total, 60);
+}
+
+#[tokio::test]
+async fn oversized_responses_fail_with_too_large() {
+    let big =
+        json!({ "matches": [{ "id": "a", "score": 1.0, "metadata": { "t": "x".repeat(4096) } }] });
+    let (url, _) = double(vec![(200, big)]).await;
+    let mut config = PineconeConfig::new(url, "pc-test-key", Metric::Cosine);
+    config.http.require_tls = false;
+    config.http.max_response_bytes = 1024;
+    let store = PineconeStore::new(config).unwrap();
+    let docs = Collection::new("docs", 2, Metric::Cosine).unwrap();
+    assert!(matches!(
+        store.query(&docs, &Query::new(vec![1.0, 0.0], 1)).await,
+        Err(VectorError::TooLarge)
+    ));
+}

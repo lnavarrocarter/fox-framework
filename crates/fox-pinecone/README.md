@@ -4,8 +4,8 @@
 applications, over its REST data plane: a `fox_vectors::VectorStore` for one
 index, where each collection is a namespace. The API key is required,
 redacted from `Debug` and never read from the environment; TLS (rustls) is
-required by default. Core resilience policies, chunked upserts (100 vectors
-per request), `fox::vectors` spans without vectors or metadata and a
+required by default. Core resilience policies, chunked upserts (at most 100
+vectors and under 2 MB per request), `fox::vectors` spans without vectors or metadata and a
 `describe_index_stats` readiness check.
 
 ```rust

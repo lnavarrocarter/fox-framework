@@ -277,13 +277,19 @@ impl ChromaStore {
         collection.check_records(records)?;
         check_scalar_metadata(records)?;
         for chunk in records.chunks(UPSERT_CHUNK) {
-            let body = json!({
-                "ids": chunk.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
-                "embeddings": chunk.iter().map(|r| &r.vector).collect::<Vec<_>>(),
-                "metadatas": chunk.iter().map(|r| {
-                    if r.metadata.is_empty() { Value::Null } else { Value::Object(r.metadata.clone()) }
-                }).collect::<Vec<_>>(),
-            });
+            // Chroma merges metadata on upsert; read what is stored so fields
+            // the new record no longer has can be removed (set to null).
+            let ids: Vec<&str> = chunk.iter().map(|r| r.id.as_str()).collect();
+            let stored = self
+                .on_collection(
+                    "get",
+                    collection,
+                    Method::POST,
+                    "get",
+                    Body::Json(&json!({ "ids": ids, "include": ["metadatas"] })),
+                )
+                .await?;
+            let body = upsert_body(chunk, &stored_metadata(&stored)?);
             self.on_collection(
                 "upsert",
                 collection,
@@ -342,6 +348,48 @@ impl ChromaStore {
             .await?;
         response.as_u64().ok_or(VectorError::Decode)
     }
+}
+
+/// Stored metadata by id, from a `get` response.
+fn stored_metadata(response: &Value) -> Result<HashMap<String, Map<String, Value>>, VectorError> {
+    let ids = response["ids"].as_array().ok_or(VectorError::Decode)?;
+    let metadatas = response["metadatas"].as_array();
+    let mut stored = HashMap::new();
+    for (index, id) in ids.iter().enumerate() {
+        let id = id.as_str().ok_or(VectorError::Decode)?;
+        if let Some(Value::Object(metadata)) = metadatas.and_then(|m| m.get(index)) {
+            stored.insert(id.to_owned(), metadata.clone());
+        }
+    }
+    Ok(stored)
+}
+
+/// The upsert body: each record's metadata, plus `null` for every stored
+/// field it no longer has, so the upsert replaces instead of merging.
+fn upsert_body(records: &[Record], stored: &HashMap<String, Map<String, Value>>) -> Value {
+    let metadatas: Vec<Value> = records
+        .iter()
+        .map(|record| {
+            let mut metadata = record.metadata.clone();
+            if let Some(old) = stored.get(&record.id) {
+                for field in old.keys() {
+                    if !metadata.contains_key(field) {
+                        metadata.insert(field.clone(), Value::Null);
+                    }
+                }
+            }
+            if metadata.is_empty() {
+                Value::Null
+            } else {
+                Value::Object(metadata)
+            }
+        })
+        .collect();
+    json!({
+        "ids": records.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+        "embeddings": records.iter().map(|r| &r.vector).collect::<Vec<_>>(),
+        "metadatas": metadatas,
+    })
 }
 
 fn check_scalar_metadata(records: &[Record]) -> Result<(), VectorError> {
@@ -495,7 +543,7 @@ mod tests {
                 }
             )
             .to_operator_json(),
-            json!({ "$and": [{ "n": { "$gte": 1.0 } }, { "n": { "$lt": 3.0 } }] })
+            json!({ "$and": [{ "n": { "$gte": 1 } }, { "n": { "$lt": 3 } }] })
         );
         assert_eq!(
             Filter::or([Filter::is_in("t", ["x", "y"]), Filter::eq("b", true)]).to_operator_json(),
@@ -528,6 +576,25 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn upserts_remove_fields_the_new_metadata_no_longer_has() {
+        let stored = stored_metadata(&json!({
+            "ids": ["a", "b"],
+            "metadatas": [{ "lang": "es", "draft": true }, null],
+        }))
+        .unwrap();
+        let records = [
+            Record::new("a", vec![1.0]).with("lang", "en"),
+            Record::new("b", vec![1.0]),
+            Record::new("c", vec![1.0]).with("n", 1),
+        ];
+        assert_eq!(
+            upsert_body(&records, &stored)["metadatas"],
+            json!([{ "lang": "en", "draft": null }, null, { "n": 1 }])
+        );
+        assert!(stored_metadata(&json!({})).is_err());
     }
 
     #[test]

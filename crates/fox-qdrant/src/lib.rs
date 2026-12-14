@@ -308,10 +308,10 @@ pub fn point_id(id: &str) -> String {
 
 /// Translate a portable filter into a Qdrant filter object.
 ///
-/// `Eq` on strings, integers and booleans uses `match.value`; on floats it
-/// becomes a closed range (Qdrant only matches keywords, integers and
-/// booleans exactly). `In` uses `match.any` when every value is a string or
-/// every value is an integer, and a `should` of equalities otherwise.
+/// `Eq` on strings and booleans uses `match.value`; on numbers it becomes a
+/// closed range, so integers and floats compare numerically whichever way
+/// the payload stored them. `In` uses `match.any` when every value is a
+/// string, and a `should` of equalities otherwise.
 pub fn translate(filter: &Filter) -> Value {
     match condition(filter) {
         filter @ Value::Object(_) if is_filter(&filter) => filter,
@@ -334,19 +334,11 @@ fn condition(filter: &Filter) -> Value {
                     _ => None,
                 })
                 .collect();
-            let ints: Option<Vec<i64>> = values
-                .iter()
-                .map(|v| match v {
-                    Scalar::Int(i) => Some(*i),
-                    _ => None,
-                })
-                .collect();
-            if let Some(strings) = strings {
-                json!({ "key": field, "match": { "any": strings } })
-            } else if let Some(ints) = ints {
-                json!({ "key": field, "match": { "any": ints } })
-            } else {
-                json!({ "should": values.iter().map(|v| equality(field, v)).collect::<Vec<_>>() })
+            match strings {
+                Some(strings) => json!({ "key": field, "match": { "any": strings } }),
+                None => json!({
+                    "should": values.iter().map(|v| equality(field, v)).collect::<Vec<_>>()
+                }),
             }
         }
         Filter::Range(field, bounds) => {
@@ -368,6 +360,12 @@ fn condition(filter: &Filter) -> Value {
 
 fn equality(field: &str, value: &Scalar) -> Value {
     match value {
+        // Qdrant matches integers exactly only against integer payloads, so
+        // a payload stored as 2024.0 would miss `match.value: 2024`. A closed
+        // range compares numerically for both kinds.
+        Scalar::Int(number) => {
+            json!({ "key": field, "range": { "gte": number, "lte": number } })
+        }
         Scalar::Float(number) => {
             json!({ "key": field, "range": { "gte": number, "lte": number } })
         }
@@ -470,7 +468,10 @@ mod tests {
         );
         assert_eq!(
             translate(&Filter::is_in("n", [1, 2])),
-            json!({ "must": [{ "key": "n", "match": { "any": [1, 2] } }] })
+            json!({ "should": [
+                { "key": "n", "range": { "gte": 1, "lte": 1 } },
+                { "key": "n", "range": { "gte": 2, "lte": 2 } }
+            ] })
         );
         assert_eq!(
             translate(&Filter::In(
@@ -479,7 +480,7 @@ mod tests {
             )),
             json!({ "should": [
                 { "key": "x", "match": { "value": true } },
-                { "key": "x", "match": { "value": 1 } }
+                { "key": "x", "range": { "gte": 1, "lte": 1 } }
             ] })
         );
         assert_eq!(
@@ -498,7 +499,7 @@ mod tests {
                 { "key": "year", "range": { "gte": 2020.0, "lt": 2025.0 } },
                 { "should": [
                     { "key": "a", "match": { "value": true } },
-                    { "key": "b", "match": { "value": 3 } }
+                    { "key": "b", "range": { "gte": 3, "lte": 3 } }
                 ] }
             ] })
         );

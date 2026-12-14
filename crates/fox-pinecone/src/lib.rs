@@ -11,7 +11,8 @@
 //! A Pinecone index has one dimension and metric, so every [`Collection`] is
 //! a **namespace** of that index: [`VectorStore::ensure_collection`] checks
 //! the collection against the index (namespaces are created on first
-//! upsert). Upserts are sent in requests of [`UPSERT_CHUNK`] vectors.
+//! upsert). Upserts are sent in requests of at most [`UPSERT_CHUNK`]
+//! vectors and [`MAX_REQUEST_BYTES`] of JSON (Pinecone's 2 MB limit).
 //! Scores follow the metric: cosine similarity, dot product or Euclidean
 //! distance (Pinecone reports the squared distance; it is square-rooted).
 //!
@@ -42,6 +43,9 @@ use std::fmt;
 
 /// Vectors sent per upsert request (Pinecone's recommended batch size).
 pub const UPSERT_CHUNK: usize = 100;
+/// Largest upsert request body sent, in bytes: under Pinecone's 2 MB
+/// request limit with room for the envelope (namespace, brackets).
+pub const MAX_REQUEST_BYTES: usize = 2_000_000 - 4_096;
 /// The data-plane API version sent in `X-Pinecone-API-Version`.
 pub const DEFAULT_API_VERSION: &str = "2025-04";
 
@@ -182,7 +186,7 @@ impl PineconeStore {
     async fn put(&self, collection: &Collection, records: &[Record]) -> Result<(), VectorError> {
         self.check(collection)?;
         collection.check_records(records)?;
-        for chunk in records.chunks(UPSERT_CHUNK) {
+        for chunk in upsert_chunks(records) {
             let body = upsert_body(collection.name(), chunk);
             self.http
                 .send::<Value>(
@@ -252,18 +256,41 @@ impl PineconeStore {
     }
 }
 
+/// Split records into upsert requests of at most [`UPSERT_CHUNK`] vectors
+/// and [`MAX_REQUEST_BYTES`] of serialized vectors. A single valid record
+/// (16000 dimensions and 40 KiB of metadata) is far below the byte limit.
+pub fn upsert_chunks(records: &[Record]) -> Vec<&[Record]> {
+    let mut chunks = Vec::new();
+    let (mut start, mut bytes) = (0, 0);
+    for (index, record) in records.iter().enumerate() {
+        let size = serde_json::to_vec(&vector_json(record))
+            .map(|v| v.len())
+            .unwrap_or(0)
+            + 1;
+        if index > start && (index - start == UPSERT_CHUNK || bytes + size > MAX_REQUEST_BYTES) {
+            chunks.push(&records[start..index]);
+            start = index;
+            bytes = 0;
+        }
+        bytes += size;
+    }
+    if start < records.len() {
+        chunks.push(&records[start..]);
+    }
+    chunks
+}
+
+fn vector_json(record: &Record) -> Value {
+    let mut vector = json!({ "id": record.id, "values": record.vector });
+    if !record.metadata.is_empty() {
+        vector["metadata"] = Value::Object(record.metadata.clone());
+    }
+    vector
+}
+
 /// The JSON body of an upsert request.
 pub fn upsert_body(namespace: &str, records: &[Record]) -> Value {
-    let vectors: Vec<Value> = records
-        .iter()
-        .map(|record| {
-            let mut vector = json!({ "id": record.id, "values": record.vector });
-            if !record.metadata.is_empty() {
-                vector["metadata"] = Value::Object(record.metadata.clone());
-            }
-            vector
-        })
-        .collect();
+    let vectors: Vec<Value> = records.iter().map(vector_json).collect();
     json!({ "vectors": vectors, "namespace": namespace })
 }
 
@@ -417,7 +444,7 @@ mod tests {
             json!({
                 "namespace": "docs", "vector": [1.0, 0.0], "topK": 3,
                 "includeMetadata": true, "includeValues": false,
-                "filter": { "$and": [{ "lang": { "$eq": "es" } }, { "year": { "$gte": 2020.0 } }] }
+                "filter": { "$and": [{ "lang": { "$eq": "es" } }, { "year": { "$gte": 2020 } }] }
             })
         );
         let records = [

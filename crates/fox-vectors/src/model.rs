@@ -599,7 +599,7 @@ impl Filter {
             Self::Range(field, bounds) => {
                 let mut conditions: Vec<Value> = bounds
                     .set()
-                    .map(|(op, bound)| serde_json::json!({ field: { format!("${op}"): bound } }))
+                    .map(|(op, bound)| serde_json::json!({ field: { format!("${op}"): number(bound) } }))
                     .collect();
                 if conditions.len() == 1 {
                     conditions.remove(0)
@@ -617,6 +617,18 @@ impl Filter {
                 "$or": filters.iter().map(Filter::to_operator_json).collect::<Vec<_>>()
             }),
         }
+    }
+}
+
+/// An integral bound as a JSON integer, so stores with typed numeric
+/// indexes (Chroma 1.x keeps ints and floats apart) compare it with integer
+/// metadata; other bounds stay floats.
+pub fn number(bound: f64) -> Value {
+    const SAFE: f64 = 9_007_199_254_740_992.0; // 2^53
+    if bound.fract() == 0.0 && bound.abs() <= SAFE {
+        Value::from(bound as i64)
+    } else {
+        Value::from(bound)
     }
 }
 

@@ -30,6 +30,11 @@ pub const TARGET: &str = "fox::vectors";
 
 const MAX_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
+/// Default response cap: 64 MiB, above the largest valid query response
+/// ([`MAX_TOP_K`](crate::MAX_TOP_K) matches of
+/// [`MAX_METADATA_BYTES`](crate::MAX_METADATA_BYTES) metadata plus id and
+/// score, about 41 MiB).
+pub const DEFAULT_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Transport settings shared by the HTTP backends.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,7 +45,9 @@ pub struct HttpSettings {
     pub connect_timeout: Duration,
     /// Deadline of each request attempt; 1 ms – 300 s.
     pub request_timeout: Duration,
-    /// Largest accepted response body; 1 byte – 256 MiB.
+    /// Largest accepted response body; 1 byte – 256 MiB. Larger responses
+    /// fail with [`VectorError::TooLarge`]. Defaults to
+    /// [`DEFAULT_RESPONSE_BYTES`].
     pub max_response_bytes: usize,
     /// Retries for idempotent operations (every vector operation is
     /// idempotent: upserts are keyed by id).
@@ -55,7 +62,7 @@ impl Default for HttpSettings {
             require_tls: false,
             connect_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(30),
-            max_response_bytes: 32 * 1024 * 1024,
+            max_response_bytes: DEFAULT_RESPONSE_BYTES,
             retry: RetryConfig {
                 max_attempts: 3,
                 initial_backoff: Duration::from_millis(100),
@@ -355,12 +362,12 @@ impl HttpBackend {
                     .content_length()
                     .is_some_and(|length| length > limit as u64)
                 {
-                    return Err(VectorError::Decode);
+                    return Err(VectorError::TooLarge);
                 }
                 let mut bytes = Vec::new();
                 while let Some(chunk) = response.chunk().await.map_err(transport)? {
                     if bytes.len() + chunk.len() > limit {
-                        return Err(VectorError::Decode);
+                        return Err(VectorError::TooLarge);
                     }
                     bytes.extend_from_slice(&chunk);
                 }
