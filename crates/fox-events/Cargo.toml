@@ -1,0 +1,36 @@
+[package]
+name = "fox-events"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Typed event bus, transactional outbox and broker adapters for Fox applications"
+readme = "README.md"
+
+[features]
+default = []
+# Transactional outbox over fox-sql. Pick a database with `postgres` or
+# `mysql` (MySQL 8 / MariaDB 10.6+, which support SKIP LOCKED).
+outbox = ["dep:fox-sql"]
+postgres = ["outbox", "fox-sql/postgres"]
+mysql = ["outbox", "fox-sql/mysql"]
+# Redis Streams with consumer groups, through fox-redis.
+redis = ["dep:fox-redis"]
+
+[dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1", default-features = false, features = ["resilience"] }
+fox-redis = { path = "../fox-redis", version = "=2.0.0-alpha.1", optional = true }
+fox-sql = { path = "../fox-sql", version = "=2.0.0-alpha.1", default-features = false, optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+serde = "1"
+serde_json = "1"
+tokio = { version = "1", features = ["sync", "time", "rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+
+[package.metadata.docs.rs]
+all-features = true

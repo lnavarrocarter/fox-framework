@@ -26,7 +26,7 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Validación HTTP, CORS, rate limiting, OpenAPI | H4 implementado, opt-in | [Adaptadores](http-adapters.md), [controles](web-controls.md) |
 | Logging, trazas y métricas | Span `http.request` con convenciones OTel y contexto W3C; crate `fox-otel` exporta trazas, métricas RED y logs por OTLP/HTTP y Prometheus opcional | [Telemetría](telemetry.md), [alcance y privacidad](http-adapters.md) |
 | Autenticación/autorización, adaptadores de datos | `auth` opcional: sesiones/roles locales y SQLite | [Editor con permisos](auth.md); otros adaptadores diferidos |
-| Streaming/WebSockets | `streaming` opcional: transportes nativos acotados | [Contrato de wire/duración](realtime.md) |
+| Streaming/WebSockets | `streaming` opcional: transportes nativos acotados, salas con presencia y backplane enchufable (Redis en `fox-redis`) | [Contrato de wire/duración](realtime.md), [salas](rooms.md) |
 | Health checks y readiness | `health` opcional: `/healthz`, `/readyz`, checks acotados y drenaje | [Salud](health.md); resiliencia y OpenTelemetry en H8 |
 | Generación de datos IA | `ai` opcional: endpoint/modelo compatible explícitos | [Datos validados, no ejecución de fuentes generadas](ai.md) |
 | Resiliencia (reintentos, circuit breaker, bulkheads) | `resilience` opcional: políticas componibles sin servidor | [Políticas y eventos](resilience.md); adaptadores H9–H11 |
@@ -35,17 +35,18 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Bases documentales (MongoDB, DynamoDB) | Crates `fox-mongo` y `fox-dynamodb`: repositorios tipados con versión y paginación | [Bases documentales](documents.md) |
 | Almacenes vectoriales (pgvector, Qdrant, Chroma, Pinecone) | Contrato `fox-vectors` con filtros portables y almacén en memoria; crates `fox-qdrant`, `fox-chroma`, `fox-pinecone` y la feature `pgvector` de `fox-sql` | [Almacenes vectoriales](vectors.md) |
 | Modelos de chat (Anthropic, Ollama, GitHub Models/Copilot, compatibles con OpenAI) | Contrato opcional `models`/`ai` más los crates `fox-anthropic`, `fox-ollama`, `fox-github-models`: herramientas, streaming, errores tipados | [Proveedores de modelos](models.md) |
-| Agentes con herramientas | Crate `fox-agents`: bucle acotado con herramientas validadas, hook de aprobación y límites | [Agentes](agents.md); vectores en [#112](https://github.com/lnavarrocarter/fox-framework/issues/112) |
-| Eventos/plugins | No | Integraciones H11 separadas |
+| Agentes con herramientas | Crate `fox-agents`: bucle acotado con herramientas validadas, hook de aprobación y límites | [Agentes](agents.md) |
+| Eventos (bus, outbox, brokers) | Crate `fox-events`: bus tipado con reintentos y dead letters, outbox transaccional sobre `fox-sql`, Redis Streams | [Eventos](events.md); NATS en [#129](https://github.com/lnavarrocarter/fox-framework/issues/129) |
+| Plugins | No | Integraciones separadas |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
 | Sitio Next.js/Nextra | Retirado; guías/API bilingües renderizadas con Fox | [Build y publicación](sites.md) |
 
 Los primeros adaptadores nuevos de identidad local/SQLite y modelo compatible
 no prometen compatibilidad de API histórica. Los restantes adaptadores de
-datos/identidad/proveedor/serverless, eventos y plugins siguen sin portarse;
+datos/identidad/proveedor/serverless y plugins siguen sin portarse;
 la resiliencia tiene sus políticas base (`resilience`), Redis su crate
-`fox-redis` y los almacenes vectoriales los crates `fox-vectors`, no la API
-heredada. El roadmap no demuestra implementación.
+`fox-redis`, los almacenes vectoriales los crates `fox-vectors` y los
+eventos el crate `fox-events`, no la API heredada. El roadmap no demuestra implementación.
 
 ## Migrar aplicaciones HTTP
 

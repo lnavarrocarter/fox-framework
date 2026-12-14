@@ -25,6 +25,8 @@ use tokio::{
 };
 use tokio_tungstenite::{WebSocketStream, tungstenite::protocol::WebSocketConfig};
 
+pub mod rooms;
+
 /// WebSocket protocol messages, validated and bounded by the protocol library.
 pub use tokio_tungstenite::tungstenite::Message;
 
