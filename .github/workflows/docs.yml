@@ -36,7 +36,7 @@ jobs:
           test ! -e target/fox-pages
           cp -R target/fox-website-source/dist target/fox-pages
           rm target/fox-pages/.fox-output.json
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: target/fox-pages
 
