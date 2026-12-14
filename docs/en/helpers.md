@@ -2,9 +2,9 @@
 
 [Guide](index.md) | [Español](../es/helpers.md) | [Types](types.md)
 
-This is an approved H2 design contract, **not an implemented registry or Rust
-API**. The alpha has no `.fox` engine. Names and signatures below are examples,
-not shipped helpers.
+**Historical H1 design snapshot.** Pending API/resource notes below record
+the original review. The [engine guide](engine.md) describes the implemented
+H2 registry and concrete API. Example helpers below are not shipped built-ins.
 
 ## Registration and identity
 
@@ -106,8 +106,10 @@ Never reuse another render's resolved inputs or request-specific state.
 
 [Shared helper cases](../contracts/helpers-v0.1.json) cover identity, signatures,
 arguments/results, nullable values, failures, short-circuiting and exhausted
-budgets as design vectors. Their mocked behaviors and metadata are future
-harness descriptions, not executable Rust code or an external input format.
+budgets. The H2 harness runs 19 engine cases; the immutable-registry case is a
+separate compile-fail doctest. Mock metadata selects test-only Rust closures,
+not shipped helpers or an external input format.
+See [current evidence and limits](engine.md#executable-shared-contracts).
 
 Remaining: resource values/exact accounting, concrete Rust ABI/context, version
 metadata format, identifier

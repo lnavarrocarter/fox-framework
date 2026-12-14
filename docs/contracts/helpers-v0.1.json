@@ -1,8 +1,8 @@
 {
   "format_version": 1,
-  "status": "design_vectors_not_executable_alpha_tests",
+  "status": "executable_engine_conformance_and_compile_fail_registry_proof",
   "modes": ["static", "dynamic"],
-  "scope": "Helper registry/call semantics. Mock behaviors and budget states are future-harness metadata, not implementation APIs.",
+  "scope": "Executable helper registry/call semantics. Behaviors and budget states configure test-only cooperating helpers, not public APIs. Registry immutability is verified by the compile-fail doctest on Engine.",
   "cases": [
     {"id": "simple_name", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string", "behavior": "identity"}], "call": {"name": "echo", "arguments": ["Fox"]}, "expected": {"kind": "value", "value": "Fox"}},
     {"id": "namespaced_name", "registry": [{"name": "text.echo", "version": "1", "parameters": ["string"], "returns": "string", "behavior": "identity"}], "call": {"name": "text.echo", "arguments": ["Fox"]}, "expected": {"kind": "value", "value": "Fox"}},
@@ -23,6 +23,6 @@
     {"id": "unselected_call_not_executed", "registry": [{"name": "fail", "version": "1", "parameters": [], "returns": "string", "behavior": "typed_failure"}], "expression": "\"Fox\" ?? helpers.fail()", "expected": {"kind": "value", "value": "Fox", "helper_call_count": 0}},
     {"id": "unselected_unknown_name_still_invalid", "registry": [], "expression": "\"Fox\" ?? helpers.unknown()", "expected": {"kind": "error", "category": "unknown_helper"}},
     {"id": "exhausted_budget", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string", "behavior": "identity"}], "call": {"name": "echo", "arguments": ["Fox"]}, "budget": {"harness_state": "exhausted"}, "expected": {"kind": "error", "category": "budget_exhausted"}},
-    {"id": "registry_frozen", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string"}], "attempt": "register_after_engine_construction", "expected": {"kind": "error", "category": "registry_immutable"}}
+    {"id": "registry_frozen", "verification": "compile_fail_doctest", "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string"}], "attempt": "register_after_engine_construction", "expected": {"kind": "error", "category": "registry_immutable"}}
   ]
 }

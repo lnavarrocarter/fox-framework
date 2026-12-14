@@ -2,10 +2,10 @@
 
 [Guide](index.md) | [Español](../es/expressions.md) | [Inputs](fox-language.md)
 
-Approved design, **not an implemented parser or evaluator**. The Rust alpha
-cannot execute `.fox`. This contract applies to static and dynamic rendering.
-HTML contexts, collection access and the concrete resource/helper API still
-need review before a complete minimum engine can be implemented.
+**Historical H1 design snapshot.** The original pending items below predate
+the final collection/data/HTML decisions. The [engine guide](engine.md)
+describes the implemented parser/evaluator and current supported subset.
+This contract applies to static and dynamic rendering.
 
 ## Operators and grouping
 
@@ -101,9 +101,8 @@ Never reuse another render's resolved inputs.
 
 [Shared design vectors](../contracts/expressions-v0.1.json) cover precedence,
 associativity, lexical rejection, computed declarations, static validation,
-cycles and execution order. Mock helper traces are future-harness metadata,
-not shipped helpers or a public API.
-
-These are not executable alpha tests. Concrete diagnostics/source spans,
-remaining lexical boundaries, collection/data access, HTML interpolation,
-finite resource values and helper API must be finalized before implementation.
+cycles and execution order. The H2 harness executes 25 engine cases and checks
+one actual parser AST. Mock helper traces are test metadata, not shipped helpers
+or a public API. See [current evidence and limits](engine.md#executable-shared-contracts);
+the pending notes in this historical snapshot are not current implementation
+status.

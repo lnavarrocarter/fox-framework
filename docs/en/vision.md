@@ -20,7 +20,9 @@ need every historical integration: H7 gates the agreed H3/H4 scope.
 - The first engine must support both static compilation and dynamic rendering.
 - Spanish and English documentation; code and public identifiers stay English.
 
-These language/rendering choices are **not implemented in the alpha**.
+The [experimental H2 engine](engine.md) implements the first vertical slice,
+including machine-readable contracts for external AI content generation.
+No model provider, autonomous publishing or complete H2 conformance is claimed.
 
 ## Boundaries
 

@@ -1,21 +1,114 @@
 {
   "format_version": 1,
-  "status": "design_vectors_not_executable_alpha_tests",
+  "status": "executable_engine_conformance",
   "modes": ["static", "dynamic"],
-  "scope": "Qualitative resource-policy scenarios for a future harness. States are not public API values; no numerical limits, costs, checkpoint frequency or error identifiers are finalized.",
+  "scope": "Concrete real-engine resource scenarios. Mock helpers charge explicit work or request allocations before proceeding; traces prove the relevant code was reached. They are test instrumentation, not public helper APIs or native isolation guarantees.",
   "cases": [
-    {"id": "tighter_render_limits", "scenario": "Request finite render limits below the engine ceilings; all work fits.", "expected": {"kind": "success", "invariant": "Use the tighter limits for this render."}},
-    {"id": "reject_ceiling_increase", "scenario": "Request a render limit above its engine ceiling.", "expected": {"kind": "error", "category": "invalid_resource_configuration", "invariant": "Reject explicitly; do not silently clamp or accept the request."}},
-    {"id": "independent_render_consumption", "scenario": "One render exhausts its budget while another render on the same engine remains within its own budget.", "expected": {"kind": "invariant", "invariant": "The first render fails; its consumption does not alter the second render's budget."}},
-    {"id": "source_limit_before_evaluation", "scenario": "Source exceeds its configured finite limit before evaluation.", "expected": {"kind": "error", "category": "resource_limit_exceeded", "resource": "source", "invariant": "Do not enter evaluation with an oversized source."}},
-    {"id": "recursive_validation_is_bounded", "scenario": "Validating nested input data would exceed the available work budget.", "expected": {"kind": "error", "category": "budget_exhausted", "resource": "work", "invariant": "Validation is not unmetered preparation."}},
-    {"id": "helper_collection_work", "scenario": "A single helper invocation traverses a collection whose processing exceeds the remaining work budget.", "expected": {"kind": "error", "category": "budget_exhausted", "resource": "work", "invariant": "Account for collection size, not merely one helper invocation."}},
-    {"id": "helper_shares_remaining_budget", "scenario": "The evaluator has consumed work before invoking a helper.", "expected": {"kind": "invariant", "invariant": "The helper uses the same remaining render budget, not a fresh allowance."}},
-    {"id": "check_before_excessive_allocation", "scenario": "A cooperative helper would allocate an intermediate value exceeding configured bounds.", "expected": {"kind": "error", "category": "resource_limit_exceeded", "invariant": "Reject before the excessive allocation, not only when checking the final result."}},
-    {"id": "cancel_before_helper", "scenario": "Cancellation is observed immediately before a helper invocation.", "expected": {"kind": "error", "category": "render_cancelled", "helper_call_count": 0, "invariant": "Do not invoke the helper."}},
-    {"id": "cancel_during_long_work", "scenario": "Cancellation is observed at a checkpoint during a long cooperative operation.", "expected": {"kind": "error", "category": "render_cancelled", "invariant": "Stop rendering; no forced interruption latency is implied."}},
-    {"id": "output_limit_no_truncation", "scenario": "Producing the HTML output would exceed the configured output limit.", "expected": {"kind": "error", "category": "resource_limit_exceeded", "resource": "output", "invariant": "No truncated HTML or partial-success result."}},
-    {"id": "exhaustion_not_coalesced", "scenario": "The selected left operand of ?? fails due to budget exhaustion.", "expected": {"kind": "error", "category": "budget_exhausted", "invariant": "Do not evaluate the fallback to convert failure into success."}},
-    {"id": "sanitized_limit_diagnostic", "scenario": "A located helper call exhausts a known resource while processing sensitive arguments.", "expected": {"kind": "error", "category": "resource_limit_exceeded", "invariant": "Identify the limiting resource and available source location without exposing arguments or native internals."}}
+    {
+      "id": "tighter_render_limits",
+      "scenario": "Request finite render limits below the engine ceilings; all work fits.",
+      "source": "Input::value: string = \"Fox\";<p>$value</p>",
+      "runs": [{"limits": {"output_bytes": 256}, "expected": {"kind": "success", "html_contains": "<p>Fox</p>"}}],
+      "expected": {"kind": "success", "invariant": "Use the tighter limits for this render."}
+    },
+    {
+      "id": "reject_ceiling_increase",
+      "scenario": "Request a render limit above its engine ceiling.",
+      "source": "<p>Fox</p>",
+      "runs": [{"limits": {"output_bytes": 2097153}, "expected": {"kind": "error", "category": "invalid_resource_configuration"}}],
+      "expected": {"kind": "error", "category": "invalid_resource_configuration", "invariant": "Reject explicitly; do not silently clamp or accept the request."}
+    },
+    {
+      "id": "independent_render_consumption",
+      "scenario": "One render exhausts its budget while another render on the same compiled template remains within its own budget.",
+      "source": "Input::value: string = \"Fox\";<p>$value</p>",
+      "runs": [
+        {"limits": {"work": 1}, "expected": {"kind": "error", "category": "budget_exhausted", "resource": "work"}},
+        {"expected": {"kind": "success", "html_contains": "<p>Fox</p>"}}
+      ],
+      "expected": {"kind": "invariant", "invariant": "The first render fails; its consumption does not alter the second render's budget."}
+    },
+    {
+      "id": "source_limit_before_evaluation",
+      "scenario": "Source exceeds its configured finite limit before evaluation.",
+      "engine_limits": {"source_bytes": 4},
+      "source": "Input::value: string = () => helpers.trace(\"Fox\");<p>$value</p>",
+      "registry": [{"name": "trace", "version": "1", "parameters": ["string"], "returns": "string", "behavior": "identity_with_harness_trace"}],
+      "expected": {"kind": "error", "category": "resource_limit_exceeded", "resource": "source", "helper_call_count": 0, "invariant": "Do not enter evaluation with an oversized source."}
+    },
+    {
+      "id": "recursive_validation_is_bounded",
+      "scenario": "Recursively preparing nested input data exceeds the available work budget.",
+      "source": "Input::nested: map<number[]>;<p>Fox</p>",
+      "bindings": {"nested": {"items": [1,2,3,4,5,6,7,8]}},
+      "runs": [{"limits": {"work": 32}, "expected": {"kind": "error", "category": "budget_exhausted", "resource": "work"}}],
+      "expected": {"kind": "error", "category": "budget_exhausted", "resource": "work", "invariant": "Validation is not unmetered preparation."}
+    },
+    {
+      "id": "helper_collection_work",
+      "scenario": "One helper traverses a collection and exhausts work after processing an item, rather than receiving unlimited work for one call.",
+      "source": "Input::value: string = () => helpers.scan([1,2,3]);<p>$value</p>",
+      "registry": [{"name": "scan", "version": "1", "parameters": ["number[]"], "returns": "string", "behavior": {"per_item_work": 4096}}],
+      "runs": [{"limits": {"work": 8192}, "expected": {"kind": "error", "category": "budget_exhausted", "resource": "work", "helper_call_count": 1, "processed_items": 1}}],
+      "expected": {"kind": "error", "category": "budget_exhausted", "resource": "work", "invariant": "Account for collection size, not merely one helper invocation."}
+    },
+    {
+      "id": "helper_shares_remaining_budget",
+      "scenario": "Two helpers each request half the render allowance after the evaluator has already consumed work.",
+      "source": "Input::a: string = () => helpers.work();Input::b: string = () => helpers.work();<p>$a$b</p>",
+      "registry": [{"name": "work", "version": "1", "parameters": [], "returns": "string", "behavior": {"work": 4096}}],
+      "runs": [{"limits": {"work": 8192}, "expected": {"kind": "error", "category": "budget_exhausted", "resource": "work", "helper_call_count": 2}}],
+      "expected": {"kind": "invariant", "invariant": "The helper uses the same remaining render budget, not a fresh allowance."}
+    },
+    {
+      "id": "check_before_excessive_allocation",
+      "scenario": "A cooperative helper requests an oversized intermediate allocation before reaching the allocation site.",
+      "source": "Input::value: string = () => helpers.allocate();<p>$value</p>",
+      "registry": [{"name": "allocate", "version": "1", "parameters": [], "returns": "string", "behavior": {"allocation": 1048577}}],
+      "runs": [{"expected": {"kind": "error", "category": "resource_limit_exceeded", "resource": "input_bytes", "helper_call_count": 1, "allocations_reached": 0}}],
+      "expected": {"kind": "error", "category": "resource_limit_exceeded", "invariant": "Reject before the excessive allocation, not only when checking the final result."}
+    },
+    {
+      "id": "cancel_before_helper",
+      "scenario": "Host cancellation is already signaled when a render would invoke a helper.",
+      "source": "Input::value: string = () => helpers.echo(\"Fox\");<p>$value</p>",
+      "registry": [{"name": "echo", "version": "1", "parameters": ["string"], "returns": "string", "behavior": "identity"}],
+      "runs": [{"cancelled": true, "expected": {"kind": "error", "category": "render_cancelled", "helper_call_count": 0}}],
+      "expected": {"kind": "error", "category": "render_cancelled", "helper_call_count": 0, "invariant": "Do not invoke the helper."}
+    },
+    {
+      "id": "cancel_during_long_work",
+      "scenario": "A cooperating helper signals host cancellation after working, then observes it at its checkpoint.",
+      "source": "Input::value: string = () => helpers.loopWork();<p>$value</p>",
+      "registry": [{"name": "loopWork", "version": "1", "parameters": [], "returns": "string", "behavior": {"cancel_after_units": 3}}],
+      "runs": [{"expected": {"kind": "error", "category": "render_cancelled", "helper_call_count": 1, "processed_items": 3}}],
+      "expected": {"kind": "error", "category": "render_cancelled", "invariant": "Stop rendering; no forced interruption latency is implied."}
+    },
+    {
+      "id": "output_limit_no_truncation",
+      "scenario": "Producing HTML exceeds the configured output limit.",
+      "source": "Input::value: string = \"Fox\";<p>$value</p>",
+      "runs": [{"limits": {"output_bytes": 8}, "expected": {"kind": "error", "category": "resource_limit_exceeded", "resource": "output"}}],
+      "expected": {"kind": "error", "category": "resource_limit_exceeded", "resource": "output", "invariant": "No truncated HTML or partial-success result."}
+    },
+    {
+      "id": "exhaustion_not_coalesced",
+      "scenario": "The selected left operand of ?? exhausts work; its fallback helper is not executed.",
+      "source": "Input::value: string = () => helpers.exhaust() ?? helpers.fallback();<p>$value</p>",
+      "registry": [
+        {"name": "exhaust", "version": "1", "parameters": [], "returns": "string | null", "behavior": {"work": 1024}},
+        {"name": "fallback", "version": "1", "parameters": [], "returns": "string", "behavior": {"constant": "fallback"}}
+      ],
+      "runs": [{"limits": {"work": 512}, "expected": {"kind": "error", "category": "budget_exhausted", "resource": "work", "helper_calls": ["exhaust"]}}],
+      "expected": {"kind": "error", "category": "budget_exhausted", "invariant": "Do not evaluate the fallback to convert failure into success."}
+    },
+    {
+      "id": "sanitized_limit_diagnostic",
+      "scenario": "A located helper exhausts a known resource while processing sensitive arguments.",
+      "source": "Input::value: string = () => helpers.allocate(\"very-private-input\");<p>$value</p>",
+      "registry": [{"name": "allocate", "version": "1", "parameters": ["string"], "returns": "string", "behavior": {"allocation": 1048577}}],
+      "runs": [{"expected": {"kind": "error", "category": "resource_limit_exceeded", "resource": "input_bytes", "helper_call_count": 1, "source_span": true, "redacted": ["very-private-input"]}}],
+      "expected": {"kind": "error", "category": "resource_limit_exceeded", "invariant": "Identify the limiting resource and available source location without exposing arguments or native internals."}
+    }
   ]
 }

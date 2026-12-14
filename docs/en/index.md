@@ -1,14 +1,26 @@
 # Fox documentation
 
-[Español](../es/index.md)
+[Home](home.md) | [Español](../es/index.md)
 
 Fox is becoming a Rust framework centered on `.fox` web documents, with static
 compilation and dynamic rendering planned from the first engine. The current
-`2.0.0-alpha.1` implements HTTP and a Rust project CLI, **not a template engine**.
+HTTP alpha implements the server and project CLI. The H2 branch adds the
+[experimental engine](engine.md), without a release or complete H2 claim.
 
-## Guides
+## Start here
 
 - [Getting started: available today](getting-started.md)
+- [Runnable examples and website build](examples.md)
+- [Experimental engine and AI authoring](engine.md)
+- [Real browser render: WebAssembly MVP and mobile limits](wasm.md)
+- [Bounded engine fuzzing and reproduction](fuzzing.md)
+- [H1/H2 stack consolidation review](stack-review.md)
+
+The engine guide describes implemented behavior and executable conformance.
+Use it before the historical design references below.
+
+## Design and reference
+
 - [Vision and scope](vision.md)
 - [Architecture: current and proposed](architecture.md)
 - [Fox language: proposed specification](fox-language.md)
@@ -27,8 +39,9 @@ an owner-approved design choice, not an implemented feature. **Proposed** means
 a draft detail requiring review before implementation. **Planned** means future
 work with no completion claim.
 
-The `.fox` samples are proposed syntax, shown as text rather than executable
-examples. The current Rust example is [the HTTP application](../../examples/hello.rs).
+H1 pages retain historical design samples; the [engine guide](engine.md)
+identifies the implemented subset. Runnable examples include
+[HTTP](../../examples/hello.rs) and [template authoring](../../examples/marketing.rs).
 Source documentation is bilingual; automatic checks verify counterpart files
 and local links, not translation accuracy or implementation of proposed syntax.
 

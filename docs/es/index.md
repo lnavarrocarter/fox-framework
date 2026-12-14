@@ -1,15 +1,26 @@
 # Documentación de Fox
 
-[English](../en/index.md)
+[Inicio](home.md) | [English](../en/index.md)
 
 Fox evoluciona hacia un framework Rust centrado en documentos web `.fox`, con
 compilación estática y renderizado dinámico previstos desde el primer motor.
-La versión actual `2.0.0-alpha.1` implementa HTTP y un CLI para proyectos Rust,
-**no un motor de plantillas**.
+La alpha HTTP implementa el servidor y CLI Rust. La rama H2 añade el
+[motor experimental](engine.md), sin release ni afirmación de H2 completo.
 
-## Guías
+## Comienza aquí
 
 - [Inicio rápido: disponible hoy](getting-started.md)
+- [Ejemplos ejecutables y build de la website](examples.md)
+- [Motor experimental y creación con IA](engine.md)
+- [Render real en navegador: MVP WebAssembly y límites móviles](wasm.md)
+- [Fuzzing acotado del motor y reproducción](fuzzing.md)
+- [Revisión de consolidación de la pila H1/H2](stack-review.md)
+
+La guía del motor describe comportamiento implementado y conformidad ejecutable.
+Leerla antes de las referencias históricas de diseño siguientes.
+
+## Diseño y referencia
+
 - [Visión y alcance](vision.md)
 - [Arquitectura: actual y propuesta](architecture.md)
 - [Lenguaje Fox: especificación propuesta](fox-language.md)
@@ -28,8 +39,9 @@ significa una decisión de diseño aprobada, no una función implementada.
 **Propuesto** identifica detalles de un borrador que deben revisarse antes de
 implementarlos. **Planificado** identifica trabajo futuro, no terminado.
 
-Los ejemplos `.fox` muestran sintaxis propuesta como texto, no ejemplos
-ejecutables. El ejemplo Rust actual es [la aplicación HTTP](../../examples/hello.rs).
+Las páginas H1 conservan ejemplos históricos de diseño; la [guía del motor](engine.md)
+identifica el subconjunto implementado. Hay ejemplos ejecutables de
+[HTTP](../../examples/hello.rs) y [plantillas](../../examples/marketing.rs).
 Las comprobaciones automáticas verifican archivos equivalentes y enlaces
 locales, no la calidad de traducción ni la implementación de sintaxis propuesta.
 

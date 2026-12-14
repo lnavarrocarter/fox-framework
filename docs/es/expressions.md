@@ -2,10 +2,10 @@
 
 [Guía](index.md) | [English](../en/expressions.md) | [Inputs](fox-language.md)
 
-Diseño aprobado, **no parser ni evaluador implementados**. La alpha Rust no
-ejecuta `.fox`. Aplica al renderizado estático y dinámico. Contextos HTML,
-acceso a colecciones y API concreta de recursos/helpers todavía requieren
-revisión antes de implementar un motor mínimo completo.
+**Instantánea histórica de diseño H1.** Los pendientes originales siguientes
+preceden a las decisiones finales de colecciones/datos/HTML. La
+[guía del motor](engine.md) describe parser/evaluador y subconjunto implementado.
+El contrato aplica al renderizado estático y dinámico.
 
 ## Operadores y agrupación
 
@@ -103,9 +103,8 @@ inputs resueltos de otro render.
 
 Los [vectores compartidos](../contracts/expressions-v0.1.json) cubren precedencia,
 asociatividad, rechazo léxico, calculados, validación estática, ciclos y orden.
-Las trazas mock de helpers son metadatos de un futuro harness, no helpers
-distribuidos ni API pública.
-
-No son tests ejecutables de la alpha. Diagnósticos/ubicaciones concretas,
-fronteras léxicas restantes, acceso a colecciones/datos, interpolación HTML,
-cifras finitas de recursos y API de helpers deben cerrarse antes de implementar.
+El harness H2 ejecuta 25 casos del motor y comprueba un AST del parser real.
+Las trazas mock son metadatos de test, no helpers distribuidos ni API pública.
+Ver [evidencia y límites actuales](engine.md#contratos-compartidos-ejecutables);
+los pendientes de esta instantánea histórica no describen el estado actual
+de implementación.

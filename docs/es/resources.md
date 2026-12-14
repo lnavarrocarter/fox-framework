@@ -2,9 +2,10 @@
 
 [Guía](index.md) | [English](../en/resources.md) | [Helpers](helpers.md)
 
-Es diseño aprobado para el futuro motor `.fox`, **no controles de recursos
-implementados**. La alpha Rust no tiene motor de plantillas. La política aplica
-a los modos estático y dinámico; cifras y API Rust concreta siguen pendientes.
+**Instantánea histórica de diseño H1.** Los pendientes de cifras/API siguientes
+registran la revisión original, no la implementación H2. Defaults, contabilidad
+y límites del control cooperativo están en la [guía del motor](engine.md).
+La política aplica a renderizado estático y dinámico.
 
 ## Techos del motor y aislamiento por render
 
@@ -72,9 +73,11 @@ aprueba streaming de salida parcial.
 
 ## Conformidad y pendientes
 
-Los [vectores compartidos](../contracts/resources-v0.1.json) cubren techos,
-aislamiento, contabilidad, cancelación y fallos. Usan estados cualitativos,
-no defaults numéricos, ABI Rust ni tests ejecutables de la alpha.
+Los [vectores compartidos](../contracts/resources-v0.1.json) especifican fuente,
+límites y mocks cooperativos concretos para 13 escenarios del motor, conservando
+IDs e invariantes originales. Prueban techos, independencia entre renders,
+contabilidad, cancelación y fallos, no aislamiento de código nativo.
+Ver [evidencia y límites actuales](engine.md#contratos-compartidos-ejecutables).
 
 Antes de implementar H2, revisar cifras finitas, unidades, costes, contabilidad
 de compilación, mecanismos de cancelación, frecuencia de checkpoints y formato

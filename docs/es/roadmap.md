@@ -4,9 +4,12 @@
 
 ## Secuencia de entrega
 
-H1 es trabajo activo de documentación/diseño. H2-H7 están planificados,
-no implementados. La alpha HTTP viene del PR #44, no de finalizar el roadmap
-de plantillas.
+H1 sigue en revisión documental. H2 tiene [implementación experimental](engine.md)
+en [#58](https://github.com/lnavarrocarter/fox-framework/issues/58) y contratos
+compartidos ejecutables en [#60](https://github.com/lnavarrocarter/fox-framework/issues/60).
+Las capacidades H3-H7 siguen planificadas; la website provisional se sigue
+aparte en [#63](https://github.com/lnavarrocarter/fox-framework/issues/63).
+La alpha HTTP viene del PR #44. Ninguna rama completa el roadmap.
 
 | Hito | Alcance | Dependencias | Seguimiento |
 | --- | --- | --- | --- |
@@ -32,20 +35,43 @@ No inventar fechas ni anunciar rendimiento/cobertura antes de medirlos.
 H1 se termina tras revisión y fusión, no solo al escribir documentos o abrir
 un PR. La gramática propuesta requiere decisiones explícitas antes de H2.
 
-## Revisión antes de implementar
+## Siguientes bloques acotados
 
-Bindings/null/opcionales y la [paleta de tipos](types.md) están aprobados.
-El [contrato de expresiones/dependencias](expressions.md) aprueba léxico escalar,
-precedencia, referencias posteriores, rechazo estático de ciclos y orden
-determinista de cálculos. Fijar fronteras léxicas restantes, notación numérica exacta,
-API/formato de versión/presupuestos concretos de helpers, alias y `$` literal, reglas de contexto
-HTML y composición. Definir fixtures de equivalencia estática/dinámica.
-Registrar cambios aceptados en ambos idiomas antes de implementarlos.
-La [política de registro/firmas/pureza de helpers](helpers.md) está aprobada;
-no se promete aislamiento de código nativo.
-La [política de recursos](resources.md) está aprobada: techos finitos del motor,
-presupuestos independientes por render, trabajo contabilizado y cancelación
-cooperativa. Cifras, costes exactos y API Rust no están fijados.
+El [MVP WASM](wasm.md), seguido en
+[#65](https://github.com/lnavarrocarter/fox-framework/issues/65), demuestra
+ejecución `.fox` en navegador y paridad con salida nativa. Se comprueba layout
+Chromium móvil emulado; sigue pendiente aceptación Android/iOS real.
+
+1. [#62](https://github.com/lnavarrocarter/fox-framework/issues/62): fronteras
+   dirigidas de tipos/accesos/HTML/recursos y pruebas independientes de
+   coherencia JSON Schema/render implementadas en la rama de trabajo. Ver
+   [alcance y exclusiones semánticas](engine.md); siguen requiriendo revisión.
+2. [#68](https://github.com/lnavarrocarter/fox-framework/issues/68) añade
+   [fuzzing acotado de compilador/render](fuzzing.md), semillas revisadas y
+   artefactos de CI. Siguen pendientes campañas largas y revisión de la pila.
+   CI verde no completa H1/H2 ni autoriza fusiones automáticas.
+3. Revisar contratos de composición antes de añadir layouts, componentes o iteración.
+4. Construir un sitio Fox real de referencia en H3; integrar el renderer con
+   HTTP en H4. La primitiva compartida no implementa esos adaptadores.
+
+La [guía del motor](engine.md) ya documenta formato numérico implementado,
+API de helpers, reglas HTML y límites numéricos. Las páginas H1 son referencias
+históricas de diseño, no la lista actual de pendientes. Los helpers nativos
+son código cooperativo confiable, no ejecución aislada.
+
+## Documentación y website provisional
+
+Alcance aprobado: landing, guías ES/EN y ejemplos ejecutables con el generador
+estático Python/rustdoc actual, sin Node. Puede mejorar independientemente de
+las funciones del motor. Pages público sigue limitado a `main`; un artefacto
+de PR no es un release ni un despliegue público.
+El criterio actualizado del propietario exige render Fox real y validación
+móvil antes de publicar: la web Python/rustdoc es un prototipo de contenido/diseño,
+no un lanzamiento público aprobado. La demo WASM separada no la migra.
+
+La migración posterior a Fox pertenece a H3 y debe conservar contenido,
+navegación por idioma y rutas. La website provisional **no demuestra** que Fox
+ya tenga generador de sitios ni CLI de preview.
 
 Al comenzar otros hitos, dividir sus issues generales en tareas acotadas con
 dependencias reales y evidencia de aceptación. El plan no fusiona, publica

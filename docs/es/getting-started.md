@@ -12,8 +12,14 @@ git clone https://github.com/lnavarrocarter/fox-framework.git
 cd fox-framework
 ```
 
-Antes de fusionar los PRs de Rust/documentación, seleccionar `docs/h1-fox-contract`.
-Después de fusionarlos, usar `main`. A continuación:
+Antes de fusionar los PRs apilados de Rust/website, usar la rama de la website,
+que incluye el motor y sus pruebas de conformidad:
+
+```sh
+git switch docs/bilingual-website
+```
+
+Después de fusionar esos PRs, usar `main`. No hay release Rust publicado. Luego:
 
 ```sh
 cargo run --locked --example hello
@@ -54,11 +60,15 @@ python3 scripts/docs.py build
 cargo test --doc --locked
 ```
 
-Abrir `target/doc/index.html` para navegar por las guías bilingües y la API.
-El builder utiliza rustdoc para Markdown, no Next.js. El ejemplo Rust del
-README se verifica como doctest. Los ejemplos `.fox` propuestos no pueden
-ejecutarse ni verificarse con el motor actual.
+Abrir `target/doc/index.html` para landing, guías, ejemplos y API bilingües.
+El builder usa rustdoc para Markdown y CSS local, no Next.js ni Fox.
+Los enlaces a fuentes se fijan al commit Git construido. Las páginas españolas
+declaran su idioma y el selector de idioma conserva la página.
+El ejemplo Rust del README tiene doctest; los ejemplos de plantillas ejecutables
+y contratos compartidos tienen pruebas del motor real. Eso no implementa
+automáticamente toda la sintaxis histórica propuesta.
 
 Para comprobar Rust completo, ver [README](../../README.md). Para futuros
 sitios, empezar por [el contrato](fox-language.md) y [roadmap](roadmap.md),
-no por un comando no soportado.
+no por un comando no soportado. Ver [comandos de preview de la website](examples.md#construir-esta-website-documental);
+el despliegue público Pages sigue limitado a `main`, no al build de una PR.

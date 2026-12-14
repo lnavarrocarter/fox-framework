@@ -1,8 +1,8 @@
 {
   "format_version": 1,
-  "status": "design_vectors_not_executable_alpha_tests",
+  "status": "engine_conformance_with_explicit_json_boundary_exclusions",
   "modes": ["static", "dynamic"],
-  "scope": "Approved type checking and simple scalar formatting; lexical grammar, collection access and exponent notation remain pending.",
+  "scope": "Executable type checking and scalar formatting. Three non-finite binary64 cases are explicitly unrepresentable through the engine's JSON-only value API, not counted as engine executions.",
   "cases": [
     {"id": "string_valid", "type": "string", "input": {"kind": "json", "value": "Fox"}, "expected": {"kind": "accepted", "direct_text": "Fox"}},
     {"id": "boolean_false", "type": "boolean", "input": {"kind": "json", "value": false}, "expected": {"kind": "accepted", "direct_text": "false"}},
@@ -14,9 +14,9 @@
     {"id": "number_fraction", "type": "number", "input": {"kind": "json", "value": 1.5}, "expected": {"kind": "accepted", "direct_text": "1.5"}},
     {"id": "number_negative", "type": "number", "input": {"kind": "json", "value": -2.5}, "expected": {"kind": "accepted", "direct_text": "-2.5"}},
     {"id": "negative_zero_normalized", "type": "number", "input": {"kind": "binary64_bits", "hex": "8000000000000000"}, "expected": {"kind": "accepted", "direct_text": "0"}},
-    {"id": "nan_rejected", "type": "number", "input": {"kind": "binary64_bits", "hex": "7ff8000000000000"}, "expected": {"kind": "error", "category": "non_finite"}},
-    {"id": "infinity_rejected", "type": "number", "input": {"kind": "binary64_bits", "hex": "7ff0000000000000"}, "expected": {"kind": "error", "category": "non_finite"}},
-    {"id": "negative_infinity_rejected", "type": "number", "input": {"kind": "binary64_bits", "hex": "fff0000000000000"}, "expected": {"kind": "error", "category": "non_finite"}},
+    {"id": "nan_rejected", "verification": "json_unrepresentable", "type": "number", "input": {"kind": "binary64_bits", "hex": "7ff8000000000000"}, "expected": {"kind": "error", "category": "non_finite"}},
+    {"id": "infinity_rejected", "verification": "json_unrepresentable", "type": "number", "input": {"kind": "binary64_bits", "hex": "7ff0000000000000"}, "expected": {"kind": "error", "category": "non_finite"}},
+    {"id": "negative_infinity_rejected", "verification": "json_unrepresentable", "type": "number", "input": {"kind": "binary64_bits", "hex": "fff0000000000000"}, "expected": {"kind": "error", "category": "non_finite"}},
     {"id": "string_array_valid", "type": "string[]", "input": {"kind": "json", "value": ["Fox", "Rust"]}, "expected": {"kind": "accepted", "direct_interpolation_error": "collection_requires_transform"}},
     {"id": "empty_array_valid", "type": "number[]", "input": {"kind": "json", "value": []}, "expected": {"kind": "accepted", "direct_interpolation_error": "collection_requires_transform"}},
     {"id": "array_checks_every_element", "type": "string[]", "input": {"kind": "json", "value": ["Fox", 1]}, "expected": {"kind": "error", "category": "type_mismatch"}},

@@ -1,14 +1,14 @@
 {
   "format_version": 1,
-  "status": "design_vectors_not_executable_alpha_tests",
+  "status": "executable_engine_and_parser_conformance",
   "modes": ["static", "dynamic"],
-  "scope": "Approved scalar expression syntax, static dependencies and execution order. AST descriptions and mock helper traces are future-harness metadata, not public APIs. Source snippets omit HTML to isolate expression/binding rules.",
+  "scope": "Executable scalar expressions, dependencies and ordering. One grouping case checks the actual parser AST. Helper traces are test-only instrumentation, not public APIs. Source snippets omit HTML to isolate binding rules.",
   "cases": [
     {"id": "addition_before_coalescing", "source": "Input::subtitle?: string; Input::label: string = () => inputs.subtitle ?? \"Fox\" + \" Framework\";", "bindings": {"subtitle": "Site"}, "expected": {"kind": "bindings", "values": {"label": "Site"}}},
     {"id": "parentheses_override_precedence", "source": "Input::subtitle?: string; Input::label: string = () => (inputs.subtitle ?? \"Fox\") + \" Framework\";", "bindings": {"subtitle": "Site"}, "expected": {"kind": "bindings", "values": {"label": "Site Framework"}}},
     {"id": "addition_left_associative", "source": "Input::total: number = () => 10000000000000000 + -10000000000000000 + 1;", "bindings": {}, "expected": {"kind": "bindings", "values": {"total": 1}}},
     {"id": "parentheses_change_numeric_grouping", "source": "Input::total: number = () => 10000000000000000 + (-10000000000000000 + 1);", "bindings": {}, "expected": {"kind": "bindings", "values": {"total": 0}}},
-    {"id": "coalescing_left_associative", "expression": "null ?? null ?? \"Fox\"", "expected": {"kind": "grouping", "ast": {"operator": "??", "left": {"operator": "??", "left": null, "right": null}, "right": "Fox"}}},
+    {"id": "coalescing_left_associative", "verification": "parser_ast", "expression": "null ?? null ?? \"Fox\"", "expected": {"kind": "grouping", "ast": {"operator": "??", "left": {"operator": "??", "left": null, "right": null}, "right": "Fox"}}},
     {"id": "json_string_escape", "source": "Input::title: string = \"Fox\\nFramework\";", "bindings": {}, "expected": {"kind": "bindings", "values": {"title": "Fox\nFramework"}}},
     {"id": "json_negative_exponent_number", "source": "Input::amount: number = -1.5e2;", "bindings": {}, "expected": {"kind": "bindings", "values": {"amount": -150}}},
     {"id": "nonfinite_literal_rejected", "source": "Input::amount: number = 1e400;", "bindings": {}, "expected": {"kind": "error", "category": "non_finite_number"}},

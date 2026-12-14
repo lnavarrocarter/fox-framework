@@ -4,7 +4,9 @@
 
 ## Status and approvals
 
-**Proposed specification, not executable in `2.0.0-alpha.1`.**
+**Historical H1 draft.** Pending proposals below record that design review.
+Later owner approvals and the implemented H2 subset are documented in the
+[engine guide](engine.md); this draft is not the current implementation reference.
 Issue [#47](https://github.com/lnavarrocarter/fox-framework/issues/47) tracks review.
 
 Approved: `Input::` values and pure computed values; JavaScript-like function
@@ -197,7 +199,8 @@ mapping belongs to the application integration.
 
 [Shared Input cases](../contracts/inputs-v0.1.json) capture required/default/
 optional/nullable binding rules, both arrow forms, override rejection and `??`.
-They are design vectors for both modes, **not tests executed by the alpha**.
+The experimental H2 harness now executes these 22 cases against the real engine;
+see [conformance evidence and scope](engine.md#executable-shared-contracts).
 Their error categories describe intent, not finalized Rust error identifiers.
 HTML encoding, helpers, numeric/collection types and full grammar are outside
 this initial set. JSON validation does not demonstrate engine conformance.

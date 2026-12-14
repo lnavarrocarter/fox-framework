@@ -2,10 +2,10 @@
 
 [Guide](index.md) | [Español](../es/resources.md) | [Helpers](helpers.md)
 
-This is approved design for the future `.fox` engine, **not implemented resource
-controls**. The Rust alpha has no template engine. This policy applies to both
-static and dynamic modes; numerical values and the concrete Rust API remain
-pending.
+**Historical H1 design snapshot.** Pending numbers/API statements below record
+the original policy review, not the current H2 implementation. Current defaults,
+accounting and cooperative-control limitations are in the [engine guide](engine.md).
+The policy applies to static and dynamic rendering.
 
 ## Engine ceilings and render isolation
 
@@ -73,9 +73,11 @@ side effects or approve streaming partial output.
 
 ## Conformance and remaining work
 
-[Shared design vectors](../contracts/resources-v0.1.json) cover ceilings,
-isolation, accounting, cancellation and failure. They use qualitative states,
-not numerical defaults, a Rust ABI or executable alpha tests.
+[Shared vectors](../contracts/resources-v0.1.json) now specify concrete source,
+limits and cooperative mock workloads for 13 engine scenarios, preserving their
+original IDs and invariants. They test ceilings, render-state independence,
+accounting, cancellation and failure, not native-code isolation.
+See [current evidence and limits](engine.md#executable-shared-contracts).
 
 Before H2 implementation, review finite values, units, cost rules, compilation
 accounting, cancellation mechanics, checkpoint spacing and diagnostic formats.

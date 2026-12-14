@@ -1,0 +1,142 @@
+use super::Diagnostic;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// Cooperative cancellation shared with the host application.
+#[derive(Clone, Debug, Default)]
+pub struct Cancellation(Arc<AtomicBool>);
+
+impl Cancellation {
+    /// Ask the engine and cooperating helpers to stop.
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Finite per-operation ceilings. Render overrides may only tighten them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Maximum UTF-8 template source bytes.
+    pub source_bytes: usize,
+    /// Maximum logical bytes in data, bindings and individual helper values.
+    pub input_bytes: usize,
+    /// Maximum encoded HTML output bytes.
+    pub output_bytes: usize,
+    /// Maximum nested syntax, values and schemas (implementation ceiling: 128).
+    pub depth: usize,
+    /// Work units for processed nodes/tokens and traversed/copied bytes.
+    pub work: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            source_bytes: 256 * 1024,
+            input_bytes: 1024 * 1024,
+            output_bytes: 2 * 1024 * 1024,
+            depth: 64,
+            work: 1_000_000,
+        }
+    }
+}
+
+impl Limits {
+    pub(super) fn validate(&self) -> Result<(), Diagnostic> {
+        if self.depth == 0 || self.depth > 128 {
+            return Err(Diagnostic::new("invalid_depth_limit", None));
+        }
+        Ok(())
+    }
+
+    pub(super) fn within(&self, ceiling: &Self) -> bool {
+        self.source_bytes <= ceiling.source_bytes
+            && self.input_bytes <= ceiling.input_bytes
+            && self.output_bytes <= ceiling.output_bytes
+            && self.depth <= ceiling.depth
+            && self.work <= ceiling.work
+    }
+}
+
+/// Per-operation work budget, also supplied to trusted synchronous helpers.
+///
+/// Helpers must charge before additional processing/allocation. This is not a
+/// native-code sandbox or a forced interruption mechanism.
+pub struct Budget {
+    pub(super) limits: Limits,
+    pub(super) max_depth: usize,
+    remaining: usize,
+    cancellation: Cancellation,
+}
+
+impl Budget {
+    pub(super) fn new(limits: Limits, cancellation: Cancellation) -> Self {
+        let remaining = limits.work;
+        Self {
+            limits,
+            max_depth: 0,
+            remaining,
+            cancellation,
+        }
+    }
+
+    /// Check host cancellation without consuming work.
+    pub fn checkpoint(&self) -> Result<(), Diagnostic> {
+        if self.cancellation.0.load(Ordering::Relaxed) {
+            return Err(Diagnostic::new("cancelled", None));
+        }
+        Ok(())
+    }
+
+    /// Charge work before executing it, also checking cancellation.
+    pub fn charge(&mut self, units: usize) -> Result<(), Diagnostic> {
+        self.checkpoint()?;
+        self.remaining = self
+            .remaining
+            .checked_sub(units)
+            .ok_or_else(|| Diagnostic::limit("work", None))?;
+        Ok(())
+    }
+
+    /// Check a proposed individual value allocation before constructing it.
+    pub fn allocation(&mut self, bytes: usize) -> Result<(), Diagnostic> {
+        if bytes > self.limits.input_bytes {
+            return Err(Diagnostic::limit("input_bytes", None));
+        }
+        self.charge(bytes)
+    }
+
+    pub(super) fn depth(&mut self, depth: usize) -> Result<(), Diagnostic> {
+        self.charge(1)?;
+        if depth > self.limits.depth {
+            return Err(Diagnostic::limit("depth", None));
+        }
+        self.max_depth = self.max_depth.max(depth);
+        Ok(())
+    }
+
+    pub(super) fn write(&mut self, out: &mut String, text: &str) -> Result<(), Diagnostic> {
+        if text.len() > self.limits.output_bytes.saturating_sub(out.len()) {
+            return Err(Diagnostic::limit("output_bytes", None));
+        }
+        self.charge(text.len())?;
+        out.push_str(text);
+        Ok(())
+    }
+}
+
+/// A byte range in the original UTF-8 `.fox` source, with an exclusive end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct SourceSpan {
+    /// Inclusive UTF-8 byte offset.
+    pub start: usize,
+    /// Exclusive UTF-8 byte offset.
+    pub end: usize,
+}
+
+impl From<SourceSpan> for std::ops::Range<usize> {
+    fn from(span: SourceSpan) -> Self {
+        span.start..span.end
+    }
+}
