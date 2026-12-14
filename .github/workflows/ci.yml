@@ -386,7 +386,9 @@ jobs:
           $compose up --detach --no-build --wait --wait-timeout 120
           curl --fail --silent --show-error http://127.0.0.1:8080/readyz
           $compose stop app
-          test "$(docker inspect --format '{{.State.ExitCode}}' fox-app-1)" = 0
+          code=$(docker inspect --format '{{.State.ExitCode}}' "$($compose ps --all --quiet app)")
+          echo "app exit status: $code"
+          test "$code" = 0
           # Not a pipe into grep -q: under pipefail, an early grep exit fails it.
           logs=$($compose logs --no-color app)
           grep -q 'shutdown signal received signal="SIGTERM"' <<< "$logs"

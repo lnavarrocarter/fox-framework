@@ -24,7 +24,7 @@ use serde_json::json;
 use std::{
     env,
     error::Error,
-    io::{Read, Write},
+    io::{IsTerminal, Read, Write},
     net::{SocketAddr, TcpStream},
     process::ExitCode,
     time::Duration,
@@ -138,7 +138,8 @@ async fn run() -> Result<(), BoxError> {
     let filter = EnvFilter::try_new(var("RUST_LOG")?.unwrap_or_else(|| "info".into()))?;
     tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer())
+        // Colours only on a terminal: container and journal logs stay plain.
+        .with(tracing_subscriber::fmt::layer().with_ansi(std::io::stdout().is_terminal()))
         .with(otel.as_ref().map(|otel| otel.layer()))
         .init();
 
