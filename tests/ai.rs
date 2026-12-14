@@ -267,7 +267,11 @@ async fn rejects_type_mismatch_unknown_fields_malformed_or_ambiguous_results_and
     let mut refused = completion(r#"{"title":"valid"}"#);
     refused["choices"][0]["message"]["refusal"] = json!("private refusal");
     let mut tool = completion(r#"{"title":"valid"}"#);
-    tool["choices"][0]["message"]["tool_calls"] = json!([]);
+    tool["choices"][0]["message"]["tool_calls"] = json!([{
+        "id": "call_1",
+        "type": "function",
+        "function": { "name": "lookup", "arguments": "{}" }
+    }]);
     let mut truncated = completion(r#"{"title":"valid"}"#);
     truncated["choices"][0]["finish_reason"] = json!("length");
     let mut multiple = completion(r#"{"title":"valid"}"#);
@@ -299,6 +303,39 @@ async fn rejects_type_mismatch_unknown_fields_malformed_or_ambiguous_results_and
     }
     assert!(client.generate("recovery").await.is_ok());
     mock.received().await;
+    mock.stop().await;
+}
+
+#[tokio::test]
+async fn accepts_empty_tool_call_and_refusal_spellings_from_compatible_servers() {
+    // vLLM and other OpenAI-compatible servers spell "no tool call" or "no
+    // refusal" as null, [] , {} or "" instead of omitting the field.
+    let spellings = [
+        ("tool_calls", json!([])),
+        ("tool_calls", Value::Null),
+        ("function_call", json!({})),
+        ("function_call", Value::Null),
+        ("refusal", Value::Null),
+        ("refusal", json!("")),
+    ];
+    let replies = spellings
+        .iter()
+        .map(|(field, value)| {
+            let mut body = completion(r#"{"title":"valid"}"#);
+            body["choices"][0]["message"][*field] = value.clone();
+            reply(body)
+        })
+        .collect();
+    let mut mock = Mock::start(replies).await;
+    let client = DataClient::new(config(&mock.endpoint), engine()).unwrap();
+    for (field, value) in &spellings {
+        assert_eq!(
+            client.generate("private prompt").await,
+            Ok(json!({"title":"valid"})),
+            "{field} = {value}"
+        );
+        mock.received().await;
+    }
     mock.stop().await;
 }
 

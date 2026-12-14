@@ -65,7 +65,10 @@ degradación silenciosa.
 
 Solo se acepta una elección del asistente con `finish_reason: "stop"` y
 contenido de cadena. Se rechazan negativas, llamadas a herramientas/funciones,
-truncamiento, múltiples elecciones, cercas markdown y JSON malformado.
+truncamiento, múltiples elecciones, cercas markdown y JSON malformado. Un campo
+`refusal`, `tool_calls` o `function_call` que sea `null`, vacío (`[]`, `{}`) o
+una cadena vacía cuenta como ausente, porque servidores compatibles con OpenAI
+como vLLM lo envían así.
 El JSON final debe pasar `Engine::validate_data`, incluidos registros cerrados
 y semántica opcional/anulable, antes de devolverse. El adaptador nunca ejecuta
 helpers del motor, renderiza una plantilla ficticia, compila `.fox` generado,

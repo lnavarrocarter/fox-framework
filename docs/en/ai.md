@@ -63,7 +63,9 @@ response envelope; unsupported providers fail rather than silently downgrade.
 
 Only one assistant choice ending with `finish_reason: "stop"` and string content
 is accepted. Refusals, tool/function calls, truncation, multiple choices,
-markdown fences and malformed JSON fail. The final JSON must pass
+markdown fences and malformed JSON fail. A `refusal`, `tool_calls` or
+`function_call` field that is `null`, empty (`[]`, `{}`) or an empty string
+counts as absent, since OpenAI-compatible servers such as vLLM send it that way. The final JSON must pass
 `Engine::validate_data`, including closed records and optional/nullable
 semantics, before it is returned. The adapter never runs engine helpers,
 renders a fake template, compiles generated `.fox`, executes scripts or invokes
