@@ -185,3 +185,26 @@ jobs:
         with:
           name: fox-engine-fuzz
           path: target/fuzz-results
+
+  redis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 2s
+          --health-timeout 2s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show
+      - name: fox-redis integration tests against Redis 7
+        env:
+          FOX_IT_REDIS: "1"
+          FOX_IT_REDIS_URL: redis://127.0.0.1:6379
+        run: cargo test -p fox-redis --all-targets --locked

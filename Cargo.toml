@@ -11,7 +11,7 @@ default-run = "fox"
 include = ["src/**", "tests/**", "docs/contracts/*.json", "examples/*.rs", "Cargo.toml", "Cargo.lock", "README.md", "LICENSE"]
 
 [workspace]
-members = ["crates/fox-wasm-demo", "crates/fox-otel"]
+members = ["crates/fox-wasm-demo", "crates/fox-otel", "crates/fox-redis"]
 resolver = "3"
 
 # Lockstep versioning for the core and adapter crates (see docs/en/adapters.md).
