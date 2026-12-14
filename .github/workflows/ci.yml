@@ -311,7 +311,9 @@ jobs:
     timeout-minutes: 20
     services:
       pgvector:
-        image: pgvector/pgvector:pg16
+        # 0.8.0: iterative scans exist but are off by default (1.0 turns them
+        # on), so the HNSW regression test guards the store's own settings.
+        image: pgvector/pgvector:0.8.0-pg16
         env:
           POSTGRES_PASSWORD: fox
           POSTGRES_DB: fox
@@ -340,7 +342,7 @@ jobs:
               sleep 2
             done
           done
-      - name: pgvector on PostgreSQL 16
+      - name: pgvector 0.8 on PostgreSQL 16
         env:
           FOX_IT_PGVECTOR: "1"
           FOX_IT_PGVECTOR_URL: postgres://postgres:fox@127.0.0.1:5432/fox

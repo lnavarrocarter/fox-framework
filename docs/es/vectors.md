@@ -14,7 +14,7 @@ servidor sin cambiar su código de recuperación:
 | Backend | Crate | `db.system` | Una colección es | Probado contra |
 | --- | --- | --- | --- | --- |
 | En memoria (exacto) | `fox-vectors` | `memory` | un mapa | tests unitarios |
-| pgvector | `fox-sql`, feature `pgvector` | `postgresql` | una tabla | `pgvector/pgvector:pg16` |
+| pgvector | `fox-sql`, feature `pgvector` | `postgresql` | una tabla | `pgvector/pgvector:0.8.0-pg16` (también probado en 0.7.4 y 1.0.0) |
 | Qdrant | `fox-qdrant` | `qdrant` | una colección | `qdrant/qdrant` |
 | Chroma (1.x, API v2) | `fox-chroma` | `chroma` | una colección | `chromadb/chroma` |
 | Pinecone | `fox-pinecone` | `pinecone` | un namespace de un índice | dobles HTTP |
@@ -64,7 +64,7 @@ petición, así un backend nunca recibe un vector del tamaño equivocado:
 | Qué | Límite |
 | --- | --- |
 | Dimensión | 1–16000 (el índice HNSW de pgvector cubre hasta 2000) |
-| Registros por `upsert`, ids por `delete` | 1–1000 (Qdrant y Chroma envían 256 por petición, Pinecone 100) |
+| Registros por `upsert`, ids por `delete` | 1–1000 (Qdrant y Chroma envían 256 por petición, Pinecone 100 y menos de 2 MB) |
 | `top_k` | 1–1000 |
 | Id de registro | 1–256 bytes, sin caracteres de control |
 | Metadatos | booleanos, números finitos, strings o arrays de strings; máximo 40 KiB; nombres de campo de 1–64 bytes de letras, dígitos, `_`, `-`, `.`; el prefijo `_fox` está reservado |
@@ -86,7 +86,9 @@ Cada backend lo traduce, con tests unitarios para cada traducción:
 | Chroma, Pinecone | `$eq`, `$in`, `$gt`/`$gte`/`$lt`/`$lte`, `$and`, `$or` |
 
 Un registro sin el campo nunca coincide. Los números se comparan
-numéricamente (`2024` es igual a `2024.0`).
+numéricamente (`2024` es igual a `2024.0`) en todos los backends: Qdrant
+recibe la igualdad numérica como un rango cerrado, y los límites enteros de
+un rango se envían como enteros JSON para los índices tipados de Chroma.
 
 ## Backends
 
@@ -109,6 +111,16 @@ ejecuta `CREATE EXTENSION IF NOT EXISTS vector`; usa
 `without_create_extension()` cuando una migración la instala. `close()`
 detiene las operaciones vectoriales; cierra el pool con
 `store.database().close().await`.
+
+`ensure_collection` ejecuta su DDL en una transacción bajo un advisory lock
+de PostgreSQL, así las llamadas concurrentes desde varios procesos no
+compiten en `CREATE ... IF NOT EXISTS`. Cada consulta sube `hnsw.ef_search` a
+`top_k` (un scan HNSW devuelve como máximo esa cantidad de candidatos) y, en
+pgvector 0.8 o posterior, activa `hnsw.iterative_scan = strict_order` para que
+las consultas filtradas sigan buscando hasta que `top_k` filas pasen el
+filtro. Antes de 0.8 una consulta filtrada usa el `ef_search` máximo (1000) y
+aún puede devolver menos de `top_k` filas en tablas grandes con filtros muy
+selectivos.
 
 pgvector vive en `fox-sql`, como decidió el ADR, porque es PostgreSQL:
 reutiliza el pool, TLS, migraciones y el mapeo de errores en vez de abrir un
@@ -138,6 +150,10 @@ let store = ChromaStore::new(ChromaConfig::new("http://127.0.0.1:8000"))?;
 Usa la API REST v2 de Chroma 1.x con `default_tenant` y `default_database`
 salvo que se configuren; `token` se envía como `x-chroma-token`. Los ids de
 colección se cachean y se vuelven a buscar si una colección se recrea.
+Chroma fusiona los metadatos en un upsert, así que `fox-chroma` primero lee
+los metadatos guardados del lote y envía `null` para los campos que el nuevo
+registro ya no tiene: un upsert reemplaza los metadatos, como en los demás
+backends.
 
 ### Pinecone
 
@@ -164,9 +180,9 @@ upsert puede no verlo todavía.
 | Secretos | las API keys y tokens son `Secret`: ocultos en `Debug`, enviados como cabeceras sensibles; se rechazan URLs con credenciales |
 | TLS | solo rustls; `require_tls` rechaza URLs `http://` |
 | Resiliencia | timeout por intento, reintentos con backoff para fallos transitorios, bulkhead (`HttpSettings`; pgvector usa la política de la base de datos) |
-| Respuestas | se rechazan cuerpos mayores que `max_response_bytes` (32 MiB por defecto) |
+| Respuestas | los cuerpos mayores que `max_response_bytes` (64 MiB por defecto, por encima de la mayor respuesta válida de unos 41 MiB) fallan con `VectorError::TooLarge` |
 | Trazas | un span `fox::vectors` por operación (`db.vector`) con `db.system`, `db.operation.name`, `db.collection.name`, `server.address` y `error.type`; nunca vectores, metadatos, ids ni claves |
-| Errores | `VectorError` con mensajes fijos: `Invalid`, `NotFound`, `Mismatch`, `Rejected`, `Unauthorized`, `Throttled`, `Timeout`, `Unavailable`, `Decode`, `Closed` |
+| Errores | `VectorError` con mensajes fijos: `Invalid`, `NotFound`, `Mismatch`, `Rejected`, `Unauthorized`, `Throttled`, `Timeout`, `Unavailable`, `Decode`, `TooLarge`, `Closed` |
 | Salud | `health_check()` en cada almacén: Qdrant `/readyz`, heartbeat de Chroma, `describe_index_stats` de Pinecone, pgvector comprueba la extensión |
 | Cierre | `close()` hace que las llamadas posteriores fallen con `Closed`, en todos los clones |
 
@@ -193,7 +209,8 @@ cargo run -p fox-vectors --example rag -- "how do I retry failed requests?"
 
 `fox_vectors::conformance::run` es una sola suite de comportamiento para
 todos los almacenes (upsert, reemplazo, conteo, orden, cada tipo de filtro,
-borrado, dimensión distinta). Corre contra `MemoryStore` en los tests
+comparación entero/decimal, reemplazo de metadatos, `top_k` mayor que 40 y
+filtros selectivos sobre 120 registros, borrado, dimensión distinta). Corre contra `MemoryStore` en los tests
 unitarios y contra servidores reales en los tests de integración, que solo
 corren cuando se activan:
 

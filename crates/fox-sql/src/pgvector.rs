@@ -41,7 +41,7 @@ use std::{
     fmt::Write as _,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
     },
     time::Duration,
 };
@@ -52,6 +52,61 @@ pub const DEFAULT_PREFIX: &str = "fox_vectors_";
 /// Largest dimension that gets an HNSW index.
 pub const MAX_INDEXED_DIMENSION: usize = 2000;
 const COMMENT_PREFIX: &str = "fox-vectors metric=";
+/// pgvector's default `hnsw.ef_search`.
+const DEFAULT_EF_SEARCH: usize = 40;
+const SCAN_PLAIN: u8 = 1;
+const SCAN_ITERATIVE: u8 = 2;
+
+/// pgvector's largest `hnsw.ef_search` (equal to `MAX_TOP_K`).
+const MAX_EF_SEARCH: usize = 1000;
+
+/// The `hnsw.ef_search` for a query: at least `top_k` and never below the
+/// default. A filtered query without iterative scans (pgvector before 0.8)
+/// filters after the scan, so it gets the maximum to find as many matches
+/// as pgvector allows.
+pub fn ef_search(top_k: usize, post_filtered: bool) -> usize {
+    if post_filtered {
+        MAX_EF_SEARCH
+    } else {
+        top_k.clamp(DEFAULT_EF_SEARCH, MAX_EF_SEARCH)
+    }
+}
+
+/// Whether a pgvector version (`extversion`) supports
+/// `hnsw.iterative_scan` (0.8.0 and later).
+pub fn supports_iterative_scan(version: &str) -> bool {
+    let mut parts = version.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    (major, minor) >= (0, 8)
+}
+
+/// Whether to enable the iterative scan, reading the installed pgvector
+/// version once per store.
+async fn iterative_scan(
+    scan: &AtomicU8,
+    tx: &mut sqlx::Transaction<'static, Postgres>,
+) -> Result<bool, sqlx::Error> {
+    match scan.load(Ordering::Relaxed) {
+        SCAN_PLAIN => return Ok(false),
+        SCAN_ITERATIVE => return Ok(true),
+        _ => {}
+    }
+    let version: Option<String> =
+        sqlx::query_scalar("SELECT extversion FROM pg_extension WHERE extname = 'vector'")
+            .fetch_optional(&mut **tx)
+            .await?;
+    let iterative = version.as_deref().is_some_and(supports_iterative_scan);
+    scan.store(
+        if iterative {
+            SCAN_ITERATIVE
+        } else {
+            SCAN_PLAIN
+        },
+        Ordering::Relaxed,
+    );
+    Ok(iterative)
+}
 
 /// A pgvector-backed [`VectorStore`] over a [`PgDatabase`]. Cheap to clone;
 /// clones share the pool and lifecycle.
@@ -61,6 +116,7 @@ pub struct PgVectorStore {
     prefix: String,
     create_extension: bool,
     closed: Arc<AtomicBool>,
+    scan: Arc<AtomicU8>,
 }
 
 impl PgVectorStore {
@@ -72,6 +128,7 @@ impl PgVectorStore {
             prefix: DEFAULT_PREFIX.to_owned(),
             create_extension: true,
             closed: Arc::default(),
+            scan: Arc::default(),
         }
     }
 
@@ -183,78 +240,83 @@ impl PgVectorStore {
 
     async fn ensure(&self, collection: &Collection) -> Result<(), VectorError> {
         let table = self.table(collection)?;
-        if self.create_extension {
-            self.execute(
-                "create_extension",
-                "CREATE EXTENSION IF NOT EXISTS vector".to_owned(),
-                vec![],
-            )
-            .await?;
-        }
+        let raw_table = table.trim_matches('"').to_owned();
         let create = format!(
             "CREATE TABLE IF NOT EXISTS {table} (id text PRIMARY KEY, embedding vector({}) NOT NULL, metadata jsonb NOT NULL DEFAULT '{{}}'::jsonb)",
             collection.dimension()
         );
-        self.execute("create_collection", create, vec![]).await?;
-        let raw_table = table.trim_matches('"').to_owned();
-        let (dimension, comment) = self
-            .db
-            .run_idempotent("describe_collection", |pool| {
-                let raw_table = raw_table.clone();
+        let expected = format!("{COMMENT_PREFIX}{}", collection.metric().as_str());
+        let comment = format!("COMMENT ON TABLE {table} IS '{expected}'");
+        let index = (collection.dimension() <= MAX_INDEXED_DIMENSION && raw_table.len() + 5 <= 63)
+            .then(|| {
+                let ops = match collection.metric() {
+                    Metric::Cosine => "vector_cosine_ops",
+                    Metric::Dot => "vector_ip_ops",
+                    Metric::Euclidean => "vector_l2_ops",
+                };
+                format!(
+                    "CREATE INDEX IF NOT EXISTS \"{raw_table}_hnsw\" ON {table} USING hnsw (embedding {ops})"
+                )
+            });
+        let dimension = collection.dimension();
+        let create_extension = self.create_extension;
+        self.db
+            .run_idempotent("ensure_collection", |pool| {
+                let (raw_table, create, comment, index, expected) = (
+                    raw_table.clone(),
+                    create.clone(),
+                    comment.clone(),
+                    index.clone(),
+                    expected.clone(),
+                );
                 async move {
+                    let mut tx = pool.begin().await?;
+                    // `CREATE ... IF NOT EXISTS` is not safe under concurrency:
+                    // two sessions can both pass the check and one fails on a
+                    // catalog unique index (23505). Serialize this DDL.
+                    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('fox-vectors:ddl'))")
+                        .execute(&mut *tx)
+                        .await?;
+                    if create_extension {
+                        sqlx::query("CREATE EXTENSION IF NOT EXISTS vector")
+                            .execute(&mut *tx)
+                            .await?;
+                    }
+                    sqlx::query(AssertSqlSafe(create)).execute(&mut *tx).await?;
                     let row = sqlx::query(
                         "SELECT a.atttypmod, obj_description(c.oid, 'pg_class') \
                          FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid \
                          WHERE c.oid = to_regclass(quote_ident($1)) AND a.attname = 'embedding'",
                     )
                     .bind(raw_table)
-                    .fetch_one(&pool)
+                    .fetch_one(&mut *tx)
                     .await?;
-                    Ok((
-                        row.try_get::<i32, _>(0)?,
-                        row.try_get::<Option<String>, _>(1)?,
-                    ))
+                    let stored: i32 = row.try_get(0)?;
+                    let described: Option<String> = row.try_get(1)?;
+                    // Returning early drops the transaction, rolling it back.
+                    if usize::try_from(stored).ok() != Some(dimension) {
+                        return Ok(Err(VectorError::Mismatch { what: "dimension" }));
+                    }
+                    match described {
+                        Some(described) if described == expected => {}
+                        Some(described) if described.starts_with(COMMENT_PREFIX) => {
+                            return Ok(Err(VectorError::Mismatch { what: "metric" }));
+                        }
+                        _ => {
+                            sqlx::query(AssertSqlSafe(comment))
+                                .execute(&mut *tx)
+                                .await?;
+                        }
+                    }
+                    if let Some(index) = index {
+                        sqlx::query(AssertSqlSafe(index)).execute(&mut *tx).await?;
+                    }
+                    tx.commit().await?;
+                    Ok(Ok(()))
                 }
             })
             .await
-            .map_err(vector_error)?;
-        if usize::try_from(dimension).ok() != Some(collection.dimension()) {
-            return Err(VectorError::Mismatch { what: "dimension" });
-        }
-        let expected = format!("{COMMENT_PREFIX}{}", collection.metric().as_str());
-        match comment {
-            Some(comment) if comment == expected => {}
-            Some(comment) if comment.starts_with(COMMENT_PREFIX) => {
-                return Err(VectorError::Mismatch { what: "metric" });
-            }
-            _ => {
-                self.execute(
-                    "comment_collection",
-                    format!("COMMENT ON TABLE {table} IS '{expected}'"),
-                    vec![],
-                )
-                .await?;
-            }
-        }
-        if collection.dimension() <= MAX_INDEXED_DIMENSION {
-            let index = format!("\"{raw_table}_hnsw\"");
-            let ops = match collection.metric() {
-                Metric::Cosine => "vector_cosine_ops",
-                Metric::Dot => "vector_ip_ops",
-                Metric::Euclidean => "vector_l2_ops",
-            };
-            if raw_table.len() + 5 <= 63 {
-                self.execute(
-                    "create_index",
-                    format!(
-                        "CREATE INDEX IF NOT EXISTS {index} ON {table} USING hnsw (embedding {ops})"
-                    ),
-                    vec![],
-                )
-                .await?;
-            }
-        }
-        Ok(())
+            .map_err(vector_error)?
     }
 
     async fn put(&self, collection: &Collection, records: &[Record]) -> Result<(), VectorError> {
@@ -310,20 +372,42 @@ impl PgVectorStore {
         let table = self.table(collection)?;
         let (sql, binds) = select_sql(&table, collection.metric(), query);
         let metric = collection.metric();
+        let top_k = query.top_k;
+        let filtered = query.filter.is_some();
+        let scan = self.scan.clone();
         let rows = self
             .db
             .run_idempotent("query", |pool| {
-                let sql = sql.clone();
-                let binds = binds.clone();
+                let (sql, binds, scan) = (sql.clone(), binds.clone(), scan.clone());
                 async move {
-                    bind_all(sqlx::query(AssertSqlSafe(sql)), &binds)
-                        .fetch_all(&pool)
-                        .await
+                    let mut tx = pool.begin().await?;
+                    // pgvector 0.8+ keeps scanning until enough rows pass the
+                    // filter; earlier versions do not know the setting.
+                    let iterative = iterative_scan(&scan, &mut tx).await?;
+                    if iterative {
+                        sqlx::query(
+                            "SELECT set_config('hnsw.iterative_scan', 'strict_order', true)",
+                        )
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                    // An HNSW scan returns at most `hnsw.ef_search` candidates
+                    // before filtering; raise it for this query.
+                    sqlx::query("SELECT set_config('hnsw.ef_search', $1, true)")
+                        .bind(ef_search(top_k, filtered && !iterative).to_string())
+                        .execute(&mut *tx)
+                        .await?;
+                    let rows = bind_all(sqlx::query(AssertSqlSafe(sql)), &binds)
+                        .fetch_all(&mut *tx)
+                        .await?;
+                    tx.commit().await?;
+                    Ok(rows)
                 }
             })
             .await
             .map_err(vector_error)?;
-        rows.iter()
+        let mut matches = rows
+            .iter()
             .map(|row| {
                 let id: String = row.try_get(0).map_err(|_| VectorError::Decode)?;
                 let metadata: String = row.try_get(1).map_err(|_| VectorError::Decode)?;
@@ -336,7 +420,15 @@ impl PgVectorStore {
                     metadata,
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, VectorError>>()?;
+        // The SQL orders by distance only, so the index can serve it; break
+        // ties by id here for a stable order.
+        matches.sort_by(|a, b| {
+            metric
+                .compare(a.score, b.score)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(matches)
     }
 
     async fn total(&self, collection: &Collection) -> Result<u64, VectorError> {
@@ -442,7 +534,7 @@ pub fn select_sql(table: &str, metric: Metric, query: &Query) -> (String, Vec<Bi
     };
     let sql = format!(
         "SELECT id, metadata::text, (embedding {op} $1::vector)::float8 AS distance \
-         FROM {table}{filter} ORDER BY embedding {op} $1::vector, id LIMIT $2"
+         FROM {table}{filter} ORDER BY embedding {op} $1::vector LIMIT $2"
     );
     (sql, binds)
 }
@@ -675,6 +767,19 @@ mod tests {
         assert_eq!(binds, [Bind::Text("[1,0.5]".into()), Bind::Int(3)]);
         assert!((score(Metric::Dot, -2.0) - 2.0).abs() < 1e-6);
         assert!((score(Metric::Cosine, 0.25) - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hnsw_settings_follow_top_k_and_version() {
+        assert_eq!(ef_search(5, false), 40);
+        assert_eq!(ef_search(100, false), 100);
+        assert_eq!(ef_search(5000, false), 1000);
+        assert_eq!(ef_search(5, true), 1000);
+        assert!(!supports_iterative_scan("0.7.4"));
+        assert!(supports_iterative_scan("0.8.0"));
+        assert!(supports_iterative_scan("1.0.0"));
+        let (sql, _) = select_sql("\"t\"", Metric::Cosine, &Query::new(vec![1.0], 3));
+        assert!(sql.contains("ORDER BY embedding <=> $1::vector LIMIT $2"));
     }
 
     #[test]
