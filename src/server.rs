@@ -448,6 +448,113 @@ async fn handle(
     Ok(response)
 }
 
+/// The request pipeline of [`handle`] for an already buffered request on a
+/// transport without connections (see [`crate::Dispatcher`]): same telemetry,
+/// observability, body limit, deadline, panic and HEAD handling. SSE bodies
+/// are collected into the response; upgrades are not available.
+pub(crate) async fn handle_buffered(
+    app: &App,
+    mut request: http::Request<Bytes>,
+    peer: SocketAddr,
+) -> Response {
+    let deadline = Instant::now() + app.config.request_timeout;
+    let head = request.method() == http::Method::HEAD;
+    let pattern = crate::router::pattern(&app.routes, request.method(), request.uri().path());
+    let trace_context = crate::telemetry::TraceContext::from_headers(request.headers());
+    let start = crate::telemetry::RequestStart {
+        method: crate::telemetry::method_label(request.method()),
+        route: pattern,
+        trace_context: trace_context.as_ref(),
+    };
+    let telemetry = RequestTelemetry::start(app, start);
+    let observation = if let Some(observer) = &app.observability {
+        match observer.begin(request.method(), pattern) {
+            Ok(observation) => {
+                let metadata = observation.metadata(pattern);
+                telemetry
+                    .span
+                    .record(crate::telemetry::REQUEST_ID, metadata.id.as_str());
+                request.extensions_mut().insert(metadata);
+                Some(observation)
+            }
+            Err(error) => {
+                let response = finish_buffered(error.into_response(), head);
+                telemetry.complete(response.status().as_u16());
+                return response;
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(context) = &trace_context {
+        request.extensions_mut().insert(context.clone());
+    }
+    let processing = async {
+        if request.body().len() > app.config.max_body_bytes {
+            tracing::warn!(%peer, "request body limit exceeded");
+            return closing_response(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        match app.dispatch(request, peer).await {
+            Ok(response) => response,
+            Err(error) => error.into_response(),
+        }
+    };
+    let processing =
+        tracing::Instrument::instrument(CatchPanic(Box::pin(processing)), telemetry.span.clone());
+    let response = match tokio::time::timeout_at(deadline, processing).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(())) => {
+            tracing::error!(%peer, "request handler panicked");
+            closing_response(StatusCode::INTERNAL_SERVER_ERROR)
+        }
+        Err(_) => {
+            tracing::warn!(%peer, "request deadline exceeded");
+            closing_response(StatusCode::REQUEST_TIMEOUT)
+        }
+    };
+    #[cfg(feature = "streaming")]
+    let response = if !crate::streaming::is_event_stream(&response) {
+        finish_buffered(response, head)
+    } else if head {
+        let mut response = response;
+        crate::streaming::discard_events(&mut response);
+        response.headers_mut().remove(header::CONTENT_LENGTH);
+        *response.body_mut() = Full::new(Bytes::new());
+        response
+    } else {
+        crate::streaming::buffer_events(response, deadline).await
+    };
+    #[cfg(not(feature = "streaming"))]
+    let response = finish_buffered(response, head);
+    let mut response = response;
+    response.headers_mut().remove(header::CONNECTION);
+    let status = response.status().as_u16();
+    telemetry.complete(status);
+    if let Some(observation) = observation {
+        let id = observation.finish(status);
+        response.headers_mut().insert(
+            http::HeaderName::from_static("x-request-id"),
+            HeaderValue::from_str(&id).expect("generated identifier is a valid header"),
+        );
+    }
+    response
+}
+
+/// HEAD keeps the headers and length of the GET response, without its body.
+fn finish_buffered(mut response: Response, head: bool) -> Response {
+    if head {
+        if !response.headers().contains_key(header::CONTENT_LENGTH)
+            && let Some(length) = response.body().size_hint().exact()
+        {
+            response
+                .headers_mut()
+                .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
+        }
+        *response.body_mut() = Full::new(Bytes::new());
+    }
+    response
+}
+
 /// Pairs `Telemetry::start` with exactly one `Telemetry::finish`.
 struct RequestTelemetry<'a> {
     app: &'a App,
