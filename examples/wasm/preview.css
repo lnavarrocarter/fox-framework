@@ -1,0 +1,10 @@
+:root { font-family: system-ui, sans-serif; color: #23332c; background: #fffef9; line-height: 1.6; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 42rem; margin: auto; padding: clamp(1rem, 5vw, 2.5rem); overflow-wrap: anywhere; }
+.badge { color: #93401e; font-size: .7rem; font-weight: 750; letter-spacing: .1em; }
+h1 { font-size: clamp(1.7rem, 7vw, 2.7rem); line-height: 1.15; }
+h2 { font-size: 1.1rem; }
+section { padding: 1rem; border: 1px solid #c8d2c4; border-radius: .5rem; margin: 1.5rem 0; background: #e9eee5; }
+a { display: inline-block; padding: .7rem 1rem; background: #284934; color: white; border-radius: .4rem; text-decoration: none; }
+a:focus-visible { outline: 3px solid #a74821; outline-offset: 4px; }

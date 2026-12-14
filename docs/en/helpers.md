@@ -106,8 +106,10 @@ Never reuse another render's resolved inputs or request-specific state.
 
 [Shared helper cases](../contracts/helpers-v0.1.json) cover identity, signatures,
 arguments/results, nullable values, failures, short-circuiting and exhausted
-budgets as design vectors. Their mocked behaviors and metadata are future
-harness descriptions, not executable Rust code or an external input format.
+budgets. The H2 harness runs 19 engine cases; the immutable-registry case is a
+separate compile-fail doctest. Mock metadata selects test-only Rust closures,
+not shipped helpers or an external input format.
+See [current evidence and limits](engine.md#executable-shared-contracts).
 
 Remaining: resource values/exact accounting, concrete Rust ABI/context, version
 metadata format, identifier

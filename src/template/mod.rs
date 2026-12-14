@@ -5,6 +5,8 @@
 
 mod analyze;
 mod budget;
+#[cfg(test)]
+mod conformance;
 mod eval;
 mod html;
 mod schema;
@@ -17,6 +19,7 @@ use serde_json::Value;
 use std::{collections::BTreeMap, error::Error, fmt, sync::Arc};
 
 type Span = SourceSpan;
+type InputValues = BTreeMap<String, Option<Value>>;
 
 /// A sanitized machine-readable engine failure, without render values.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -186,6 +189,15 @@ impl EngineBuilder {
 }
 
 /// Immutable schemas, helper registry and resource ceilings.
+///
+/// Registration is a builder operation, not a mutable-engine operation:
+///
+/// ```compile_fail
+/// use fox_framework::template::{Engine, Helper};
+/// fn register_after_construction(engine: &mut Engine, helper: Helper) {
+///     engine.helper(helper);
+/// }
+/// ```
 pub struct Engine {
     data_type: String,
     records: BTreeMap<String, Record>,
@@ -260,6 +272,16 @@ impl CompiledTemplate {
         bindings: &Value,
         options: RenderOptions,
     ) -> Result<String, Diagnostic> {
+        self.render_resolved(data, bindings, options)
+            .map(|(html, _)| html)
+    }
+
+    fn render_resolved(
+        &self,
+        data: &Value,
+        bindings: &Value,
+        options: RenderOptions,
+    ) -> Result<(String, InputValues), Diagnostic> {
         let limits = options.limits.unwrap_or_else(|| self.engine.limits.clone());
         limits.validate()?;
         if !limits.within(&self.engine.limits) {
@@ -344,7 +366,8 @@ impl CompiledTemplate {
             .map_err(|e| e.at(declaration.span))?;
             values.insert(declaration.name.clone(), Some(value));
         }
-        self.html.render(&values, &mut budget)
+        let html = self.html.render(&values, &mut budget)?;
+        Ok((html, values))
     }
 
     /// Export a JSON Schema and helper metadata for content-generation agents.

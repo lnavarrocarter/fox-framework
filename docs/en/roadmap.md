@@ -5,7 +5,10 @@
 ## Delivery sequence
 
 H1 remains in documentation review. H2 has an [experimental implementation](engine.md)
-in [#58](https://github.com/lnavarrocarter/fox-framework/issues/58); H3-H7 remain planned.
+in [#58](https://github.com/lnavarrocarter/fox-framework/issues/58) and executable
+shared contracts in [#60](https://github.com/lnavarrocarter/fox-framework/issues/60).
+H3-H7 framework capabilities remain planned; provisional website work is tracked
+separately in [#63](https://github.com/lnavarrocarter/fox-framework/issues/63).
 The HTTP alpha comes from PR #44. Neither branch means the template roadmap is complete.
 
 | Milestone | Scope | Dependencies | Tracking |
@@ -32,20 +35,43 @@ decision. Do not guess dates or advertise throughput/coverage before measuring.
 H1 is complete after review and merge, not merely after writing docs or opening
 a PR. Proposed grammar remains subject to explicit decisions before H2.
 
-## Review before implementation
+## Next bounded blocks
 
-Binding/null/optional rules and the [type palette](types.md) are approved.
-The [expression/dependency contract](expressions.md) approves scalar lexical
-rules, precedence, forward references, static cycle rejection and deterministic
-calculation order. Finalize remaining lexical boundaries, exact numeric notation,
-concrete helper APIs/version format/resource budgets, alias and literal-dollar compatibility,
-HTML context rules, and composition syntax. Define static/dynamic equivalence
-fixtures. Record accepted changes in both languages before implementing them.
-The [helper registration/signature/purity policy](helpers.md) is approved;
-native code isolation is not promised.
-The [resource policy](resources.md) is approved: finite engine ceilings,
-independent render budgets, metered work and cooperative cancellation.
-Numerical limits, exact costs and the Rust API are not finalized.
+The [WASM MVP](wasm.md), tracked in
+[#65](https://github.com/lnavarrocarter/fox-framework/issues/65), proves
+in-browser `.fox` execution and native-output parity. Mobile-emulated Chromium
+layout is checked; actual Android/iOS acceptance is still pending.
+
+1. [#62](https://github.com/lnavarrocarter/fox-framework/issues/62): directed
+   type/access/HTML/resource boundaries and independent JSON Schema/render
+   coherence tests are implemented on the working branch. See the
+   [scope and semantic exclusions](engine.md); review is still required.
+2. [#68](https://github.com/lnavarrocarter/fox-framework/issues/68) adds
+   [bounded compiler/render fuzzing](fuzzing.md), reviewed seeds and CI artifacts.
+   Longer campaigns and review of the open PR stack remain pending.
+   Passing CI does not finish H1/H2 or authorize automatic merges.
+3. Review composition contracts before adding layouts, components or iteration.
+4. Build a real Fox reference site under H3; integrate the renderer with HTTP
+   under H4. Neither adapter is implied by the shared render primitive.
+
+The [engine guide](engine.md) now records implemented numeric formatting,
+helper APIs, HTML rules and numerical limits. H1 pages remain historical
+design references, not the current implementation checklist. Native helpers
+are cooperative trusted code, not isolated execution.
+
+## Documentation and provisional website
+
+Approved scope: landing, ES/EN guides and runnable examples using the current
+Python/rustdoc static generator, without Node. This can improve independently
+of engine features. Public Pages deployment stays gated on `main`; a PR
+artifact is not a public release or deployment.
+The owner's updated publication gate requires real Fox rendering and mobile
+validation: the Python/rustdoc website is a content/design prototype, not an
+approved public product launch. The separate WASM demo does not migrate it.
+
+The later migration to Fox belongs to H3 and must preserve content, language
+navigation and routes. The provisional website is **not** evidence that Fox
+already has a site generator or preview CLI.
 
 Later milestone umbrella issues must be split into bounded tasks with real
 dependencies and acceptance evidence when their work begins. No automatic

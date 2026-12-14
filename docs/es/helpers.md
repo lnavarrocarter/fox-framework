@@ -103,8 +103,10 @@ inputs resueltos o estado específico de otro render.
 
 Los [casos compartidos](../contracts/helpers-v0.1.json) describen identidad,
 firmas, argumentos/resultados, null, fallos, cortocircuito y presupuestos agotados.
-Los comportamientos mock y metadatos son descripciones para un futuro harness,
-no código Rust ejecutable ni un formato externo de entrada.
+El harness H2 ejecuta 19 casos del motor; el registro inmutable se prueba con un
+doctest compile-fail separado. Los metadatos seleccionan closures Rust de test,
+no helpers distribuidos ni un formato externo de entrada.
+Ver [evidencia y límites actuales](engine.md#contratos-compartidos-ejecutables).
 
 Pendientes: cifras/contabilidad exacta de recursos, ABI/contexto Rust concreto,
 formato de versión,

@@ -1,0 +1,2 @@
+Input::amount: number = 1e400;
+<p>$amount</p>
