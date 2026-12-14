@@ -55,8 +55,9 @@ let app = app.health_check(store.health_check())?;
 - Los reintentos de lectura del driver están desactivados para que Fox sea la
   única capa de reintentos de lecturas. Las escrituras reintentables del driver
   siguen activas: el servidor las deduplica.
-- El health check ejecuta `ping`. `close()` cierra el pool cuando no queda
-  ningún otro clon del store.
+- El health check ejecuta `ping`. `close()` cierra el pool compartido para
+  todos los clones, repositorios y health checks: las llamadas posteriores
+  fallan con `Unavailable` y el check falla.
 
 ## DynamoDB (`fox-dynamodb`)
 
@@ -85,6 +86,13 @@ let app = app.health_check(posts.health_check())?;
   presente: hay que seguir leyendo hasta que `next` sea `None`.
 - El health check ejecuta `DescribeTable` y exige que la tabla esté `ACTIVE`.
   Renómbralo con `named()` al registrar varias tablas.
+- Un `TransactionConflictException` (contención con una transacción
+  concurrente) se informa como `Throttled`, así que las llamadas idempotentes
+  lo reintentan; solo una condición fallida se convierte en `Conflict` o
+  `NotFound`.
+- `close()` se aplica a todos los clones, repositorios y health checks: las
+  llamadas nuevas fallan con `Unavailable` y el check falla. El SDK no tiene
+  tareas en segundo plano que detener.
 - Huella: unos 160 crates con las features por defecto (el núcleo solo, unos
   84), todo el TLS con `rustls`; sin OpenSSL ni native-tls.
 

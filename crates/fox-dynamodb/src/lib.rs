@@ -17,7 +17,15 @@ use fox_framework::{
 };
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
-    collections::HashMap, fmt, future::Future, marker::PhantomData, sync::Arc, time::Duration,
+    collections::HashMap,
+    fmt,
+    future::Future,
+    marker::PhantomData,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 use tracing::{Instrument, field::Empty};
 
@@ -48,7 +56,8 @@ pub enum Error {
     NotFound,
     /// The item already exists, or its version did not match.
     Conflict,
-    /// DynamoDB throttled the request (throughput or request limits).
+    /// DynamoDB throttled the request (throughput or request limits), or it
+    /// conflicted with a concurrent transaction.
     Throttled,
     /// The operation exceeded its deadline.
     Timeout,
@@ -118,12 +127,22 @@ impl From<ResilienceError<Error>> for Error {
     }
 }
 
+/// Error code DynamoDB returns when a condition expression fails.
+const CONDITION_FAILED: &str = "ConditionalCheckFailedException";
+/// Fixed messages for conversion failures: serde errors quote the offending
+/// value, which may be personal data, so they are never surfaced.
+const ENCODE_FAILED: &str = "data could not be converted to attributes";
+const DECODE_FAILED: &str = "stored data does not match the requested type";
+
 /// Map a DynamoDB error code (as returned by the service) to [`Error`].
 pub fn classify_code(code: Option<&str>) -> Error {
     match code {
-        Some("ConditionalCheckFailedException" | "TransactionConflictException") => Error::Conflict,
+        Some(CONDITION_FAILED) => Error::Conflict,
+        // Contention with a concurrent transaction: the item may well exist
+        // and the condition may hold, so it is transient, not a conflict.
         Some(
-            "ProvisionedThroughputExceededException"
+            "TransactionConflictException"
+            | "ProvisionedThroughputExceededException"
             | "ThrottlingException"
             | "RequestLimitExceeded"
             | "Throttling",
@@ -366,6 +385,7 @@ struct Inner {
     client: Client,
     config: DynamoConfig,
     policy: Resilience,
+    closed: AtomicBool,
 }
 
 impl fmt::Debug for DynamoStore {
@@ -441,6 +461,7 @@ impl DynamoStore {
                 client,
                 config,
                 policy,
+                closed: AtomicBool::new(false),
             }),
         })
     }
@@ -470,10 +491,18 @@ impl DynamoStore {
         })
     }
 
-    /// Release this handle. The SDK keeps no background tasks; in-flight
-    /// calls on other clones finish normally.
-    pub async fn close(self) {
-        drop(self);
+    /// Close the store for every clone, repository and health check: new
+    /// operations fail with [`Error::Unavailable`] at once and health checks
+    /// fail. Calls already in flight finish normally. The SDK keeps no
+    /// background tasks, so connections are released when the last clone is
+    /// dropped.
+    pub async fn close(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether [`DynamoStore::close`] has been called on any clone.
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::SeqCst)
     }
 
     async fn run<R, F, Fut>(
@@ -498,6 +527,9 @@ impl DynamoStore {
             error.type = Empty,
             otel.status_code = Empty,
         );
+        if self.is_closed() {
+            return Err(Error::Unavailable);
+        }
         let policy = &self.inner.policy;
         let result = async {
             if idempotent {
@@ -714,10 +746,10 @@ where
                     .await;
                 match outcome {
                     Ok(_) => Ok(Ok(())),
-                    Err(error) => match classify(&error) {
-                        Error::Conflict => Ok(Err(condition_failure(&error))),
-                        other => Err(other),
-                    },
+                    Err(error) if is_condition_failure(&error) => {
+                        Ok(Err(condition_failure(&error)))
+                    }
+                    Err(error) => Err(classify(&error)),
                 }
             })
             .await?;
@@ -763,10 +795,10 @@ where
                     }
                     match request.send().await {
                         Ok(output) => Ok(Ok(output.attributes.is_some_and(|old| !old.is_empty()))),
-                        Err(error) => match classify(&error) {
-                            Error::Conflict => Ok(Err(condition_failure(&error))),
-                            other => Err(other),
-                        },
+                        Err(error) if is_condition_failure(&error) => {
+                            Ok(Err(condition_failure(&error)))
+                        }
+                        Err(error) => Err(classify(&error)),
                     }
                 },
             )
@@ -827,7 +859,7 @@ where
 
     fn encode(&self, id: &str, version: u64, data: &T) -> Result<Item, Error> {
         let data: AttributeValue = serde_dynamo::to_attribute_value(data)
-            .map_err(|error| Error::Serialization(error.to_string()))?;
+            .map_err(|_| Error::Serialization(ENCODE_FAILED.into()))?;
         let mut item = self.key(id);
         item.insert(
             VERSION_ATTRIBUTE.into(),
@@ -856,10 +888,23 @@ where
         let data = item
             .remove(DATA_ATTRIBUTE)
             .ok_or_else(|| Error::Serialization("item data is missing".into()))?;
-        let data = serde_dynamo::from_attribute_value(data)
-            .map_err(|error| Error::Serialization(error.to_string()))?;
-        Ok(Versioned { id, version, data })
+        decode_data(data).map(|data| Versioned { id, version, data })
     }
+}
+
+/// Convert a stored `data` attribute. serde messages quote the offending
+/// value, so a fixed message is returned instead.
+fn decode_data<T: DeserializeOwned>(data: AttributeValue) -> Result<T, Error> {
+    serde_dynamo::from_attribute_value(data).map_err(|_| Error::Serialization(DECODE_FAILED.into()))
+}
+
+/// Whether `error` is a failed condition expression (and nothing else, such as
+/// a transaction conflict).
+fn is_condition_failure<E, R>(error: &SdkError<E, R>) -> bool
+where
+    E: ProvideErrorMetadata,
+{
+    matches!(error, SdkError::ServiceError(context) if context.err().code() == Some(CONDITION_FAILED))
 }
 
 /// A failed condition with the old item returned means a version conflict; with
@@ -973,6 +1018,9 @@ impl HealthCheck for DynamoHealth {
 
     fn check(&self) -> CheckFuture<'_> {
         Box::pin(async move {
+            if self.store.is_closed() {
+                return Err(Box::new(Error::Unavailable) as CheckError);
+            }
             let output = self
                 .store
                 .inner
@@ -1152,5 +1200,91 @@ mod tests {
         ]);
         // id: 2+3, version: 7+2, data: 4 + (3 + 1+1+1)
         assert_eq!(item_size(&item), 5 + 9 + 10);
+    }
+
+    fn service_error(
+        error: aws_sdk_dynamodb::operation::put_item::PutItemError,
+    ) -> SdkError<
+        aws_sdk_dynamodb::operation::put_item::PutItemError,
+        aws_sdk_dynamodb::config::http::HttpResponse,
+    > {
+        let response = aws_sdk_dynamodb::config::http::HttpResponse::new(
+            400u16.try_into().unwrap(),
+            aws_smithy_types::body::SdkBody::empty(),
+        );
+        SdkError::service_error(error, response)
+    }
+
+    #[test]
+    fn transaction_conflicts_are_transient_not_condition_failures() {
+        use aws_sdk_dynamodb::{
+            error::ErrorMetadata,
+            operation::put_item::PutItemError,
+            types::error::{ConditionalCheckFailedException, TransactionConflictException},
+        };
+        assert_eq!(
+            classify_code(Some("TransactionConflictException")),
+            Error::Throttled
+        );
+        assert!(classify_code(Some("TransactionConflictException")).is_transient());
+
+        let conflict = service_error(PutItemError::TransactionConflictException(
+            TransactionConflictException::builder()
+                .meta(
+                    ErrorMetadata::builder()
+                        .code("TransactionConflictException")
+                        .build(),
+                )
+                .build(),
+        ));
+        assert!(!is_condition_failure(&conflict));
+        assert_eq!(classify(&conflict), Error::Throttled);
+
+        let stale = service_error(PutItemError::ConditionalCheckFailedException(
+            ConditionalCheckFailedException::builder()
+                .meta(ErrorMetadata::builder().code(CONDITION_FAILED).build())
+                .item("id", AttributeValue::S("a".into()))
+                .build(),
+        ));
+        assert!(is_condition_failure(&stale));
+        assert_eq!(condition_failure(&stale), Error::Conflict);
+
+        let missing = service_error(PutItemError::ConditionalCheckFailedException(
+            ConditionalCheckFailedException::builder()
+                .meta(ErrorMetadata::builder().code(CONDITION_FAILED).build())
+                .build(),
+        ));
+        assert!(is_condition_failure(&missing));
+        assert_eq!(condition_failure(&missing), Error::NotFound);
+    }
+
+    #[test]
+    fn conversion_errors_never_quote_stored_values() {
+        #[derive(Debug, serde::Deserialize)]
+        struct Account {
+            #[allow(dead_code)]
+            email: i32,
+        }
+        let stored = AttributeValue::M(HashMap::from([(
+            "email".to_owned(),
+            AttributeValue::S("alice@example.com".into()),
+        )]));
+        let error = decode_data::<Account>(stored).unwrap_err();
+        assert_eq!(error, Error::Serialization(DECODE_FAILED.into()));
+        assert!(!error.to_string().contains("alice"), "{error}");
+        assert!(!format!("{error:?}").contains("alice"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn close_applies_to_every_clone() {
+        let mut config = config();
+        config.endpoint = Some("http://127.0.0.1:1".into());
+        let store = DynamoStore::new(config).unwrap();
+        let repository = store.repository::<i32>("posts_table").unwrap();
+        let health = repository.health_check();
+        store.clone().close().await;
+        assert!(store.is_closed());
+        assert_eq!(repository.get("a").await, Err(Error::Unavailable));
+        assert!(health.check().await.is_err());
     }
 }

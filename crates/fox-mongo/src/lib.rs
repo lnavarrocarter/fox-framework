@@ -14,7 +14,16 @@ use mongodb::{
     options::{ClientOptions, FindOptions, ReplaceOptions},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use std::{fmt, future::Future, marker::PhantomData, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    future::Future,
+    marker::PhantomData,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tracing::{Instrument, field::Empty};
 
 pub use mongodb::bson;
@@ -141,8 +150,8 @@ pub fn classify(error: &mongodb::error::Error) -> Error {
         | ErrorKind::ServerSelection { .. }
         | ErrorKind::DnsResolve { .. }
         | ErrorKind::Shutdown => Error::Unavailable,
-        ErrorKind::BsonDeserialization(error) => Error::Serialization(error.to_string()),
-        ErrorKind::BsonSerialization(error) => Error::Serialization(error.to_string()),
+        ErrorKind::BsonDeserialization(_) => Error::Serialization(DECODE_FAILED.into()),
+        ErrorKind::BsonSerialization(_) => Error::Serialization(ENCODE_FAILED.into()),
         ErrorKind::InvalidArgument { .. } => Error::Invalid("invalid argument".into()),
         _ if error.contains_label("SystemOverloadedError") => Error::Throttled,
         _ => Error::Other(kind_name(&error.kind).into()),
@@ -151,6 +160,11 @@ pub fn classify(error: &mongodb::error::Error) -> Error {
 
 /// Server codes for exceeded rate or memory limits.
 const THROTTLE_CODES: [i32; 2] = [16_500, 462];
+
+/// Fixed messages for conversion failures: serde errors quote the offending
+/// value, which may be personal data, so they are never surfaced.
+const ENCODE_FAILED: &str = "data could not be encoded as bson";
+const DECODE_FAILED: &str = "stored data does not match the requested type";
 
 /// `MaxTimeMSExpired`.
 const MAX_TIME_EXPIRED: i32 = 50;
@@ -361,6 +375,7 @@ struct Inner {
     database: mongodb::Database,
     config: MongoConfig,
     policy: Resilience,
+    closed: AtomicBool,
 }
 
 impl fmt::Debug for MongoStore {
@@ -402,6 +417,7 @@ impl MongoStore {
                 database,
                 config,
                 policy,
+                closed: AtomicBool::new(false),
             }),
         })
     }
@@ -439,12 +455,19 @@ impl MongoStore {
         }
     }
 
-    /// Close the pool after in-flight operations finish. Other clones of this
-    /// store must be dropped first; otherwise this only drops this handle.
-    pub async fn close(self) {
-        if let Ok(inner) = Arc::try_unwrap(self.inner) {
-            inner.client.shutdown().await;
+    /// Close the shared pool for every clone of this store, including its
+    /// repositories and health checks. New operations fail with
+    /// [`Error::Unavailable`] at once; the driver waits for sessions and
+    /// cursors that are still in use before closing connections.
+    pub async fn close(&self) {
+        if !self.inner.closed.swap(true, Ordering::SeqCst) {
+            self.inner.client.clone().shutdown().await;
         }
+    }
+
+    /// Whether [`MongoStore::close`] has been called on any clone.
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::SeqCst)
     }
 
     async fn run<R, F, Fut>(
@@ -469,6 +492,9 @@ impl MongoStore {
             error.type = Empty,
             otel.status_code = Empty,
         );
+        if self.is_closed() {
+            return Err(Error::Unavailable);
+        }
         let policy = &self.inner.policy;
         let result = async {
             if idempotent {
@@ -527,6 +553,9 @@ impl HealthCheck for MongoHealth {
 
     fn check(&self) -> CheckFuture<'_> {
         Box::pin(async move {
+            if self.store.is_closed() {
+                return Err(Box::new(Error::Unavailable) as CheckError);
+            }
             self.store
                 .inner
                 .database
@@ -771,11 +800,11 @@ where
 
     fn encode(&self, id: &str, version: u64, data: &T) -> Result<Document, Error> {
         let data = bson::serialize_to_bson(data)
-            .map_err(|error| Error::Serialization(error.to_string()))?;
+            .map_err(|_| Error::Serialization(ENCODE_FAILED.into()))?;
         let document = doc! { "_id": id, VERSION_FIELD: version_bson(version)?, DATA_FIELD: data };
         let size = document
             .to_vec()
-            .map_err(|error| Error::Serialization(error.to_string()))?
+            .map_err(|_| Error::Serialization(ENCODE_FAILED.into()))?
             .len();
         if size > self.store.inner.config.max_document_bytes {
             return Err(invalid("document exceeds max_document_bytes"));
@@ -817,8 +846,9 @@ fn decode<T: DeserializeOwned>(mut document: Document) -> Result<Versioned<T>, E
     let data = document
         .remove(DATA_FIELD)
         .ok_or_else(|| Error::Serialization("document data is missing".into()))?;
+    // serde messages quote the offending stored value; never surface them.
     let data = bson::deserialize_from_bson(data)
-        .map_err(|error| Error::Serialization(error.to_string()))?;
+        .map_err(|_| Error::Serialization(DECODE_FAILED.into()))?;
     Ok(Versioned { id, version, data })
 }
 
@@ -948,5 +978,41 @@ mod tests {
             decode::<i32>(doc! { "_id": 1, VERSION_FIELD: 1_i64, DATA_FIELD: 1 }),
             Err(Error::Serialization(_))
         ));
+    }
+
+    #[test]
+    fn conversion_errors_never_quote_stored_values() {
+        #[derive(Debug, serde::Deserialize)]
+        struct Account {
+            #[allow(dead_code)]
+            email: i32,
+        }
+        let document = doc! {
+            "_id": "a",
+            VERSION_FIELD: 1_i64,
+            DATA_FIELD: { "email": "alice@example.com" },
+        };
+        let error = decode::<Account>(document).unwrap_err();
+        assert_eq!(error, Error::Serialization(DECODE_FAILED.into()));
+        assert!(!error.to_string().contains("alice"), "{error}");
+        assert!(!format!("{error:?}").contains("alice"), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn close_shuts_down_every_clone() {
+        let mut config = MongoConfig::new(ConnectionString::new("mongodb://127.0.0.1:1"), "app");
+        config.server_selection_timeout = Duration::from_millis(200);
+        let store = MongoStore::connect(config).await.unwrap();
+        let repository = store.repository::<i32>("posts").unwrap();
+        let health = store.health_check();
+        let other = store.clone();
+        tokio::time::timeout(Duration::from_secs(10), other.close())
+            .await
+            .expect("close must not wait for clones to be dropped");
+        assert!(store.is_closed());
+        assert_eq!(repository.get("a").await, Err(Error::Unavailable));
+        assert!(health.check().await.is_err());
+        // Closing again is a no-op.
+        store.close().await;
     }
 }

@@ -23,5 +23,7 @@ serde_dynamo = { version = "4.3", default-features = false, features = ["aws-sdk
 tracing = "0.1"
 
 [dev-dependencies]
+# Already in the SDK's tree; used to build raw responses for error tests.
+aws-smithy-types = "1.10"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

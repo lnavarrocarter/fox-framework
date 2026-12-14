@@ -1090,6 +1090,7 @@ version = "2.0.0-alpha.1"
 dependencies = [
  "aws-config",
  "aws-sdk-dynamodb",
+ "aws-smithy-types",
  "fox-framework",
  "serde",
  "serde_dynamo",

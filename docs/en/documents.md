@@ -52,8 +52,9 @@ let app = app.health_check(store.health_check())?;
   `Debug`. TLS uses `rustls` only; `mongodb+srv://` resolves DNS at connect.
 - The driver's read retries are off so Fox policies are the only retry layer
   for reads. Driver retryable writes stay on: the server deduplicates them.
-- The health check runs `ping`. `close()` shuts the pool down once no other
-  clone of the store is alive.
+- The health check runs `ping`. `close()` shuts the shared pool down for every
+  clone, repository and health check: later calls fail with `Unavailable`
+  and the check fails.
 
 ## DynamoDB (`fox-dynamodb`)
 
@@ -81,6 +82,12 @@ let app = app.health_check(posts.health_check())?;
   keep reading until `next` is `None`.
 - The health check runs `DescribeTable` and requires the table to be `ACTIVE`.
   Rename it with `named()` when registering several tables.
+- A `TransactionConflictException` (contention with a concurrent transaction)
+  is reported as `Throttled`, so idempotent calls retry it; only a failed
+  condition becomes `Conflict` or `NotFound`.
+- `close()` applies to every clone, repository and health check: new calls
+  fail with `Unavailable` and the check fails. The SDK has no background
+  tasks to stop.
 - Footprint: about 160 crates with default features (the core alone is
   about 84), all TLS through `rustls`; no OpenSSL or native-tls.
 
