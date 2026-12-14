@@ -23,6 +23,7 @@ HTTP alpha implements the server and project CLI. The H2 branch adds the
 - [Resilience policies: timeouts, retries, circuit breakers and bulkheads](resilience.md)
 - [Telemetry: tracing conventions and OpenTelemetry](telemetry.md)
 - [Redis: cache, shared rate limiting and pub/sub](redis.md)
+- [Document stores: MongoDB and DynamoDB](documents.md)
 - [Real iPhone/Android acceptance artifact](mobile-acceptance.md)
 - [Real browser render: WebAssembly MVP and mobile limits](wasm.md)
 - [Bounded engine fuzzing and reproduction](fuzzing.md)
