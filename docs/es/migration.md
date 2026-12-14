@@ -34,7 +34,9 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Redis: caché, rate limiting distribuido, pub/sub | Crate `fox-redis`: caché JSON con TTL, `QuotaStore` compartido para el limitador del núcleo, pub/sub acotado | [Redis](redis.md); sesiones de `auth` en Redis en [#124](https://github.com/lnavarrocarter/fox-framework/issues/124) |
 | Bases documentales (MongoDB, DynamoDB) | Crates `fox-mongo` y `fox-dynamodb`: repositorios tipados con versión y paginación | [Bases documentales](documents.md) |
 | Almacenes vectoriales (pgvector, Qdrant, Chroma, Pinecone) | Contrato `fox-vectors` con filtros portables y almacén en memoria; crates `fox-qdrant`, `fox-chroma`, `fox-pinecone` y la feature `pgvector` de `fox-sql` | [Almacenes vectoriales](vectors.md) |
-| Agentes autónomos, eventos/plugins | No | Integraciones H10/H11 separadas |
+| Modelos de chat (Anthropic, Ollama, GitHub Models/Copilot, compatibles con OpenAI) | Contrato opcional `models`/`ai` más los crates `fox-anthropic`, `fox-ollama`, `fox-github-models`: herramientas, streaming, errores tipados | [Proveedores de modelos](models.md) |
+| Agentes con herramientas | Crate `fox-agents`: bucle acotado con herramientas validadas, hook de aprobación y límites | [Agentes](agents.md); vectores en [#112](https://github.com/lnavarrocarter/fox-framework/issues/112) |
+| Eventos/plugins | No | Integraciones H11 separadas |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
 | Sitio Next.js/Nextra | Retirado; guías/API bilingües renderizadas con Fox | [Build y publicación](sites.md) |
 
