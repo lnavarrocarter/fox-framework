@@ -37,10 +37,18 @@ un PR. La gramática propuesta requiere decisiones explícitas antes de H2.
 
 ## Siguientes bloques acotados
 
-1. [#62](https://github.com/lnavarrocarter/fox-framework/issues/62): ampliar
-   fronteras de tipos/accesos/HTML/recursos implementados y comprobar coherencia
-   entre JSON Schema exportado y validación del render.
-2. Seguir con fuzzing acotado y regresiones; revisar la pila de PRs abiertas.
+El [MVP WASM](wasm.md), seguido en
+[#65](https://github.com/lnavarrocarter/fox-framework/issues/65), demuestra
+ejecución `.fox` en navegador y paridad con salida nativa. Se comprueba layout
+Chromium móvil emulado; sigue pendiente aceptación Android/iOS real.
+
+1. [#62](https://github.com/lnavarrocarter/fox-framework/issues/62): fronteras
+   dirigidas de tipos/accesos/HTML/recursos y pruebas independientes de
+   coherencia JSON Schema/render implementadas en la rama de trabajo. Ver
+   [alcance y exclusiones semánticas](engine.md); siguen requiriendo revisión.
+2. [#68](https://github.com/lnavarrocarter/fox-framework/issues/68) añade
+   [fuzzing acotado de compilador/render](fuzzing.md), semillas revisadas y
+   artefactos de CI. Siguen pendientes campañas largas y revisión de la pila.
    CI verde no completa H1/H2 ni autoriza fusiones automáticas.
 3. Revisar contratos de composición antes de añadir layouts, componentes o iteración.
 4. Construir un sitio Fox real de referencia en H3; integrar el renderer con
@@ -57,6 +65,9 @@ Alcance aprobado: landing, guías ES/EN y ejemplos ejecutables con el generador
 estático Python/rustdoc actual, sin Node. Puede mejorar independientemente de
 las funciones del motor. Pages público sigue limitado a `main`; un artefacto
 de PR no es un release ni un despliegue público.
+El criterio actualizado del propietario exige render Fox real y validación
+móvil antes de publicar: la web Python/rustdoc es un prototipo de contenido/diseño,
+no un lanzamiento público aprobado. La demo WASM separada no la migra.
 
 La migración posterior a Fox pertenece a H3 y debe conservar contenido,
 navegación por idioma y rutas. La website provisional **no demuestra** que Fox

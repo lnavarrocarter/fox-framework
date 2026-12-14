@@ -40,6 +40,8 @@ Input::description: string = () => data.description;
 
 Consulta el [ejemplo completo y sus comandos](examples.md), o lee
 [el pipeline y los límites del motor](engine.md).
+El [MVP WebAssembly](wasm.md) demuestra por separado render `.fox` real
+en un Worker del navegador. La aceptación en dispositivos móviles sigue pendiente.
 
 ## Qué puedes probar hoy
 

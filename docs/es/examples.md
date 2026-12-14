@@ -49,6 +49,10 @@ H1 no prometen que toda construcción propuesta esté implementada.
 
 ## Construir esta website documental
 
+Para compilar `.fox` realmente dentro del navegador, seguir la
+[guía del MVP WebAssembly](wasm.md). Esa demo usa el motor; esta website
+documental sigue usando Python/rustdoc y no está aprobada para lanzar el producto.
+
 ```sh
 python3 scripts/docs.py check
 python3 -m unittest discover -s scripts -p 'test_*.py'

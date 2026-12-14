@@ -37,10 +37,18 @@ a PR. Proposed grammar remains subject to explicit decisions before H2.
 
 ## Next bounded blocks
 
-1. [#62](https://github.com/lnavarrocarter/fox-framework/issues/62): extend
-   boundary coverage for implemented types/access/HTML/resources and verify
-   coherence between exported JSON Schema and render validation.
-2. Follow with scoped fuzzing and regression cases; review the open PR stack.
+The [WASM MVP](wasm.md), tracked in
+[#65](https://github.com/lnavarrocarter/fox-framework/issues/65), proves
+in-browser `.fox` execution and native-output parity. Mobile-emulated Chromium
+layout is checked; actual Android/iOS acceptance is still pending.
+
+1. [#62](https://github.com/lnavarrocarter/fox-framework/issues/62): directed
+   type/access/HTML/resource boundaries and independent JSON Schema/render
+   coherence tests are implemented on the working branch. See the
+   [scope and semantic exclusions](engine.md); review is still required.
+2. [#68](https://github.com/lnavarrocarter/fox-framework/issues/68) adds
+   [bounded compiler/render fuzzing](fuzzing.md), reviewed seeds and CI artifacts.
+   Longer campaigns and review of the open PR stack remain pending.
    Passing CI does not finish H1/H2 or authorize automatic merges.
 3. Review composition contracts before adding layouts, components or iteration.
 4. Build a real Fox reference site under H3; integrate the renderer with HTTP
@@ -57,6 +65,9 @@ Approved scope: landing, ES/EN guides and runnable examples using the current
 Python/rustdoc static generator, without Node. This can improve independently
 of engine features. Public Pages deployment stays gated on `main`; a PR
 artifact is not a public release or deployment.
+The owner's updated publication gate requires real Fox rendering and mobile
+validation: the Python/rustdoc website is a content/design prototype, not an
+approved public product launch. The separate WASM demo does not migrate it.
 
 The later migration to Fox belongs to H3 and must preserve content, language
 navigation and routes. The provisional website is **not** evidence that Fox

@@ -40,6 +40,8 @@ Input::description: string = () => data.description;
 
 See the [complete example and commands](examples.md), or read
 [the engine pipeline and limits](engine.md).
+The [WebAssembly MVP](wasm.md) separately demonstrates real `.fox` rendering
+inside a browser Worker. Mobile-device acceptance is still pending.
 
 ## What you can try today
 

@@ -18,6 +18,12 @@ on the engine conformance PR. Its landing, guides and runnable-example catalog
 use the existing Python/rustdoc generator, without Node. Migration of the
 website to Fox itself is later H3 work, not an implemented capability.
 
+The `feat/wasm-mobile-mvp` branch adds a separate real-engine browser proof:
+compile `.fox` inside a WASM Worker, edit typed JSON and view sandboxed HTML.
+See the [WASM guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/wasm-mobile-mvp/docs/en/wasm.md). Desktop Chromium and a mobile-emulated
+viewport are checked, **not real Android/iOS devices or native bindings**.
+The documentation website remains a prototype, not approved for publication.
+
 [English guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/index.md) |
 [Guía en español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/index.md) |
 [Roadmap](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/roadmap.md) |
@@ -47,7 +53,12 @@ Ctrl-C stops accepting connections and drains active requests.
 
 ## Public API
 
+The HTTP API requires the `server` feature, enabled by default. For the template
+core without HTTP, use `default-features = false`.
+
 ```no_run
+# #[cfg(feature = "server")]
+# mod server_example {
 use fox_framework::{FoxFactory, Method, ServerConfig, json, middleware};
 
 #[tokio::main]
@@ -68,6 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }).await?;
     Ok(())
 }
+# }
 ```
 
 The factory is publicly exported, instances are independent, paths have no
@@ -118,8 +130,8 @@ integration are not included. See the
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --all-targets --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --all-targets --locked
 cargo test --doc --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --lib --locked
 cargo doc --no-deps --lib --open
