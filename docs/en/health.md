@@ -61,6 +61,10 @@ the server keeps accepting connections for that long so the load balancer
 stops sending traffic, then closes the listener and drains connections within
 `ServerConfig::shutdown_timeout`. Liveness stays `200` throughout.
 
+Shutdown is requested when the future passed to `Server::serve_until`
+resolves. `fox_framework::shutdown_signal()` resolves on `SIGTERM` (Docker,
+Kubernetes, systemd) or `SIGINT`; see [deployment](deploy.md).
+
 ## Limits
 
 Checks are application code: a check that ignores cancellation may keep using

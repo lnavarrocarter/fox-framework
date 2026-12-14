@@ -43,6 +43,46 @@ type TransportResponse = http::Response<crate::streaming::WireBody>;
 #[cfg(not(feature = "streaming"))]
 type TransportResponse = Response;
 
+/// Resolve when the process is asked to stop: `SIGTERM` (sent by Docker,
+/// Kubernetes and systemd) or `SIGINT` (Ctrl-C) on Unix, Ctrl-C elsewhere.
+///
+/// Pass it to [`Server::serve_until`] so readiness starts failing, the
+/// configured health grace period runs and connections drain before exit.
+/// The handlers are installed on the first poll and replace the default
+/// "terminate immediately" action for the rest of the process. If a handler
+/// cannot be installed the error is logged and that signal is ignored, so a
+/// broken signal setup never triggers a shutdown on its own.
+pub async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        async fn wait(kind: SignalKind, name: &'static str) {
+            match signal(kind) {
+                Ok(mut stream) => {
+                    stream.recv().await;
+                    tracing::info!(signal = name, "shutdown signal received");
+                }
+                Err(error) => {
+                    tracing::error!(%error, signal = name, "cannot listen for signal");
+                    std::future::pending::<()>().await
+                }
+            }
+        }
+        tokio::select! {
+            _ = wait(SignalKind::terminate(), "SIGTERM") => {}
+            _ = wait(SignalKind::interrupt(), "SIGINT") => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(error) = tokio::signal::ctrl_c().await {
+            tracing::error!(%error, "cannot listen for Ctrl-C");
+            std::future::pending::<()>().await
+        }
+        tracing::info!(signal = "ctrl_c", "shutdown signal received");
+    }
+}
+
 /// A bound server. Readiness means `App::bind` has succeeded.
 pub struct Server {
     pub(crate) listener: TcpListener,

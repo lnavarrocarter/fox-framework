@@ -57,4 +57,4 @@ pub use request::Request;
 #[cfg(feature = "server")]
 pub use response::{Response, json, text};
 #[cfg(feature = "server")]
-pub use server::Server;
+pub use server::{Server, shutdown_signal};

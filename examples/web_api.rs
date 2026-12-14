@@ -61,16 +61,6 @@ async fn main() -> Result<(), Box<dyn Error>> {
         })?;
     let server = app.bind().await?;
     println!("Fox web/API example: http://{}", server.local_addr()?);
-    let mut signal_error = None;
-    server
-        .serve_until(async {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                signal_error = Some(error);
-            }
-        })
-        .await?;
-    if let Some(error) = signal_error {
-        return Err(error.into());
-    }
+    server.serve_until(fox_framework::shutdown_signal()).await?;
     Ok(())
 }
