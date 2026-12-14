@@ -90,7 +90,12 @@ There is no else, raw-HTML value, recursion, dynamic import or second expression
 language.
 
 Fragments declare `flow` or `phrasing`; their categories and insertion contexts
-are checked. A document layout can only be the entry's sole root component.
+are checked. Transparent elements (a, del, ins, map, audio, video) take their
+parent's content model, so `<a><div>…</div></a>` is flow content and cannot be
+inserted into `<p>`. Composition also never nests `a`/`button` inside
+`a`/`button`, or `form` inside `form`, across component, slot, fill, if or each
+boundaries (`nested_interactive_content`): the browser would restructure such
+markup and its DOM would differ from the checked tree. A document layout can only be the entry's sole root component.
 The result contains exactly one HTML document; fragment parsing never emits
 synthetic html/head/body wrappers. New controls are restricted to ordinary
 flow/phrasing content, never attributes, comments, RCDATA, tables, select,

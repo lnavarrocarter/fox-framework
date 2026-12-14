@@ -122,7 +122,7 @@ pub(super) fn validate(
     budget: &mut Budget,
     depth: usize,
 ) -> Result<(), Diagnostic> {
-    budget.depth(depth)?;
+    budget.value_depth(depth)?;
     let valid = match (value, ty) {
         (Value::String(_), Type::String) | (Value::Bool(_), Type::Boolean) => true,
         (Value::Number(n), Type::Number) => n.as_f64().is_some_and(f64::is_finite),
@@ -173,7 +173,7 @@ pub(super) fn measure(
     depth: usize,
     total: &mut usize,
 ) -> Result<(), Diagnostic> {
-    budget.depth(depth)?;
+    budget.value_depth(depth)?;
     let bytes = match value {
         Value::String(text) => text.len(),
         Value::Array(values) => {

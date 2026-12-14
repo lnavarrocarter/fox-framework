@@ -36,6 +36,11 @@ automatically contained merely because it was registered.
 - Parse a restricted grammar; reject unsupported host execution and unknown calls.
 - Encode output by HTML context. Validate URL schemes, including after decoding;
   reject unsupported script/style/event contexts rather than broadly escape.
+- Dynamic URLs only where reviewed: `href` on `a`/`area`, `src` on
+  `img`/`source`/`audio`/`video`/`track`, and `href` on `link` with a static
+  `rel`. Stylesheet/icon/preload/manifest links accept only same-origin
+  relative references. `base`, `embed`, `object`, `script`, form actions and
+  any other element never take a dynamic URL.
 - No unreviewed raw-HTML escape hatch or interpolation of secrets by default.
 - Bound source/input/output sizes, expression/dependency depth, evaluator steps
   and helper work; detect cycles and stop before partial output.

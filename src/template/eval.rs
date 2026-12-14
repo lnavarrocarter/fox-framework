@@ -34,6 +34,133 @@ pub(super) fn clone_value(value: &Value, budget: &mut Budget) -> Result<Value, D
     normalized(value, budget)
 }
 
+/// A value reached by an access chain, borrowed from data, inputs or locals.
+enum Place<'a> {
+    Found(&'a Value),
+    /// The base was computed (literal, call, collection, coalesce…), so the
+    /// selected member is moved out of the owned temporary.
+    Owned(Value),
+    Absent,
+}
+
+/// Resolve an access chain by reference, so only the selected value is later
+/// cloned and charged instead of every intermediate subtree.
+fn place<'a>(
+    expr: &Expr,
+    engine: &Engine,
+    data: &'a Value,
+    inputs: &'a BTreeMap<String, Option<Value>>,
+    locals: &'a BTreeMap<String, Value>,
+    budget: &mut Budget,
+) -> Result<Place<'a>, Diagnostic> {
+    budget.charge(1).map_err(|e| e.at(expr.span))?;
+    match &expr.kind {
+        Kind::Data => Ok(Place::Found(data)),
+        Kind::Access(base, Key::Field(name)) if matches!(base.kind, Kind::Locals) => locals
+            .get(name)
+            .map(Place::Found)
+            .ok_or_else(|| Diagnostic::new("unknown_local", Some(expr.span))),
+        Kind::Access(base, Key::Field(name)) if matches!(base.kind, Kind::Inputs) => {
+            match inputs.get(name) {
+                Some(Some(value)) => Ok(Place::Found(value)),
+                Some(None) => Ok(Place::Absent),
+                None => Err(Diagnostic::new("unresolved_input", Some(expr.span))),
+            }
+        }
+        Kind::Access(base, key) => {
+            let base = place(base, engine, data, inputs, locals, budget)?;
+            let selector = match key {
+                Key::Field(name) => Selector::Field(name),
+                Key::Index(index) => {
+                    let index = evaluate_locals(index, engine, data, inputs, locals, budget)?
+                        .ok_or_else(|| Diagnostic::new("missing_index", Some(expr.span)))?;
+                    Selector::Index(index)
+                }
+            };
+            match base {
+                Place::Found(value) => {
+                    Ok(select(value, &selector, expr)?.map_or(Place::Absent, Place::Found))
+                }
+                Place::Owned(mut value) => Ok(select_mut(&mut value, &selector, expr)?
+                    .map_or(Place::Absent, |value| Place::Owned(std::mem::take(value)))),
+                Place::Absent => Err(Diagnostic::new("missing_access", Some(expr.span))),
+            }
+        }
+        _ => Ok(
+            match evaluate_locals(expr, engine, data, inputs, locals, budget)? {
+                Some(value) => Place::Owned(value),
+                None => Place::Absent,
+            },
+        ),
+    }
+}
+
+enum Selector<'k> {
+    Field(&'k str),
+    Index(Value),
+}
+
+/// Position of a selector inside an array or object, validated identically for
+/// borrowed and owned bases.
+enum Slot<'k> {
+    Item(usize),
+    Key(&'k str),
+    Missing,
+}
+
+fn slot<'k>(base: &Value, selector: &'k Selector, expr: &Expr) -> Result<Slot<'k>, Diagnostic> {
+    match selector {
+        Selector::Field(name) => {
+            if base.is_object() {
+                Ok(Slot::Key(name))
+            } else {
+                Err(Diagnostic::new("invalid_access", Some(expr.span)))
+            }
+        }
+        Selector::Index(index) => match (base, index) {
+            (Value::Array(items), Value::Number(number)) => {
+                let index = number
+                    .as_f64()
+                    .ok_or_else(|| Diagnostic::new("invalid_index", Some(expr.span)))?;
+                if !index.is_finite() || index < 0.0 || index.fract() != 0.0 {
+                    return Err(Diagnostic::new("invalid_index", Some(expr.span)));
+                }
+                Ok(if index >= items.len() as f64 {
+                    Slot::Missing
+                } else {
+                    Slot::Item(index as usize)
+                })
+            }
+            (Value::Object(_), Value::String(key)) => Ok(Slot::Key(key)),
+            _ => Err(Diagnostic::new("invalid_index", Some(expr.span))),
+        },
+    }
+}
+
+fn select<'a>(
+    base: &'a Value,
+    selector: &Selector,
+    expr: &Expr,
+) -> Result<Option<&'a Value>, Diagnostic> {
+    Ok(match slot(base, selector, expr)? {
+        Slot::Item(index) => base.get(index),
+        Slot::Key(key) => base.get(key),
+        Slot::Missing => None,
+    })
+}
+
+fn select_mut<'a>(
+    base: &'a mut Value,
+    selector: &Selector,
+    expr: &Expr,
+) -> Result<Option<&'a mut Value>, Diagnostic> {
+    Ok(match slot(base, selector, expr)? {
+        Slot::Item(index) => base.get_mut(index),
+        Slot::Key(key) => base.get_mut(key),
+        Slot::Missing => None,
+    })
+}
+
 pub(super) fn evaluate(
     expr: &Expr,
     engine: &Engine,
@@ -59,51 +186,11 @@ pub(super) fn evaluate_locals(
             Kind::Data => clone_value(data, budget).map(Some),
             Kind::Inputs => Err(Diagnostic::new("expected_input_member", Some(expr.span))),
             Kind::Locals => Err(Diagnostic::new("expected_local_member", Some(expr.span))),
-            Kind::Access(base, Key::Field(name)) if matches!(base.kind, Kind::Locals) => locals
-                .get(name)
-                .ok_or_else(|| Diagnostic::new("unknown_local", Some(expr.span)))
-                .and_then(|value| clone_value(value, budget))
-                .map(Some),
-            Kind::Access(base, Key::Field(name)) if matches!(base.kind, Kind::Inputs) => {
-                match inputs.get(name) {
-                    Some(Some(value)) => clone_value(value, budget).map(Some),
-                    Some(None) => Ok(None),
-                    None => Err(Diagnostic::new("unresolved_input", Some(expr.span))),
-                }
-            }
-            Kind::Access(base, key) => {
-                let base = evaluate_locals(base, engine, data, inputs, locals, budget)?
-                    .ok_or_else(|| Diagnostic::new("missing_access", Some(expr.span)))?;
-                let result = match key {
-                    Key::Field(name) => base
-                        .as_object()
-                        .ok_or_else(|| Diagnostic::new("invalid_access", Some(expr.span)))?
-                        .get(name),
-                    Key::Index(index) => {
-                        let index =
-                            evaluate_locals(index, engine, data, inputs, locals, budget)?
-                                .ok_or_else(|| Diagnostic::new("missing_index", Some(expr.span)))?;
-                        match (&base, &index) {
-                            (Value::Array(items), Value::Number(number)) => {
-                                let index = number.as_f64().ok_or_else(|| {
-                                    Diagnostic::new("invalid_index", Some(expr.span))
-                                })?;
-                                if !index.is_finite() || index < 0.0 || index.fract() != 0.0 {
-                                    return Err(Diagnostic::new("invalid_index", Some(expr.span)));
-                                }
-                                if index >= items.len() as f64 {
-                                    None
-                                } else {
-                                    items.get(index as usize)
-                                }
-                            }
-                            (Value::Object(items), Value::String(key)) => items.get(key),
-                            _ => return Err(Diagnostic::new("invalid_index", Some(expr.span))),
-                        }
-                    }
-                };
-                result.map(|value| clone_value(value, budget)).transpose()
-            }
+            Kind::Access(..) => match place(expr, engine, data, inputs, locals, budget)? {
+                Place::Found(value) => clone_value(value, budget).map(Some),
+                Place::Owned(value) => Ok(Some(value)),
+                Place::Absent => Ok(None),
+            },
             Kind::Coalesce(a, b) => match evaluate_locals(a, engine, data, inputs, locals, budget)?
             {
                 None | Some(Value::Null) => {

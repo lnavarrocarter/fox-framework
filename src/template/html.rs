@@ -85,11 +85,53 @@ fn phrasing_element(tag: &str) -> bool {
 }
 
 fn phrasing_parent(tag: &str) -> bool {
-    phrasing_element(tag) && !matches!(tag, "a" | "audio" | "del" | "ins" | "map" | "video")
+    phrasing_element(tag) && !transparent_element(tag)
         || matches!(
             tag,
             "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "summary"
         )
+}
+
+/// Elements whose content model is that of their parent.
+fn transparent_element(tag: &str) -> bool {
+    matches!(tag, "a" | "audio" | "del" | "ins" | "map" | "video")
+}
+
+/// Content model that applies to a child of `parent`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    /// Directly in a fragment root, possibly through transparent elements.
+    Root,
+    /// Phrasing content is required.
+    Phrasing,
+    /// Flow content is allowed.
+    Flow,
+}
+
+fn content_context(
+    nodes: &[Node],
+    mut parent: Option<usize>,
+    fragment: bool,
+    budget: &mut Budget,
+) -> Result<Context, Diagnostic> {
+    while let Some(index) = parent {
+        budget.charge(1)?;
+        let Kind::Element(name, _) = &nodes[index].kind else {
+            return Ok(Context::Flow);
+        };
+        let tag = name.local.as_ref();
+        if fragment && nodes[index].parent == Some(0) && tag == "html" {
+            return Ok(Context::Root);
+        }
+        if phrasing_parent(tag) {
+            return Ok(Context::Phrasing);
+        }
+        if !transparent_element(tag) {
+            return Ok(Context::Flow);
+        }
+        parent = nodes[index].parent;
+    }
+    Ok(Context::Flow)
 }
 
 fn forbidden_control_parent(tag: &str) -> bool {
@@ -200,6 +242,39 @@ pub(super) struct HtmlPlan {
     instructions: Vec<Instruction>,
     depth: usize,
     category: Category,
+    contains: Nesting,
+    contexts: BTreeMap<usize, Nesting>,
+}
+
+/// Elements that the HTML parser restructures when nested in themselves:
+/// interactive `a`/`button` inside `a`/`button`, and `form` inside `form`.
+/// Composition must not create such nesting across component/slot boundaries,
+/// because the browser's DOM would then differ from the checked tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Nesting {
+    interactive: bool,
+    form: bool,
+}
+
+impl Nesting {
+    pub(super) fn union(self, other: Self) -> Self {
+        Self {
+            interactive: self.interactive || other.interactive,
+            form: self.form || other.form,
+        }
+    }
+
+    /// Whether `content` may not be placed in a context with these ancestors.
+    pub(super) fn conflicts(self, content: Self) -> bool {
+        self.interactive && content.interactive || self.form && content.form
+    }
+
+    fn of(tag: &str) -> Self {
+        Self {
+            interactive: matches!(tag, "a" | "button"),
+            form: tag == "form",
+        }
+    }
 }
 
 enum Instruction {
@@ -222,8 +297,13 @@ enum Part {
 
 #[derive(Clone, Copy)]
 enum UrlKind {
+    /// Navigation link (`a`/`area`): relative, http(s), mailto or tel.
     Href,
+    /// Embedded media or a metadata link: relative or http(s).
     Src,
+    /// Resource that changes how the page itself renders (stylesheets, icons,
+    /// preloads): only a relative, same-origin reference.
+    SameOrigin,
 }
 
 struct Slot {
@@ -248,7 +328,7 @@ impl HtmlPlan {
         names: &BTreeSet<String>,
         budget: &mut Budget,
         fragment: Option<Category>,
-        controls: &BTreeMap<usize, Category>,
+        controls: &BTreeMap<usize, (Category, Nesting)>,
     ) -> Result<Self, Diagnostic> {
         Self::compile_inner(source, offset, names, budget, fragment, controls, true)
     }
@@ -260,7 +340,7 @@ impl HtmlPlan {
         names: &BTreeSet<String>,
         budget: &mut Budget,
         fragment: Option<Category>,
-        controls: &BTreeMap<usize, Category>,
+        controls: &BTreeMap<usize, (Category, Nesting)>,
         composed: bool,
     ) -> Result<Self, Diagnostic> {
         let span = SourceSpan {
@@ -271,7 +351,6 @@ impl HtmlPlan {
             return Err(Diagnostic::limit("source_bytes", Some(span)));
         }
         budget.charge(source.len())?;
-        budget.allocation(source.len())?;
         if source.contains("{{") || source.contains("}}") {
             return Err(Diagnostic::new(
                 "unsupported_legacy_interpolation",
@@ -342,6 +421,8 @@ impl HtmlPlan {
         let mut controls_seen = BTreeSet::new();
         let mut plan_depth = 0;
         let mut category = Category::Phrasing;
+        let mut contains = Nesting::default();
+        let mut contexts = BTreeMap::new();
         let mut traversal = vec![(0, 0, false)];
         while let Some((index, depth, closing)) = traversal.pop() {
             let mut state = state.borrow_mut();
@@ -377,7 +458,8 @@ impl HtmlPlan {
                         if !controls_seen.insert(control) {
                             return Err(Diagnostic::new("invalid_control_context", Some(span)));
                         }
-                        let child_category = controls[&control];
+                        let (child_category, child_contains) = controls[&control];
+                        let mut ancestors = Nesting::default();
                         if node
                             .parent
                             .is_none_or(|parent| !matches!(nodes[parent].kind, Kind::Element(_, _)))
@@ -390,6 +472,7 @@ impl HtmlPlan {
                             state.budget.charge(1)?;
                             if let Kind::Element(name, _) = &nodes[index].kind {
                                 let tag = name.local.as_ref();
+                                ancestors = ancestors.union(Nesting::of(tag));
                                 let root = nodes[index].parent == Some(0) && fragment.is_some();
                                 if Some(index) == node.parent && !root && !flow_container(tag) {
                                     return Err(Diagnostic::new(
@@ -428,6 +511,11 @@ impl HtmlPlan {
                         if child_category != Category::Phrasing {
                             category = Category::Flow;
                         }
+                        if ancestors.conflicts(child_contains) {
+                            return Err(Diagnostic::new("nested_interactive_content", Some(span)));
+                        }
+                        contexts.insert(control, ancestors);
+                        contains = contains.union(child_contains);
                         instructions.push(Instruction::Control {
                             index: control,
                             depth,
@@ -451,18 +539,24 @@ impl HtmlPlan {
                         }
                         continue;
                     }
-                    let root_child = fragment.is_some() && node.parent.is_some_and(|parent|
-                        nodes[parent].parent == Some(0) &&
-                        matches!(&nodes[parent].kind, Kind::Element(name, _) if name.local.as_ref() == "html"));
-                    let phrasing_required = fragment.is_some() &&
-                        (root_child && fragment == Some(Category::Phrasing) ||
-                         node.parent.is_some_and(|parent| matches!(&nodes[parent].kind, Kind::Element(name, _) if phrasing_parent(name.local.as_ref()))));
-                    if phrasing_required && !phrasing_element(name.local.as_ref()) {
+                    // Transparent elements (a, del, ins, map, audio, video) take
+                    // the content model of their parent, so the context is that
+                    // of the nearest non-transparent ancestor.
+                    let tag = name.local.as_ref();
+                    contains = contains.union(Nesting::of(tag));
+                    let context =
+                        content_context(&nodes, node.parent, fragment.is_some(), state.budget)?;
+                    let phrasing_required = match context {
+                        Context::Root => fragment == Some(Category::Phrasing),
+                        Context::Phrasing => fragment.is_some(),
+                        Context::Flow => false,
+                    };
+                    if phrasing_required && !phrasing_element(tag) {
                         return Err(Diagnostic::new("fragment_category_mismatch", Some(span)));
                     }
-                    if root_child && !phrasing_element(name.local.as_ref()) {
+                    if context == Context::Root && !phrasing_element(tag) {
                         category = Category::Flow;
-                        if !flow_element(name.local.as_ref()) {
+                        if !flow_element(tag) {
                             return Err(Diagnostic::new("fragment_category_mismatch", Some(span)));
                         }
                     }
@@ -488,11 +582,7 @@ impl HtmlPlan {
                         instructions.push(Instruction::Attribute {
                             parts: parts(&attr.value, &slots, &mut seen, state.budget)?,
                             url: if dynamic {
-                                match attr_name {
-                                    "href" => Some(UrlKind::Href),
-                                    "src" => Some(UrlKind::Src),
-                                    _ => None,
-                                }
+                                url_kind(name.local.as_ref(), attrs, attr_name)
                             } else {
                                 None
                             },
@@ -527,11 +617,23 @@ impl HtmlPlan {
             instructions,
             depth: plan_depth,
             category,
+            contains,
+            contexts,
         })
     }
 
     pub(super) fn category(&self) -> Category {
         self.category
+    }
+
+    /// `a`/`button`/`form` anywhere in this plan, including nested controls.
+    pub(super) fn contains(&self) -> Nesting {
+        self.contains
+    }
+
+    /// Interactive/form ancestors of a control marker within this plan.
+    pub(super) fn context(&self, control: usize) -> Nesting {
+        self.contexts.get(&control).copied().unwrap_or_default()
     }
 
     pub(super) fn wrap_document(&mut self) {
@@ -616,14 +718,14 @@ fn expand(
                 .next()
                 .expect("nonempty source")
                 .len_utf8();
-            grow(budget, expanded.len(), index - begin)?;
+            budget.compile_allocation(expanded.len(), index - begin, 0)?;
             expanded.push_str(&source[begin..index]);
             continue;
         }
         index += 1;
         if source.as_bytes().get(index) == Some(&b'$') {
             index += 1;
-            grow(budget, expanded.len(), 1)?;
+            budget.compile_allocation(expanded.len(), 1, 0)?;
             expanded.push('$');
             continue;
         }
@@ -643,7 +745,7 @@ fn expand(
             }
         }
         if index == name_start {
-            grow(budget, expanded.len(), 1)?;
+            budget.compile_allocation(expanded.len(), 1, 0)?;
             expanded.push('$');
             continue;
         }
@@ -656,7 +758,7 @@ fn expand(
             return Err(Diagnostic::new("unknown_interpolation", Some(span)));
         }
         let marker = format!("{MARKER}{}-end", slots.len());
-        grow(budget, expanded.len(), marker.len())?;
+        compile_grow(budget, expanded.len(), marker.len())?;
         expanded.push_str(&marker);
         slots.push(Slot {
             marker,
@@ -673,7 +775,7 @@ fn parts(
     seen: &mut [usize],
     budget: &mut Budget,
 ) -> Result<Vec<Part>, Diagnostic> {
-    budget.allocation(text.len())?;
+    budget.compile_allocation(0, text.len(), text.len())?;
     let mut result = Vec::new();
     let mut remainder = text;
     while let Some(start) = remainder.find(MARKER) {
@@ -701,6 +803,12 @@ fn parts(
     Ok(result)
 }
 
+/// Compile-time copy of source text, bounded by the compile ceiling.
+fn compile_grow(budget: &mut Budget, current: usize, additional: usize) -> Result<(), Diagnostic> {
+    budget.compile_allocation(current, additional, additional)
+}
+
+/// Render-time growth of a value assembled from data, bounded by `input_bytes`.
 fn grow(budget: &mut Budget, current: usize, additional: usize) -> Result<(), Diagnostic> {
     if additional > budget.limits.input_bytes.saturating_sub(current) {
         return Err(Diagnostic::limit("input_bytes", None));
@@ -740,7 +848,7 @@ fn reject_encoded_markers(source: &str, budget: &mut Budget) -> Result<(), Diagn
             let result = match token {
                 Token::CharacterTokens(text) => {
                     // Character references can split adjacent text tokens.
-                    if let Err(failure) = grow(budget, tail.len(), text.len()) {
+                    if let Err(failure) = compile_grow(budget, tail.len(), text.len()) {
                         *error = Some(failure);
                         return TokenSinkResult::Continue;
                     }
@@ -895,6 +1003,11 @@ fn validate_url(value: &str, kind: UrlKind, budget: &mut Budget) -> Result<(), D
     {
         return Err(Diagnostic::new("invalid_dynamic_url", None));
     }
+    // A relative reference resolves against the placeholder base; anything
+    // naming its own scheme or host (including `//host`) is cross-origin.
+    if matches!(kind, UrlKind::SameOrigin) && parsed.host_str() != base.host_str() {
+        return Err(Diagnostic::new("invalid_dynamic_url", None));
+    }
     Ok(())
 }
 
@@ -914,8 +1027,44 @@ fn dynamic_attribute(name: &str) -> bool {
     )
 }
 
+/// Which dynamic URL policy applies to `name` on `tag`, or `None` when a
+/// dynamic URL is not allowed there at all. `<base>`, `<embed>`, `<object>`,
+/// `<script>`, `<form>` and other URL-bearing elements never take dynamic URLs.
+fn url_kind(tag: &str, attrs: &[Attribute], name: &str) -> Option<UrlKind> {
+    match (tag, name) {
+        ("a" | "area", "href") => Some(UrlKind::Href),
+        ("img" | "source" | "audio" | "video" | "track", "src") => Some(UrlKind::Src),
+        ("link", "href") => link_url_kind(attrs),
+        _ => None,
+    }
+}
+
+/// `<link>` takes a dynamic href only with a static, reviewed `rel`.
+fn link_url_kind(attrs: &[Attribute]) -> Option<UrlKind> {
+    let rel = attrs
+        .iter()
+        .find(|attr| attr.name.ns.is_empty() && attr.name.local.as_ref() == "rel")?;
+    if rel.value.contains(MARKER) {
+        return None;
+    }
+    let mut kind = None;
+    for token in rel.value.split_ascii_whitespace() {
+        let token = token.to_ascii_lowercase();
+        kind = match token.as_str() {
+            "alternate" | "canonical" | "prev" | "next" | "author" | "license" => {
+                kind.or(Some(UrlKind::Src))
+            }
+            "stylesheet" | "icon" | "apple-touch-icon" | "preload" | "modulepreload"
+            | "manifest" => Some(UrlKind::SameOrigin),
+            _ => return None,
+        };
+    }
+    kind
+}
+
 fn dynamic_attribute_context(tag: &str, attrs: &[Attribute], name: &str, composed: bool) -> bool {
-    dynamic_attribute(name)
+    (matches!(name, "href" | "src") && url_kind(tag, attrs, name).is_some())
+        || (!matches!(name, "href" | "src") && dynamic_attribute(name))
         || composed
             && match (tag, name) {
                 ("html" | "a", "lang") | ("a" | "link", "hreflang") => true,
@@ -994,11 +1143,12 @@ impl ParseState<'_> {
         }
     }
 
-    fn allocate(&mut self, bytes: usize) -> bool {
+    /// Reserve DOM arena memory (`bytes`), charging `work` for copied payload.
+    fn allocate(&mut self, bytes: usize, work: usize) -> bool {
         if self.error.is_some() {
             return false;
         }
-        if let Err(error) = grow(self.budget, self.allocated, bytes) {
+        if let Err(error) = self.budget.compile_allocation(self.allocated, bytes, work) {
             self.error = Some(error.at(self.span));
             return false;
         }
@@ -1144,7 +1294,7 @@ impl Arena<'_, '_> {
         if !state.charge(1) {
             return Self::document_handle();
         }
-        if !state.allocate(std::mem::size_of::<Node>().saturating_add(bytes)) {
+        if !state.allocate(std::mem::size_of::<Node>().saturating_add(bytes), bytes) {
             return Self::document_handle();
         }
         let mut nodes = self.nodes.borrow_mut();
@@ -1199,7 +1349,7 @@ impl Arena<'_, '_> {
         let index = match child {
             NodeOrText::AppendNode(handle) => handle.index,
             NodeOrText::AppendText(text) => {
-                if !state.allocate(text.len()) {
+                if !state.allocate(text.len(), text.len()) {
                     return;
                 }
                 if position > 0 {
@@ -1209,7 +1359,7 @@ impl Arena<'_, '_> {
                         return;
                     }
                 }
-                if !state.allocate(std::mem::size_of::<Node>()) {
+                if !state.allocate(std::mem::size_of::<Node>(), 0) {
                     return;
                 }
                 let index = nodes.len();
@@ -1248,7 +1398,7 @@ impl Arena<'_, '_> {
         }
         nodes[index].parent = Some(parent);
         let position = position.min(nodes[parent].children.len());
-        if !state.allocate(std::mem::size_of::<usize>())
+        if !state.allocate(std::mem::size_of::<usize>(), 0)
             || !state.charge(nodes[parent].children.len() - position)
         {
             return;
@@ -1355,10 +1505,10 @@ impl TreeSink for Arena<'_, '_> {
                     return;
                 }
                 if !existing.iter().any(|old| old.name == attr.name) {
+                    let payload = attr.name.local.len().saturating_add(attr.value.len());
                     if !state.allocate(
-                        std::mem::size_of::<Attribute>()
-                            .saturating_add(attr.name.local.len())
-                            .saturating_add(attr.value.len()),
+                        std::mem::size_of::<Attribute>().saturating_add(payload),
+                        payload,
                     ) {
                         return;
                     }
@@ -1529,11 +1679,12 @@ mod tests {
         let node_bytes = std::mem::size_of::<Node>();
         // Document + text payload + one child handle would fit without the
         // missing text-node charge, but document + text node must not fit.
-        budget.limits.input_bytes = node_bytes + 1 + std::mem::size_of::<usize>();
+        // The arena is bounded by the compile ceiling, not by input_bytes.
+        let allocated = budget.compile_bytes() - 1 - std::mem::size_of::<usize>();
         let state = RefCell::new(ParseState {
             budget: &mut budget,
             error: None,
-            allocated: node_bytes,
+            allocated,
             span: SourceSpan { start: 0, end: 1 },
         });
         let arena = Arena {
@@ -1547,9 +1698,61 @@ mod tests {
         arena.insert(0, None, NodeOrText::AppendText(StrTendril::from_slice("a")));
         assert_eq!(
             state.borrow().error.as_ref().unwrap().resource,
-            Some("input_bytes")
+            Some("source_bytes")
         );
         assert_eq!(arena.nodes.borrow().len(), 1);
+        let _ = node_bytes;
+    }
+
+    #[test]
+    fn dynamic_urls_are_limited_to_reviewed_elements() {
+        // Navigation and media keep dynamic URLs (#92).
+        for source in [
+            "<a href='$x'>a</a>",
+            "<img src='$x' alt=''>",
+            "<video src='$x'></video>",
+            "<link rel='alternate' href='$x'>",
+        ] {
+            assert!(
+                render(source, Some(json!("https://example.com/x")), None).is_ok(),
+                "{source}"
+            );
+        }
+        // Elements that rebase the document, load code or plugins never do.
+        for source in [
+            "<base href='$x'>",
+            "<link href='$x'>",
+            "<link rel='$y' href='$x'>",
+            "<link rel='dns-prefetch' href='$x'>",
+            "<embed src='$x'>",
+            "<object data='$x'></object>",
+            "<input type='image' src='$x'>",
+            "<div href='$x'></div>",
+            "<form action='$x'></form>",
+        ] {
+            assert_eq!(
+                compile(source).err().map(|error| error.code),
+                Some("unsupported_interpolation_context"),
+                "{source}"
+            );
+        }
+        // Stylesheets and icons only accept same-origin relative references.
+        let stylesheet = "<link rel='stylesheet' href='$x'>";
+        assert!(render(stylesheet, Some(json!("../site.css")), None).is_ok());
+        assert!(render(stylesheet, Some(json!("/assets/site.css")), None).is_ok());
+        for value in [
+            "https://attacker.example/x.css",
+            "//attacker.example/x.css",
+            "http://fox.invalid.attacker.example/x.css",
+        ] {
+            assert_eq!(
+                render(stylesheet, Some(json!(value)), None)
+                    .err()
+                    .map(|error| error.code),
+                Some("invalid_dynamic_url"),
+                "{value}"
+            );
+        }
     }
 
     #[test]
@@ -1630,14 +1833,20 @@ mod tests {
         );
         let source = "<div>".repeat(100);
         assert_eq!(compile(&source).err().unwrap().resource, Some("depth"));
+        // Compiler memory is derived from source_bytes: a tiny data limit must
+        // not block compiling a larger template (#92).
         let mut small = budget();
-        small.limits.input_bytes = 100;
+        small.limits.input_bytes = 8;
+        let list = format!("<ul>{}</ul>", "<li>x</li>".repeat(100));
+        assert!(HtmlPlan::compile(&list, 0, &BTreeSet::new(), &mut small).is_ok());
+        let mut small = budget();
+        small.limits.source_bytes = 4;
         assert_eq!(
             HtmlPlan::compile("<p>hello</p>", 0, &BTreeSet::new(), &mut small)
                 .err()
                 .unwrap()
                 .resource,
-            Some("input_bytes")
+            Some("source_bytes")
         );
         let mut small = budget();
         small.limits.output_bytes = 8;
