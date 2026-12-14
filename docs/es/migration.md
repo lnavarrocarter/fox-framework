@@ -30,15 +30,16 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Health checks y readiness | `health` opcional: `/healthz`, `/readyz`, checks acotados y drenaje | [Salud](health.md); resiliencia y OpenTelemetry en H8 |
 | Generación de datos IA | `ai` opcional: endpoint/modelo compatible explícitos | [Datos validados, no ejecución de fuentes generadas](ai.md) |
 | Resiliencia (reintentos, circuit breaker, bulkheads) | `resilience` opcional: políticas componibles sin servidor | [Políticas y eventos](resilience.md); adaptadores H9–H11 |
-| Agentes autónomos, caché/eventos/plugins | No | Integraciones H6 separadas |
+| Redis: caché, rate limiting distribuido, pub/sub | Crate `fox-redis`: caché JSON con TTL, `QuotaStore` compartido para el limitador del núcleo, pub/sub acotado | [Redis](redis.md); sesiones de `auth` en Redis en [#124](https://github.com/lnavarrocarter/fox-framework/issues/124) |
+| Agentes autónomos, eventos/plugins | No | Integraciones H10/H11 separadas |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
 | Sitio Next.js/Nextra | Retirado; guías/API bilingües renderizadas con Fox | [Build y publicación](sites.md) |
 
 Los primeros adaptadores nuevos de identidad local/SQLite y modelo compatible
 no prometen compatibilidad de API histórica. Los restantes adaptadores de
-datos/identidad/proveedor/vectores/telemetría/serverless, caché, eventos y
-plugins siguen sin portarse; la resiliencia tiene sus políticas base
-(`resilience`), no la API heredada. El roadmap no demuestra implementación.
+datos/identidad/proveedor/vectores/serverless, eventos y plugins siguen sin
+portarse; la resiliencia tiene sus políticas base (`resilience`) y Redis su
+crate `fox-redis`, no la API heredada. El roadmap no demuestra implementación.
 
 ## Migrar aplicaciones HTTP
 

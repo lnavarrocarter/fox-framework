@@ -111,9 +111,20 @@ Los clones comparten un mapa sincronizado acotado; las instancias independientes
 tienen cuotas independientes. El tiempo proviene de `std::time::Instant`; ningún
 bloqueo abarca un await. La clave usa la IP real del par TCP, no el puerto,
 `Forwarded` ni `X-Forwarded-For`. Tras un proxy inverso, sus clientes comparten
-la cuota del proxy. No se proporcionan cuotas distribuidas, interpretación de
-proxies confiables ni políticas por identidad autenticada. El middleware no cubre
-fallos de transporte rechazados antes del despacho a la aplicación.
+la cuota del proxy. No se proporcionan interpretación de proxies confiables ni
+políticas por identidad autenticada. El middleware no cubre fallos de transporte
+rechazados antes del despacho a la aplicación.
+
+### Cuotas compartidas
+
+`RateLimiter::with_store(config, store)` guarda los buckets en un `QuotaStore`
+en lugar del mapa local del proceso, así que todos los procesos que usan el
+mismo almacén aplican una sola cuota por IP. El almacén debe consumir el token
+de forma atómica con la capacidad y la recarga del limitador; `max_keys` no
+aplica, porque los almacenes caducan los buckets inactivos.
+`Limited { retry_after_seconds }` se convierte en 429 con `Retry-After` (al
+menos un segundo), y un error del almacén en 503 sin detalles. El crate
+[`fox-redis`](redis.md) proporciona un almacén Redis.
 
 ### Instantáneas estáticas
 
