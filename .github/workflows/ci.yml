@@ -66,7 +66,7 @@ jobs:
           mkdir -p target
           sha256sum Cargo.lock > target/dependency-audit.lock.sha256
           cargo audit --json > target/dependency-audit.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: fox-dependency-audit
@@ -144,14 +144,14 @@ jobs:
           python3 target/mobile-acceptance/serve.py --verify-only
           node scripts/mobile_smoke.mjs
           (cd target && sha256sum -c fox-mobile-acceptance.zip.sha256)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: fox-mobile-acceptance
           path: |
             target/fox-mobile-acceptance.zip
             target/fox-mobile-acceptance.zip.sha256
             target/mobile-source.json
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: fox-wasm-mvp
           path: target/wasm-demo
@@ -173,7 +173,7 @@ jobs:
           cargo clippy --all-targets --locked -- -D warnings
       - name: Replay seeds and run bounded coverage-guided smoke
         run: python3 scripts/fuzz.py smoke
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: fox-engine-fuzz
