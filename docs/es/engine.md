@@ -72,6 +72,46 @@ válida `1e400` ahora devuelve `non_finite_number`, no `invalid_number`.
 Las regresiones conservan gramática JSON estricta y cubren overflow con signo,
 underflow finito, cero negativo y extremos binary64.
 
+## Fronteras y coherencia del esquema
+
+La [tarea #62](https://github.com/lnavarrocarter/fox-framework/issues/62) añade
+casos dirigidos en [las pruebas de integración](../../tests/template.rs), sin
+modificar los 109 vectores históricos ni ampliar el lenguaje. Cinco tests
+adicionales ejercitan el compilador/render reales con tablas de casos.
+
+Se valida `contentSchema` contra su metaesquema draft 2020-12 y después se
+compila con el validador independiente `jsonschema`. Los mismos objetos
+completos `data`/`bindings` se validan independientemente y se renderizan con
+Fox. El validador es solo dependencia de desarrollo, sin features de resolución
+HTTP/archivos; no forma parte del renderer de producción ni del adaptador WASM.
+
+| Frontera | Esquema exportado | Render real |
+| --- | --- | --- |
+| Registros anidados, miembros de arrays/mapas, campos opcionales y nullable | Exige estructura declarada | Misma aceptación/rechazo en los casos dirigidos |
+| Campos requeridos ausentes, claves desconocidas, tipos inválidos y overrides de calculados | Rechaza | Se comprueba diagnóstico tipado |
+| Input con default omitido / override explícito válido | Acepta | Aplica default / override |
+| Índice de array negativo o fraccionario | Acepta el tipo number | `invalid_index` |
+| URL dinámica ensamblada no permitida | Acepta el tipo string | `invalid_dynamic_url` |
+| Operandos finitos cuya suma desborda | Acepta tipos de operandos | `non_finite_number` |
+| Techos por render de fuente/entrada/salida reducidos | No codifica presupuestos de ejecución | `resource_limit` |
+
+La coherencia es estructural, no una promesa de render exitoso para todo
+objeto válido según el esquema. Las reglas de expresiones, política de URLs,
+resultados calculados y presupuestos no se codifican en este esquema; el motor
+los comprueba igualmente. Resolver Missing/null de colecciones antes de
+acceder a miembros; el compilador rechaza acceso inválido incluso con fallback
+externo.
+
+Los casos también comprueban claves vacías/ausentes/null de mapas, índices
+fuera de rango frente a inválidos, escape de texto/atributos sin interpolación
+recursiva, spans de URLs por contexto y recuperación sobre el mismo plan.
+Se prueban límites exactos de entrada lógica UTF-8, salida HTML escapada y
+bytes de fuente, además de un byte por debajo. CI ejecuta estas pruebas también
+desde el crate empaquetado. Es cobertura dirigida, no fuzzing, conformidad H2
+completa, sanitización HTML ni certificación de producción/móvil.
+El [smoke de fuzzing acotado](fuzzing.md) separado añade mutaciones guiadas por
+cobertura y corpus reproducible, no convierte estas pruebas en demostración exhaustiva.
+
 ## Pipeline y API pública
 
 `EngineBuilder` registra esquemas `Record` con nombre, la raíz `data`, helpers
@@ -169,6 +209,6 @@ No se implementan proveedores, reparación autónoma ni publicación.
 El [MVP WASM](wasm.md) tiene preview sandbox con esquema fijo, no un servicio
 general de preview para autores ni app móvil nativa.
 Siguen abiertos layouts/componentes/iteración, assets/CLI de H3,
-integración HTTP H4, fuzzing, revisión independiente y conformidad más amplia
+integración HTTP H4, campañas largas de fuzzing, revisión independiente y conformidad más amplia
 del lenguaje/HTML. Ejecutar estos vectores históricos no demuestra H2 completo
 ni preparación para producción.
