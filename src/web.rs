@@ -424,6 +424,7 @@ impl StaticAssets {
     /// Accept entries whose paths an earlier publication step already
     /// validated (see `site::Publication::assets`). Only collisions and MIME
     /// types are checked here; the router still rejects unmountable paths.
+    #[cfg(feature = "site")]
     pub(crate) fn published(
         entries: impl IntoIterator<Item = StaticAsset>,
     ) -> Result<Self, ConfigError> {

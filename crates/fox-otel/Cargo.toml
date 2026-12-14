@@ -1,0 +1,32 @@
+[package]
+name = "fox-otel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "OpenTelemetry traces, metrics and logs for Fox applications (OTLP over HTTP)"
+readme = "README.md"
+
+[features]
+default = []
+# OTLP log export bridged from `tracing` events.
+logs = ["dep:opentelemetry-appender-tracing", "opentelemetry/logs", "opentelemetry_sdk/logs", "opentelemetry-otlp/logs"]
+# Prometheus text exposition endpoint mountable on a Fox `App`.
+prometheus = ["dep:opentelemetry-prometheus", "dep:prometheus"]
+
+[dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1" }
+opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace", "metrics"] }
+opentelemetry-appender-tracing = { version = "0.33", default-features = false, optional = true }
+opentelemetry-prometheus = { version = "0.33", default-features = false, optional = true }
+prometheus = { version = "0.14", default-features = false, optional = true }
+tracing = "0.1"
+tracing-opentelemetry = { version = "0.34", default-features = false }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+
+[dev-dependencies]
+opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics", "testing"] }
+tokio = { version = "1", features = ["macros", "rt", "net", "io-util", "sync", "time"] }
