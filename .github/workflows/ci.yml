@@ -49,7 +49,7 @@ jobs:
         run: cargo package --locked
       - name: Verify packaged engine conformance
         run: |
-          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           cargo test --all-features --lib --test template --test composition --test site --test web --test api --test auth --test ai --test streaming --test health --test resilience --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
       - name: Build example container
         run: docker build --tag fox-example:ci .

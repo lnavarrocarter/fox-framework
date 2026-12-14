@@ -24,7 +24,7 @@ does not merge it, publish a crate or close historical npm updates.
 | Engine fuzzing | [Bounded native smoke](fuzzing.md), isolated nightly tooling | Longer campaigns and broader targets pending; no certification |
 | Layouts, components, assets and site generation | Implemented, unmerged H3 | [Shared composition](composition.md), [sites](sites.md) |
 | HTTP validation, CORS, rate limiting, OpenAPI | Implemented, opt-in H4 | [Adapters](http-adapters.md), [controls](web-controls.md) |
-| Logging | Tracing plus opt-in bounded transport observations | [Scope and privacy](http-adapters.md) |
+| Logging, traces and metrics | `http.request` span with OTel conventions and W3C context; the `fox-otel` crate exports traces, RED metrics and logs over OTLP/HTTP, with optional Prometheus | [Telemetry](telemetry.md), [scope and privacy](http-adapters.md) |
 | Authentication/authorization, database adapters | Optional `auth`: local sessions/roles and SQLite | [Permission-aware editor](auth.md); other identity/data adapters deferred |
 | Streaming/WebSockets | Optional `streaming`: bounded native transports | [Wire/lifetime contract](realtime.md) |
 | Health checks and readiness | Optional `health`: `/healthz`, `/readyz`, bounded checks and draining | [Health](health.md); resilience and OpenTelemetry in H8 |

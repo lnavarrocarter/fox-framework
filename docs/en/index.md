@@ -21,6 +21,7 @@ HTTP alpha implements the server and project CLI. The H2 branch adds the
 - [Health: liveness and readiness](health.md)
 - [Configurable generation of typed AI data](ai.md)
 - [Resilience policies: timeouts, retries, circuit breakers and bulkheads](resilience.md)
+- [Telemetry: tracing conventions and OpenTelemetry](telemetry.md)
 - [Real iPhone/Android acceptance artifact](mobile-acceptance.md)
 - [Real browser render: WebAssembly MVP and mobile limits](wasm.md)
 - [Bounded engine fuzzing and reproduction](fuzzing.md)
