@@ -66,6 +66,7 @@ impl FoxFactory {
             config,
             routes: Vec::new(),
             middleware: Vec::new(),
+            observability: None,
         })
     }
 }
@@ -75,9 +76,16 @@ pub struct App {
     pub(crate) config: ServerConfig,
     pub(crate) routes: Vec<Route>,
     pub(crate) middleware: Vec<Middleware>,
+    pub(crate) observability: Option<crate::observe::Observability>,
 }
 
 impl App {
+    /// Enable bounded transport observations, including failures before middleware.
+    pub fn observability(mut self, observer: crate::observe::Observability) -> Self {
+        self.observability = Some(observer);
+        self
+    }
+
     /// Register an async route. Paths are exact and never gain an `/api` prefix.
     ///
     /// `:name` matches one nonempty segment. Literal segments take precedence

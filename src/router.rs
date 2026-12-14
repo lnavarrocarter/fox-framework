@@ -120,27 +120,23 @@ pub(crate) fn register(routes: &mut Vec<Route>, route: Route) -> Result<(), Rout
     Ok(())
 }
 
-pub(crate) fn resolve(
-    routes: &[Route],
-    method: &Method,
-    path: &str,
-) -> Result<(Handler, HashMap<String, String>), HttpError> {
+fn matching_routes<'a>(routes: &'a [Route], path: &str) -> Vec<&'a Route> {
     let candidates: Vec<_> = routes
         .iter()
         .filter_map(|route| route.matches(path).map(|rank| (route, rank)))
         .collect();
     let Some(best) = candidates.iter().map(|(_, rank)| rank).max() else {
-        return Ok((
-            Arc::new(|_| Box::pin(async { Err(HttpError::not_found("route not found")) })),
-            HashMap::new(),
-        ));
+        return Vec::new();
     };
-    let matching: Vec<_> = candidates
+    candidates
         .iter()
         .filter(|(_, rank)| rank == best)
         .map(|(route, _)| *route)
-        .collect();
-    let selected = matching
+        .collect()
+}
+
+fn select<'a>(matching: &[&'a Route], method: &Method) -> Option<&'a Route> {
+    matching
         .iter()
         .find(|route| route.method == *method)
         .or_else(|| {
@@ -149,8 +145,27 @@ pub(crate) fn resolve(
             } else {
                 None
             }
-        });
-    if let Some(route) = selected {
+        })
+        .copied()
+}
+
+pub(crate) fn pattern<'a>(routes: &'a [Route], method: &Method, path: &str) -> Option<&'a str> {
+    select(&matching_routes(routes, path), method).map(|route| route.path.as_str())
+}
+
+pub(crate) fn resolve(
+    routes: &[Route],
+    method: &Method,
+    path: &str,
+) -> Result<(Handler, HashMap<String, String>), HttpError> {
+    let matching = matching_routes(routes, path);
+    if matching.is_empty() {
+        return Ok((
+            Arc::new(|_| Box::pin(async { Err(HttpError::not_found("route not found")) })),
+            HashMap::new(),
+        ));
+    }
+    if let Some(route) = select(&matching, method) {
         return Ok((route.handler.clone(), route.params(path)?));
     }
     let mut allowed: Vec<_> = matching.iter().map(|route| route.method.as_str()).collect();

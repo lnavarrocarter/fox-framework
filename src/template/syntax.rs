@@ -23,6 +23,7 @@ pub(super) struct Expr {
 pub(super) enum Kind {
     Literal(Value),
     Inputs,
+    Locals,
     Data,
     Access(Box<Expr>, Key),
     Call(String, Vec<Expr>),
@@ -39,6 +40,34 @@ pub(super) enum Key {
 }
 
 impl Expr {
+    pub(super) fn shift(&mut self, offset: usize) {
+        self.span.start += offset;
+        self.span.end += offset;
+        match &mut self.kind {
+            Kind::Access(base, key) => {
+                base.shift(offset);
+                if let Key::Index(index) = key {
+                    index.shift(offset);
+                }
+            }
+            Kind::Call(_, items) | Kind::Array(items) => {
+                for item in items {
+                    item.shift(offset);
+                }
+            }
+            Kind::Object(items) => {
+                for (_, item) in items {
+                    item.shift(offset);
+                }
+            }
+            Kind::Add(a, b) | Kind::Coalesce(a, b) => {
+                a.shift(offset);
+                b.shift(offset);
+            }
+            _ => {}
+        }
+    }
+
     pub fn dependencies(&self, out: &mut BTreeSet<String>) {
         match &self.kind {
             Kind::Access(base, key) => {
@@ -89,6 +118,43 @@ enum Token {
     Coalesce,
     ColonColon,
     End,
+}
+
+pub(super) fn expression(source: &str, budget: &mut Budget) -> Result<Expr, Diagnostic> {
+    let mut parser = Parser {
+        source,
+        pos: 0,
+        token: Token::End,
+        span: Span { start: 0, end: 0 },
+        nesting: 0,
+        budget,
+    };
+    parser.next()?;
+    let expression = parser.expression()?;
+    if parser.token != Token::End {
+        return Err(parser.error("syntax_error"));
+    }
+    Ok(expression)
+}
+
+pub(super) fn parse_type(source: &str, budget: &mut Budget) -> Result<Type, Diagnostic> {
+    if source.len() > budget.limits.source_bytes {
+        return Err(Diagnostic::limit("source_bytes", None));
+    }
+    let mut parser = Parser {
+        source,
+        pos: 0,
+        token: Token::End,
+        span: Span { start: 0, end: 0 },
+        nesting: 0,
+        budget,
+    };
+    parser.next()?;
+    let ty = parser.ty()?;
+    if parser.token != Token::End {
+        return Err(parser.error("invalid_type"));
+    }
+    Ok(ty)
 }
 
 pub(super) fn parse(
@@ -473,12 +539,14 @@ impl Parser<'_, '_> {
                 self.next()?;
                 Kind::Literal(value)
             }
-            Token::Name(name) if name == "inputs" || name == "data" => {
+            Token::Name(name) if name == "inputs" || name == "data" || name == "locals" => {
                 self.next()?;
                 if name == "inputs" {
                     Kind::Inputs
-                } else {
+                } else if name == "data" {
                     Kind::Data
+                } else {
+                    Kind::Locals
                 }
             }
             Token::Name(name) if name == "helpers" => {

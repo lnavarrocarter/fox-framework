@@ -73,6 +73,14 @@ impl HttpError {
         }
     }
 
+    /// Reject work at capacity with HTTP 503; details remain private.
+    pub fn service_unavailable(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: message.into(),
+        }
+    }
+
     /// Return the HTTP status associated with this failure.
     pub fn status(&self) -> StatusCode {
         self.status

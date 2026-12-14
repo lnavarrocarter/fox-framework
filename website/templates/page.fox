@@ -1,0 +1,3 @@
+Use::layout = "layout.fox";
+Use::content = "content.fox";
+<fox:component name="layout" props='{}'><fox:fill name="body"><fox:component name="content" props='{}'></fox:component></fox:fill></fox:component>
