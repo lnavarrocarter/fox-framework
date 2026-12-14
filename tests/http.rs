@@ -132,9 +132,18 @@ async fn literal_routes_win_parameters_decode_and_methods_are_explicit() {
             .await
             .starts_with("HTTP/1.1 404")
     );
-    let wrong_method = request(server.address, "POST /users/new HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+    // Literal precedence is ranked per method: the GET literal does not hide
+    // the POST parameter route.
+    let other_method = request(server.address, "POST /users/new HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
+    assert!(other_method.starts_with("HTTP/1.1 200"), "{other_method}");
+    assert!(other_method.ends_with("post"), "{other_method}");
+    let wrong_method = request(server.address, "PUT /users/new HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").await;
     assert!(wrong_method.starts_with("HTTP/1.1 405"));
-    assert!(wrong_method.to_lowercase().contains("allow: get, head\r\n"));
+    assert!(
+        wrong_method
+            .to_lowercase()
+            .contains("allow: get, head, post\r\n")
+    );
     let head = request(
         server.address,
         "HEAD /users/new HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
@@ -194,6 +203,11 @@ fn ambiguous_routes_and_invalid_configuration_are_rejected() {
     assert!(FoxFactory::create(config).is_err());
     let config = ServerConfig {
         request_timeout: Duration::ZERO,
+        ..ServerConfig::default()
+    };
+    assert!(FoxFactory::create(config).is_err());
+    let config = ServerConfig {
+        write_timeout: Duration::ZERO,
         ..ServerConfig::default()
     };
     assert!(FoxFactory::create(config).is_err());
@@ -487,5 +501,117 @@ async fn excess_connections_are_closed_without_interrupting_the_active_request()
     assert!(matches!(result, Ok(0)) || result.is_err());
     release.notify_one();
     assert!(first.await.unwrap().ends_with("finished"));
+    stop(server).await;
+}
+
+#[tokio::test]
+async fn literal_precedence_is_ranked_among_routes_of_the_requested_method() {
+    let server = start(
+        app()
+            .route(Method::GET, "/users/:id", |request| async move {
+                Ok(text(format!("user {}", request.param("id").unwrap())))
+            })
+            .unwrap()
+            .route(Method::POST, "/users/new", |_| async {
+                Ok(text("created"))
+            })
+            .unwrap(),
+    )
+    .await;
+    let response = get(server.address, "/users/new").await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.ends_with("user new"), "{response}");
+    let head = request(
+        server.address,
+        "HEAD /users/new HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    let created = request(
+        server.address,
+        "POST /users/new HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(created.ends_with("created"), "{created}");
+    let rejected = request(
+        server.address,
+        "DELETE /users/new HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(rejected.starts_with("HTTP/1.1 405"), "{rejected}");
+    assert!(
+        rejected
+            .to_ascii_lowercase()
+            .contains("allow: get, head, post\r\n"),
+        "{rejected}"
+    );
+    stop(server).await;
+}
+
+#[tokio::test]
+async fn handler_panics_become_500_without_stopping_the_server() {
+    let server = start(
+        app()
+            .route(Method::GET, "/panic", |_| async {
+                panic!("handler bug");
+                #[allow(unreachable_code)]
+                Ok(text(""))
+            })
+            .unwrap()
+            .route(Method::GET, "/ok", |_| async { Ok(text("still serving")) })
+            .unwrap(),
+    )
+    .await;
+    let response = get(server.address, "/panic").await;
+    assert!(response.starts_with("HTTP/1.1 500"), "{response}");
+    assert!(!response.contains("handler bug"), "{response}");
+    let response = get(server.address, "/ok").await;
+    assert!(response.ends_with("still serving"), "{response}");
+    stop(server).await;
+}
+
+#[tokio::test]
+async fn clients_that_never_read_release_their_connection_slot() {
+    let config = ServerConfig {
+        max_connections: 1,
+        write_timeout: Duration::from_millis(300),
+        listen_addr: ([127, 0, 0, 1], 0).into(),
+        ..ServerConfig::default()
+    };
+    let server = start(
+        FoxFactory::create(config)
+            .unwrap()
+            .route(Method::GET, "/large", |_| async {
+                Ok(text("x".repeat(32 * 1024 * 1024)))
+            })
+            .unwrap()
+            .route(Method::GET, "/small", |_| async { Ok(text("served")) })
+            .unwrap(),
+    )
+    .await;
+    let mut stalled = TcpStream::connect(server.address).await.unwrap();
+    stalled
+        .write_all(b"GET /large HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let response = timeout(Duration::from_secs(5), async {
+        loop {
+            let mut stream = TcpStream::connect(server.address).await.unwrap();
+            stream
+                .write_all(b"GET /small HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut response = Vec::new();
+            if stream.read_to_end(&mut response).await.is_ok() && !response.is_empty() {
+                break String::from_utf8(response).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("stalled reader kept the only connection slot");
+    assert!(response.ends_with("served"), "{response}");
+    drop(stalled);
     stop(server).await;
 }

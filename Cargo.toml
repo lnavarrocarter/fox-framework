@@ -51,6 +51,7 @@ url = "2"
 
 [dev-dependencies]
 jsonschema = { version = "0.64", default-features = false }
+libc = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [[bin]]
@@ -80,4 +81,9 @@ required-features = ["server"]
 
 [[test]]
 name = "http"
+required-features = ["server"]
+
+# Lowers the process descriptor limit, so it runs in its own test binary.
+[[test]]
+name = "accept"
 required-features = ["server"]
