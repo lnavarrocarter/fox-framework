@@ -407,6 +407,100 @@ async fn typed_output_is_validated() {
     assert_eq!(failure.error, AgentError::InvalidOutput);
 }
 
+fn slow_side_effect(counter: Arc<AtomicUsize>, delay: Duration) -> Tool {
+    Tool::new(
+        "write",
+        "slow write",
+        json!({"type": "object"}),
+        move |_| {
+            let counter = counter.clone();
+            async move {
+                tokio::time::sleep(delay).await;
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok(json!("committed"))
+            }
+        },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn deadline_cancels_tools_and_leaves_a_resumable_transcript() {
+    let writes = Arc::new(AtomicUsize::new(0));
+    let model = Scripted::new(vec![calls(&[
+        ("w1", "write", json!({})),
+        ("w2", "double", json!({"n": 4})),
+    ])]);
+    let limits = AgentLimits {
+        deadline: Duration::from_millis(60),
+        ..AgentLimits::default()
+    };
+    let failure = Agent::new(model)
+        .tool(slow_side_effect(writes.clone(), Duration::from_millis(200)))
+        .unwrap()
+        .tool(double())
+        .unwrap()
+        .limits(limits)
+        .run("go")
+        .await
+        .unwrap_err();
+    assert_eq!(failure.error, AgentError::Deadline);
+    // Every tool call has a result, so the transcript can be sent again.
+    let last = failure.transcript.last().unwrap();
+    assert_eq!(last.role, Role::User);
+    let results: Vec<_> = last
+        .parts
+        .iter()
+        .filter_map(|p| match p {
+            Part::ToolResult(r) => Some((r.call_id.as_str(), r.content.as_str(), r.is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [("w1", "deadline expired", true), ("w2", "8", false)]
+    );
+    // The slow handler was cancelled: its side effect never happens.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn dropping_a_run_cancels_running_tools_and_hooks() {
+    let writes = Arc::new(AtomicUsize::new(0));
+    let approvals = Arc::new(AtomicUsize::new(0));
+    let model = Scripted::new(vec![calls(&[("w", "write", json!({}))])]);
+    let agent = Agent::new(model.clone())
+        .tool(slow_side_effect(writes.clone(), Duration::from_millis(150)))
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), agent.run("go"))
+            .await
+            .is_err()
+    );
+    let seen = approvals.clone();
+    let model = Scripted::new(vec![calls(&[("w", "write", json!({}))])]);
+    let hooked = Agent::new(model)
+        .tool(slow_side_effect(writes.clone(), Duration::ZERO))
+        .unwrap()
+        .approval(move |_| {
+            let seen = seen.clone();
+            async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                seen.fetch_add(1, Ordering::SeqCst);
+                Approval::Allow
+            }
+        });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(40), hooked.run("go"))
+            .await
+            .is_err()
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    assert_eq!(approvals.load(Ordering::SeqCst), 0);
+}
+
 #[cfg(feature = "schemars")]
 #[tokio::test]
 async fn schemas_can_be_derived_from_serde_types() {

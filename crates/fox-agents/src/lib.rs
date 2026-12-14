@@ -633,6 +633,9 @@ impl Agent {
             if state.usage.total() >= self.limits.max_total_tokens {
                 return Err(AgentError::TokenLimit);
             }
+            if Instant::now() >= deadline {
+                return Err(AgentError::Deadline);
+            }
             state.steps += 1;
             let mut request = ChatRequest::new(state.transcript.clone())
                 .max_tokens(self.limits.max_tokens_per_step);
@@ -662,10 +665,12 @@ impl Agent {
                 return Err(AgentError::Truncated);
             }
             state.tool_calls += calls.len() as u64;
-            let results = timeout_at(deadline, self.run_tools(calls, state.steps, deadline))
-                .await
-                .map_err(|_| AgentError::Deadline)?;
+            let (results, expired) = self.run_tools(calls, state.steps, deadline).await;
+            // Every call gets a result, even on expiry, so the transcript can resume.
             state.transcript.push(Message::tool_results(results));
+            if expired {
+                return Err(AgentError::Deadline);
+            }
         }
     }
 
@@ -674,7 +679,7 @@ impl Agent {
         calls: Vec<ToolCall>,
         step: u32,
         deadline: Instant,
-    ) -> Vec<ToolResult> {
+    ) -> (Vec<ToolResult>, bool) {
         let slots = Arc::new(Semaphore::new(self.limits.max_parallel_tools));
         let mut set = JoinSet::new();
         let mut results: Vec<Option<ToolResult>> = vec![None; calls.len()];
@@ -701,7 +706,7 @@ impl Agent {
             let handle = set.spawn(
                 async move {
                     let _slot = slots.acquire_owned().await.ok();
-                    let outcome = execute_one(tool, call, approval, step, deadline, &limits).await;
+                    let outcome = execute_one(tool, call, approval, step, &limits).await;
                     task_span.record("fox.tool.outcome", outcome.kind);
                     (position, outcome.result)
                 }
@@ -709,7 +714,18 @@ impl Agent {
             );
             positions.insert(handle.id(), position);
         }
-        while let Some(joined) = set.join_next_with_id().await {
+        let mut expired = false;
+        loop {
+            let joined = match timeout_at(deadline, set.join_next_with_id()).await {
+                Ok(Some(joined)) => joined,
+                Ok(None) => break,
+                Err(_) => {
+                    // Cancel unfinished calls; their inner tasks abort on drop.
+                    set.abort_all();
+                    expired = true;
+                    break;
+                }
+            };
             match joined {
                 Ok((_, (position, result))) => results[position] = Some(result),
                 Err(error) => {
@@ -719,11 +735,17 @@ impl Agent {
                 }
             }
         }
-        results
+        let missing = if expired {
+            "deadline expired"
+        } else {
+            "tool failed"
+        };
+        let results = results
             .into_iter()
             .zip(&calls)
-            .map(|(result, call)| result.unwrap_or_else(|| error_result(call, "tool failed")))
-            .collect()
+            .map(|(result, call)| result.unwrap_or_else(|| error_result(call, missing)))
+            .collect();
+        (results, expired)
     }
 }
 
@@ -732,6 +754,16 @@ struct State {
     usage: Usage,
     steps: u32,
     tool_calls: u64,
+}
+
+/// Aborts a spawned task when dropped, so cancelling a run (deadline, a
+/// dropped future) never leaves a handler or hook running detached.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 fn error_result(call: &ToolCall, message: &str) -> ToolResult {
@@ -748,7 +780,6 @@ async fn execute_one(
     call: ToolCall,
     approval: Option<ApprovalHook>,
     step: u32,
-    deadline: Instant,
     limits: &AgentLimits,
 ) -> Outcome {
     let fail = |kind, message: &str| Outcome {
@@ -772,22 +803,24 @@ async fn execute_one(
             step,
         };
         // A panicking hook denies the call.
-        let decision = tokio::spawn(hook(request))
+        let handle = tokio::spawn(hook(request));
+        let _guard = AbortOnDrop(handle.abort_handle());
+        let decision = handle
             .await
             .unwrap_or(Approval::Deny("approval failed".into()));
         if let Approval::Deny(reason) = decision {
             return fail("denied", &format!("call denied: {reason}"));
         }
     }
-    let tool_deadline = (Instant::now() + limits.tool_timeout).min(deadline);
+    // The run deadline is enforced by the caller, which then records
+    // "deadline expired" for this call.
+    let tool_deadline = Instant::now() + limits.tool_timeout;
     // Run the handler in its own task so a panic is contained.
+    // The guard aborts it if this future is dropped (run deadline, cancel).
     let handle = tokio::spawn((tool.handler)(call.arguments.clone()));
-    let abort = handle.abort_handle();
+    let _guard = AbortOnDrop(handle.abort_handle());
     let joined = match timeout_at(tool_deadline, handle).await {
-        Err(_) => {
-            abort.abort();
-            return fail("timeout", "tool timed out");
-        }
+        Err(_) => return fail("timeout", "tool timed out"),
         Ok(joined) => joined,
     };
     match joined {
