@@ -73,11 +73,27 @@ impl Server {
         let mut first_failure: Option<io::Error> = None;
         let backoff = sleep(Duration::ZERO);
         let mut paused = false;
-        tokio::pin!(shutdown, backoff);
+        let grace_period = sleep(Duration::ZERO);
+        #[cfg_attr(not(feature = "health"), allow(unused_mut))]
+        let mut shutting_down = false;
+        tokio::pin!(shutdown, backoff, grace_period);
         loop {
             tokio::select! {
                 biased;
-                _ = &mut shutdown => break,
+                _ = &mut shutdown, if !shutting_down => {
+                    #[cfg(feature = "health")]
+                    if let Some(health) = &self.app.health {
+                        let grace = health.begin_drain();
+                        if !grace.is_zero() {
+                            shutting_down = true;
+                            tracing::info!(?grace, "shutdown requested; readiness failing during grace period");
+                            grace_period.as_mut().reset(Instant::now() + grace);
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                _ = &mut grace_period, if shutting_down => break,
                 result = tasks.join_next(), if !tasks.is_empty() => {
                     if let Some(Err(error)) = result {
                         record_task_failure(&self.app, error, &mut first_failure);

@@ -76,6 +76,8 @@ impl FoxFactory {
             routes: Vec::new(),
             middleware: Vec::new(),
             observability: None,
+            #[cfg(feature = "health")]
+            health: None,
         })
     }
 }
@@ -86,6 +88,8 @@ pub struct App {
     pub(crate) routes: Vec<Route>,
     pub(crate) middleware: Vec<Middleware>,
     pub(crate) observability: Option<crate::observe::Observability>,
+    #[cfg(feature = "health")]
+    pub(crate) health: Option<Arc<crate::health::HealthState>>,
 }
 
 impl App {
@@ -93,6 +97,51 @@ impl App {
     pub fn observability(mut self, observer: crate::observe::Observability) -> Self {
         self.observability = Some(observer);
         self
+    }
+
+    #[cfg(feature = "health")]
+    fn health_state(&mut self) -> Arc<crate::health::HealthState> {
+        self.health.get_or_insert_with(Default::default).clone()
+    }
+
+    /// Register a readiness check. Names must be unique; see
+    /// [`HealthCheck::name`](crate::health::HealthCheck::name). Checks may be
+    /// added before or after [`App::health_endpoints`].
+    #[cfg(feature = "health")]
+    pub fn health_check(
+        mut self,
+        check: impl crate::health::HealthCheck,
+    ) -> Result<Self, ConfigError> {
+        self.health_state().add(Arc::new(check))?;
+        Ok(self)
+    }
+
+    /// Mount the liveness and readiness endpoints described by `config`.
+    ///
+    /// Liveness answers `200` while the process serves requests. Readiness
+    /// runs the registered checks and answers `200` (`pass` or `degraded`) or
+    /// `503` (`fail`, or draining after shutdown was requested). `HEAD` is
+    /// answered like `GET`. Fails if the configuration is out of range, the
+    /// endpoints are already mounted, or a path conflicts with another route.
+    #[cfg(feature = "health")]
+    pub fn health_endpoints(
+        mut self,
+        config: crate::health::HealthConfig,
+    ) -> Result<Self, ConfigError> {
+        let state = self.health_state();
+        let (live, ready) = (config.liveness_path.clone(), config.readiness_path.clone());
+        state.configure(config)?;
+        const PATH_ERROR: ConfigError = ConfigError(
+            "health endpoint paths must be valid routes that do not conflict with existing routes",
+        );
+        self = self
+            .route(Method::GET, &live, |_| async { crate::health::liveness() })
+            .map_err(|_| PATH_ERROR)?;
+        self.route(Method::GET, &ready, move |_| {
+            let state = state.clone();
+            async move { crate::health::readiness(&state).await }
+        })
+        .map_err(|_| PATH_ERROR)
     }
 
     /// Register an async route. Paths are exact and never gain an `/api` prefix.
