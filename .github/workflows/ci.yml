@@ -74,6 +74,61 @@ jobs:
             target/dependency-audit.json
             target/dependency-audit.lock.sha256
 
+  # fox-sql integration tests against real servers (docs/en/sql.md). MySQL 8.4
+  # uses caching_sha2_password, which needs TLS without sqlx's RSA support.
+  sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: fox
+          POSTGRES_DB: fox
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 5s --health-retries 30
+      mariadb:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: fox
+          MARIADB_DATABASE: fox
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd "healthcheck.sh --connect --innodb_initialized"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: fox
+          MYSQL_DATABASE: fox
+        ports: ["3307:3306"]
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -pfox" --health-interval 2s
+          --health-timeout 5s --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show
+      - name: Build the integration tests
+        run: cargo test -p fox-sql --all-features --locked --no-run
+      - name: PostgreSQL 16
+        env:
+          FOX_IT_POSTGRES: "1"
+          FOX_IT_POSTGRES_URL: postgres://postgres:fox@127.0.0.1:5432/fox
+        run: cargo test -p fox-sql --all-features --locked --test postgres
+      - name: MariaDB 11
+        env:
+          FOX_IT_MYSQL: "1"
+          FOX_IT_MYSQL_URL: mysql://root:fox@127.0.0.1:3306/fox
+        run: cargo test -p fox-sql --all-features --locked --test mysql
+      - name: MySQL 8.4 over TLS
+        env:
+          FOX_IT_MYSQL: "1"
+          FOX_IT_MYSQL_URL: mysql://root:fox@127.0.0.1:3307/fox?ssl-mode=required
+        run: cargo test -p fox-sql --all-features --locked --test mysql
+
   wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 20

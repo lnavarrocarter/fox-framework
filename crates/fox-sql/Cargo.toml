@@ -1,0 +1,30 @@
+[package]
+name = "fox-sql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "PostgreSQL and MySQL/MariaDB adapter for Fox applications: pooling, transactions and migrations"
+readme = "README.md"
+
+[features]
+# PostgreSQL by default so a plain `cargo build --workspace` compiles. For
+# MySQL/MariaDB only, use `default-features = false, features = ["mysql"]`.
+# At least one driver must be enabled.
+default = ["postgres"]
+postgres = ["sqlx/postgres"]
+mysql = ["sqlx/mysql"]
+
+[dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1", default-features = false, features = ["health", "resilience"] }
+futures-core = "0.3"
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "migrate", "derive"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+
+[package.metadata.docs.rs]
+all-features = true
