@@ -1,0 +1,39 @@
+{
+  "version": "2.0",
+  "routeKey": "ANY /{proxy+}",
+  "rawPath": "/prod/users/42",
+  "rawQueryString": "tag=one&tag=two%20words&page=2",
+  "cookies": ["session=abc", "theme=dark"],
+  "headers": {
+    "accept": "application/json",
+    "content-length": "0",
+    "host": "r3pmxmplak.execute-api.us-east-2.amazonaws.com",
+    "user-agent": "curl/8.0.1",
+    "x-tag": "a,b",
+    "x-amzn-trace-id": "Root=1-5e6722a7-cc56xmpl46db7ae02d4da47e",
+    "x-forwarded-for": "205.255.255.176",
+    "x-forwarded-port": "443",
+    "x-forwarded-proto": "https"
+  },
+  "queryStringParameters": { "tag": "one,two words", "page": "2" },
+  "requestContext": {
+    "accountId": "123456789012",
+    "apiId": "r3pmxmplak",
+    "domainName": "r3pmxmplak.execute-api.us-east-2.amazonaws.com",
+    "domainPrefix": "r3pmxmplak",
+    "http": {
+      "method": "GET",
+      "path": "/prod/users/42",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "205.255.255.176",
+      "userAgent": "curl/8.0.1"
+    },
+    "requestId": "JKJaXmPLvHcESHA=",
+    "routeKey": "ANY /{proxy+}",
+    "stage": "prod",
+    "time": "10/Mar/2025:05:16:23 +0000",
+    "timeEpoch": 1741583783011
+  },
+  "pathParameters": { "proxy": "users/42" },
+  "isBase64Encoded": false
+}

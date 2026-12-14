@@ -1,0 +1,48 @@
+{
+  "resource": "/users/{id}",
+  "path": "/users/42",
+  "httpMethod": "GET",
+  "headers": {
+    "Accept": "application/json",
+    "Host": "1234567890.execute-api.us-east-1.amazonaws.com",
+    "X-Tag": "b",
+    "X-Amzn-Trace-Id": "Root=1-5e66d96f-7491f09xmpl79d18acf3d050"
+  },
+  "multiValueHeaders": {
+    "Accept": ["application/json"],
+    "Host": ["1234567890.execute-api.us-east-1.amazonaws.com"],
+    "X-Tag": ["a", "b"],
+    "X-Amzn-Trace-Id": ["Root=1-5e66d96f-7491f09xmpl79d18acf3d050"]
+  },
+  "queryStringParameters": { "tag": "two words", "page": "2" },
+  "multiValueQueryStringParameters": { "tag": ["one", "two words"], "page": ["2"] },
+  "pathParameters": { "id": "42" },
+  "stageVariables": null,
+  "requestContext": {
+    "accountId": "123456789012",
+    "apiId": "1234567890",
+    "domainName": "1234567890.execute-api.us-east-1.amazonaws.com",
+    "domainPrefix": "1234567890",
+    "extendedRequestId": "LgLpnGnrIAMFqHQ=",
+    "httpMethod": "GET",
+    "identity": {
+      "accessKey": null,
+      "accountId": null,
+      "caller": null,
+      "sourceIp": "203.0.113.7",
+      "user": null,
+      "userAgent": "curl/8.0.1",
+      "userArn": null
+    },
+    "path": "/prod/users/42",
+    "protocol": "HTTP/1.1",
+    "requestId": "c6af9ac6-7b61-11e6-9a41-93e8deadbeef",
+    "requestTime": "09/Apr/2025:12:34:56 +0000",
+    "requestTimeEpoch": 1744202096000,
+    "resourceId": "123456",
+    "resourcePath": "/users/{id}",
+    "stage": "prod"
+  },
+  "body": null,
+  "isBase64Encoded": false
+}

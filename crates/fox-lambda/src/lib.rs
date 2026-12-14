@@ -1,0 +1,620 @@
+//! Run a Fox [`App`] on AWS Lambda without changing its handlers.
+//!
+//! The function answers HTTP events from API Gateway REST APIs (payload 1.0),
+//! HTTP APIs (payload 2.0) and Lambda Function URLs. Each event becomes an
+//! ordinary Fox request and goes through the same pipeline as on Fox's own
+//! server ([`Dispatcher`]): routes, middleware, health endpoints, telemetry,
+//! body limit and request deadline. The app is built once per execution
+//! environment, so cold starts pay for it once.
+//!
+//! ```no_run
+//! use fox_framework::{FoxFactory, Method, ServerConfig, text};
+//! use fox_lambda::{FoxLambda, LambdaConfig};
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let app = FoxFactory::create(ServerConfig::default())?
+//!         .route(Method::GET, "/hello", |_| async { Ok(text("hello")) })?;
+//!     FoxLambda::new(app, LambdaConfig::default())?.run().await?;
+//!     Ok(())
+//! }
+//! ```
+
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use fox_framework::{App, Bytes, Dispatcher};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
+use http_body_util::{BodyExt as _, Full};
+use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
+use serde_json::{Map, Value, json};
+use std::{
+    fmt,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+};
+
+/// Largest response payload Lambda accepts for a synchronous invocation.
+pub const LAMBDA_RESPONSE_LIMIT: usize = 6 * 1024 * 1024;
+
+/// Characters escaped when a decoded path is put back into a URI.
+const PATH: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'<')
+    .add(b'>')
+    .add(b'?')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}')
+    .add(b'\\')
+    .add(b'^')
+    .add(b'[')
+    .add(b']');
+
+/// Characters escaped in a query key or value rebuilt from a REST API event.
+const QUERY: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+/// Hop-by-hop headers that have no meaning in a Lambda response.
+const HOP_BY_HOP: [&str; 7] = [
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// How events are turned into Fox requests and responses into Lambda payloads.
+#[derive(Clone, Debug)]
+pub struct LambdaConfig {
+    /// Remove the API Gateway stage from the path when the event carries it.
+    ///
+    /// HTTP APIs keep a named stage in `rawPath` (`/prod/users`); REST APIs
+    /// already leave it out of `path`, and `$default` stages and Function URLs
+    /// have none. Defaults to `true`, so routes are written without the stage.
+    pub strip_stage: bool,
+    /// Prefix removed from every path before routing, such as a custom domain's
+    /// base path mapping (`/api`). Must start with `/` and not end with one.
+    /// A request outside the prefix is routed unchanged (and usually gets 404).
+    pub base_path: Option<String>,
+    /// Largest serialized response returned to Lambda, at most
+    /// [`LAMBDA_RESPONSE_LIMIT`]. A larger one becomes a 500 response.
+    pub max_response_bytes: usize,
+}
+
+impl Default for LambdaConfig {
+    fn default() -> Self {
+        Self {
+            strip_stage: true,
+            base_path: None,
+            max_response_bytes: LAMBDA_RESPONSE_LIMIT,
+        }
+    }
+}
+
+impl LambdaConfig {
+    /// Check the settings; [`FoxLambda::new`] calls it.
+    pub fn validate(&self) -> Result<(), LambdaError> {
+        if self.max_response_bytes == 0 || self.max_response_bytes > LAMBDA_RESPONSE_LIMIT {
+            return Err(LambdaError::Config(
+                "max_response_bytes must be between 1 and 6 MiB",
+            ));
+        }
+        if let Some(base) = &self.base_path {
+            let valid = base.len() > 1
+                && base.len() <= 256
+                && base.starts_with('/')
+                && !base.ends_with('/')
+                && !base.contains("//")
+                && base
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && !matches!(b, b'?' | b'#' | b'%'));
+            if !valid {
+                return Err(LambdaError::Config(
+                    "base_path must look like /segment[/segment], without ?, # or %",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Errors from building or running the Lambda adapter.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum LambdaError {
+    /// [`LambdaConfig`] is out of range.
+    Config(&'static str),
+    /// The event is not an API Gateway or Function URL HTTP event (for
+    /// example an ALB, SQS or scheduled event). Lambda records it as a
+    /// function error.
+    UnsupportedEvent,
+    /// The Lambda runtime client failed.
+    Runtime(String),
+}
+
+impl fmt::Display for LambdaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Config(message) => write!(f, "invalid Lambda configuration: {message}"),
+            Self::UnsupportedEvent => {
+                f.write_str("not an API Gateway (REST or HTTP API) or Function URL event")
+            }
+            Self::Runtime(message) => write!(f, "Lambda runtime error: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for LambdaError {}
+
+impl From<LambdaError> for lambda_runtime::Diagnostic {
+    fn from(error: LambdaError) -> Self {
+        let error_type = match error {
+            LambdaError::Config(_) => "Fox.Config",
+            LambdaError::UnsupportedEvent => "Fox.UnsupportedEvent",
+            LambdaError::Runtime(_) => "Fox.Runtime",
+        };
+        Self {
+            error_type: error_type.into(),
+            error_message: error.to_string(),
+        }
+    }
+}
+
+/// The kind of HTTP event, as recorded on the `fox.lambda` span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    /// API Gateway REST API, payload format 1.0.
+    RestApi,
+    /// API Gateway HTTP API, payload format 2.0.
+    HttpApi,
+    /// Lambda Function URL (payload format 2.0).
+    FunctionUrl,
+}
+
+impl EventKind {
+    /// Short label: `rest_api`, `http_api` or `function_url`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RestApi => "rest_api",
+            Self::HttpApi => "http_api",
+            Self::FunctionUrl => "function_url",
+        }
+    }
+
+    /// Detect the kind of an event, or `None` when it is not an HTTP event
+    /// this crate serves.
+    pub fn detect(event: &Value) -> Option<Self> {
+        let context = event.get("requestContext")?;
+        if event.get("version").and_then(Value::as_str) == Some("2.0")
+            && context.get("http").is_some()
+        {
+            let url = context
+                .get("domainName")
+                .and_then(Value::as_str)
+                .is_some_and(|domain| domain.contains(".lambda-url."));
+            return Some(if url {
+                Self::FunctionUrl
+            } else {
+                Self::HttpApi
+            });
+        }
+        if event.get("httpMethod").is_some() && context.get("elb").is_none() {
+            return Some(Self::RestApi);
+        }
+        None
+    }
+
+    fn v2(self) -> bool {
+        !matches!(self, Self::RestApi)
+    }
+}
+
+/// A Fox app ready to answer Lambda HTTP events.
+#[derive(Clone, Debug)]
+pub struct FoxLambda {
+    dispatcher: Dispatcher,
+    config: LambdaConfig,
+}
+
+impl FoxLambda {
+    /// Validate `config` and build the dispatcher once.
+    pub fn new(app: App, config: LambdaConfig) -> Result<Self, LambdaError> {
+        config.validate()?;
+        Ok(Self {
+            dispatcher: app.into_dispatcher(),
+            config,
+        })
+    }
+
+    /// Answer one event payload with the matching response payload.
+    ///
+    /// A malformed HTTP event (bad method, header or base64 body) gets a 400
+    /// response; only events of another kind are errors.
+    pub async fn handle(&self, event: Value) -> Result<Value, LambdaError> {
+        let kind = EventKind::detect(&event).ok_or(LambdaError::UnsupportedEvent)?;
+        let span = tracing::info_span!(
+            "fox.lambda",
+            "faas.trigger" = "http",
+            "fox.lambda.event" = kind.label(),
+            "http.response.status_code" = tracing::field::Empty,
+        );
+        let response = match self.request(kind, &event) {
+            Ok((request, peer)) => {
+                tracing::Instrument::instrument(
+                    self.dispatcher.dispatch(request, peer),
+                    span.clone(),
+                )
+                .await
+            }
+            Err(message) => {
+                tracing::debug!(parent: &span, reason = message, "malformed HTTP event");
+                plain(StatusCode::BAD_REQUEST, message)
+            }
+        };
+        span.record("http.response.status_code", response.status().as_u16());
+        let payload = encode(kind, response).await;
+        if serde_json::to_vec(&payload).map_or(usize::MAX, |bytes| bytes.len())
+            > self.config.max_response_bytes
+        {
+            tracing::warn!(parent: &span, "response exceeds max_response_bytes");
+            return Ok(encode(
+                kind,
+                plain(StatusCode::INTERNAL_SERVER_ERROR, "response too large"),
+            )
+            .await);
+        }
+        Ok(payload)
+    }
+
+    /// Poll the Lambda runtime API for events until the environment stops.
+    ///
+    /// The runtime client reads the variables Lambda sets
+    /// (`AWS_LAMBDA_RUNTIME_API`, `AWS_LAMBDA_FUNCTION_NAME`, ...) and panics
+    /// when they are missing, so call this only inside Lambda or an emulator.
+    pub async fn run(self) -> Result<(), LambdaError> {
+        let handler =
+            lambda_runtime::service_fn(move |event: lambda_runtime::LambdaEvent<Value>| {
+                let this = self.clone();
+                async move { this.handle(event.payload).await }
+            });
+        lambda_runtime::run(handler)
+            .await
+            .map_err(|error| LambdaError::Runtime(error.to_string()))
+    }
+
+    fn request(
+        &self,
+        kind: EventKind,
+        event: &Value,
+    ) -> Result<(http::Request<Bytes>, SocketAddr), &'static str> {
+        let context = &event["requestContext"];
+        let (method, path, query, source) = if kind.v2() {
+            let http = &context["http"];
+            let mut path = text(event, "rawPath").unwrap_or("/");
+            if self.config.strip_stage
+                && let Some(stage) = text(context, "stage").filter(|stage| *stage != "$default")
+            {
+                path = strip_prefix(path, stage);
+            }
+            (
+                text(http, "method"),
+                path.to_owned(),
+                text(event, "rawQueryString").unwrap_or("").to_owned(),
+                text(http, "sourceIp"),
+            )
+        } else {
+            (
+                text(event, "httpMethod"),
+                text(event, "path").unwrap_or("/").to_owned(),
+                rest_query(event)?,
+                text(&context["identity"], "sourceIp"),
+            )
+        };
+        let method = Method::from_bytes(method.ok_or("missing HTTP method")?.as_bytes())
+            .map_err(|_| "invalid HTTP method")?;
+        let mut path = path.as_str();
+        if let Some(base) = &self.config.base_path {
+            path = strip_prefix(path, base.trim_start_matches('/'));
+        }
+        let mut uri = utf8_percent_encode(path, PATH).to_string();
+        if !uri.starts_with('/') {
+            uri.insert(0, '/');
+        }
+        if !query.is_empty() {
+            uri.push('?');
+            uri.push_str(&query);
+        }
+        let mut request = http::Request::new(body(event)?);
+        *request.method_mut() = method;
+        *request.uri_mut() = uri.parse().map_err(|_| "invalid request path or query")?;
+        *request.headers_mut() = headers(kind, event)?;
+        let ip = source
+            .and_then(|ip| ip.parse::<IpAddr>().ok())
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        Ok((request, SocketAddr::new(ip, 0)))
+    }
+}
+
+/// Build the app once and serve Lambda events with it; see [`FoxLambda::run`].
+pub async fn run(app: App, config: LambdaConfig) -> Result<(), LambdaError> {
+    FoxLambda::new(app, config)?.run().await
+}
+
+fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+/// `/prod/users` without `prod` is `/users`; `/prod` alone is `/`. Paths
+/// that do not start with the whole segment are left alone.
+fn strip_prefix<'a>(path: &'a str, segment: &str) -> &'a str {
+    let Some(rest) = path
+        .strip_prefix('/')
+        .and_then(|rest| rest.strip_prefix(segment))
+    else {
+        return path;
+    };
+    if rest.is_empty() {
+        "/"
+    } else if rest.starts_with('/') {
+        rest
+    } else {
+        path
+    }
+}
+
+/// REST API events carry decoded query parameters; rebuild an encoded query,
+/// keeping every value of repeated keys.
+fn rest_query(event: &Value) -> Result<String, &'static str> {
+    let mut pairs = Vec::new();
+    if let Some(multi) = event
+        .get("multiValueQueryStringParameters")
+        .and_then(Value::as_object)
+    {
+        for (key, values) in multi {
+            for value in values.as_array().ok_or("invalid query parameters")? {
+                pairs.push((
+                    key.as_str(),
+                    value.as_str().ok_or("invalid query parameters")?,
+                ));
+            }
+        }
+    } else if let Some(single) = event
+        .get("queryStringParameters")
+        .and_then(Value::as_object)
+    {
+        for (key, value) in single {
+            pairs.push((
+                key.as_str(),
+                value.as_str().ok_or("invalid query parameters")?,
+            ));
+        }
+    }
+    Ok(pairs
+        .into_iter()
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                utf8_percent_encode(key, QUERY),
+                utf8_percent_encode(value, QUERY)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&"))
+}
+
+fn headers(kind: EventKind, event: &Value) -> Result<HeaderMap, &'static str> {
+    let mut map = HeaderMap::new();
+    let mut add = |name: &str, value: &str| -> Result<(), &'static str> {
+        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| "invalid header name")?;
+        let value = HeaderValue::from_str(value).map_err(|_| "invalid header value")?;
+        map.append(name, value);
+        Ok(())
+    };
+    let multi = (!kind.v2())
+        .then(|| event.get("multiValueHeaders").and_then(Value::as_object))
+        .flatten();
+    if let Some(multi) = multi {
+        for (name, values) in multi {
+            for value in values.as_array().ok_or("invalid headers")? {
+                add(name, value.as_str().ok_or("invalid headers")?)?;
+            }
+        }
+    } else if let Some(single) = event.get("headers").and_then(Value::as_object) {
+        for (name, value) in single {
+            add(name, value.as_str().ok_or("invalid headers")?)?;
+        }
+    }
+    // Payload 2.0 moves cookies out of the headers into their own list.
+    if kind.v2()
+        && let Some(cookies) = event.get("cookies").and_then(Value::as_array)
+    {
+        let cookies = cookies
+            .iter()
+            .map(|cookie| cookie.as_str().ok_or("invalid cookies"))
+            .collect::<Result<Vec<_>, _>>()?;
+        if !cookies.is_empty() {
+            add("cookie", &cookies.join("; "))?;
+        }
+    }
+    Ok(map)
+}
+
+fn body(event: &Value) -> Result<Bytes, &'static str> {
+    let Some(body) = text(event, "body") else {
+        return Ok(Bytes::new());
+    };
+    if event.get("isBase64Encoded").and_then(Value::as_bool) == Some(true) {
+        STANDARD
+            .decode(body)
+            .map(Bytes::from)
+            .map_err(|_| "invalid base64 body")
+    } else {
+        Ok(Bytes::copy_from_slice(body.as_bytes()))
+    }
+}
+
+fn plain(status: StatusCode, message: &'static str) -> fox_framework::Response {
+    let mut response = fox_framework::text(message);
+    *response.status_mut() = status;
+    response
+}
+
+/// Whether a body can travel as text: no content coding, a textual media type
+/// (or none) and valid UTF-8. Everything else is base64 encoded.
+fn textual(headers: &HeaderMap, body: &[u8]) -> bool {
+    if headers
+        .get(header::CONTENT_ENCODING)
+        .is_some_and(|coding| !coding.as_bytes().eq_ignore_ascii_case(b"identity"))
+    {
+        return false;
+    }
+    let textual_type = match headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+    {
+        None => true,
+        Some(value) => {
+            let essence = value
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            essence.starts_with("text/")
+                || essence.ends_with("+json")
+                || essence.ends_with("+xml")
+                || matches!(
+                    essence.as_str(),
+                    "application/json"
+                        | "application/xml"
+                        | "application/javascript"
+                        | "application/x-www-form-urlencoded"
+                        | "application/graphql"
+                        | "image/svg+xml"
+                )
+        }
+    };
+    textual_type && std::str::from_utf8(body).is_ok()
+}
+
+async fn encode(kind: EventKind, response: Response<Full<Bytes>>) -> Value {
+    let (mut parts, body) = response.into_parts();
+    let body = body
+        .collect()
+        .await
+        .map(|collected| collected.to_bytes())
+        .unwrap_or_default();
+    for name in HOP_BY_HOP {
+        parts.headers.remove(name);
+    }
+    let binary = !textual(&parts.headers, &body);
+    let body = if binary {
+        STANDARD.encode(&body)
+    } else {
+        String::from_utf8_lossy(&body).into_owned()
+    };
+    let mut payload = Map::new();
+    payload.insert("statusCode".into(), json!(parts.status.as_u16()));
+    if kind.v2() {
+        let mut headers = Map::new();
+        let mut cookies = Vec::new();
+        for name in parts.headers.keys() {
+            let values = parts
+                .headers
+                .get_all(name)
+                .iter()
+                .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned());
+            if name == header::SET_COOKIE {
+                cookies.extend(values);
+            } else {
+                headers.insert(
+                    name.as_str().into(),
+                    Value::String(values.collect::<Vec<_>>().join(", ")),
+                );
+            }
+        }
+        payload.insert("headers".into(), Value::Object(headers));
+        payload.insert("cookies".into(), json!(cookies));
+    } else {
+        let mut headers = Map::new();
+        for name in parts.headers.keys() {
+            let values: Vec<Value> = parts
+                .headers
+                .get_all(name)
+                .iter()
+                .map(|value| Value::String(String::from_utf8_lossy(value.as_bytes()).into_owned()))
+                .collect();
+            headers.insert(name.as_str().into(), Value::Array(values));
+        }
+        payload.insert("multiValueHeaders".into(), Value::Object(headers));
+    }
+    payload.insert("body".into(), Value::String(body));
+    payload.insert("isBase64Encoded".into(), Value::Bool(binary));
+    Value::Object(payload)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stage_and_base_path_prefixes_strip_whole_segments() {
+        assert_eq!(strip_prefix("/prod/users", "prod"), "/users");
+        assert_eq!(strip_prefix("/prod", "prod"), "/");
+        assert_eq!(
+            strip_prefix("/production/users", "prod"),
+            "/production/users"
+        );
+        assert_eq!(strip_prefix("/users", "prod"), "/users");
+        assert_eq!(strip_prefix("/api/v1/x", "api/v1"), "/x");
+    }
+
+    #[test]
+    fn config_validation() {
+        assert!(LambdaConfig::default().validate().is_ok());
+        for bad in ["api", "/api/", "/", "/a//b", "/a?b", "/a%20"] {
+            let config = LambdaConfig {
+                base_path: Some(bad.into()),
+                ..LambdaConfig::default()
+            };
+            assert!(config.validate().is_err(), "{bad}");
+        }
+        for size in [0, LAMBDA_RESPONSE_LIMIT + 1] {
+            let config = LambdaConfig {
+                max_response_bytes: size,
+                ..LambdaConfig::default()
+            };
+            assert!(config.validate().is_err());
+        }
+        let ok = LambdaConfig {
+            base_path: Some("/api/v1".into()),
+            ..LambdaConfig::default()
+        };
+        assert!(ok.validate().is_ok());
+    }
+
+    #[test]
+    fn text_detection() {
+        let mut headers = HeaderMap::new();
+        assert!(textual(&headers, b"plain"));
+        assert!(!textual(&headers, &[0xff, 0xfe]));
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+        assert!(!textual(&headers, b"ascii"));
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/problem+json; charset=utf-8"),
+        );
+        assert!(textual(&headers, b"{}"));
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        assert!(!textual(&headers, b"{}"));
+    }
+}

@@ -37,7 +37,8 @@ does not merge it, publish a crate or close historical npm updates.
 | Chat models (Anthropic, Ollama, GitHub Models/Copilot, OpenAI-compatible) | Optional `models`/`ai` contract plus `fox-anthropic`, `fox-ollama`, `fox-github-models` crates: tools, streaming, typed errors | [Model providers](models.md) |
 | Tool-using agents | `fox-agents` crate: bounded loop with validated tools, approval hook and limits | [Agents](agents.md) |
 | Events (bus, outbox, brokers) | `fox-events` crate: typed bus with retries and dead letters, transactional outbox over `fox-sql`, Redis Streams | [Events](events.md); NATS in [#129](https://github.com/lnavarrocarter/fox-framework/issues/129) |
-| Deployment (Docker, Compose, Kubernetes/Helm, systemd, LXC) | Templates in `deploy/` running one example service; `shutdown_signal()` drains on SIGTERM | [Deployment](deploy.md); AWS Lambda in [#117](https://github.com/lnavarrocarter/fox-framework/issues/117) |
+| Deployment (Docker, Compose, Kubernetes/Helm, systemd, LXC) | Templates in `deploy/` running one example service; `shutdown_signal()` drains on SIGTERM | [Deployment](deploy.md) |
+| Serverless (AWS Lambda) | `fox-lambda` crate: API Gateway REST and HTTP APIs and Function URLs through the normal pipeline, SAM template | [AWS Lambda](lambda.md) |
 | Plugins | No | Separate integrations |
 | TLS and HTTP/2 | No | Not promised by these milestones |
 | Next.js/Nextra website | Removed; real Fox-rendered bilingual guide/API website | [Build and publication gates](sites.md) |
