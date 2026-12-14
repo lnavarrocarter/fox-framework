@@ -100,9 +100,11 @@ let connection = rooms.connect(Identity::from(&principal))?;
 `Rooms::members(room)` lista los miembros locales de la sala. Los demás
 miembros reciben `RoomEvent::Joined` cuando alguien entra (no quien entra) y
 `RoomEvent::Left` cuando alguien sale o se desconecta. Una conexión
-desconectada por lenta se retira en silencio, para no inundar a los demás
-miembros justo cuando se les está escribiendo; `members` lo refleja al
-instante.
+desconectada por lenta sale de `members` al instante; justo después de la
+difusión que la expulsó, los miembros restantes (locales y, mediante el
+backplane, de otras instancias) reciben su `RoomEvent::Left`. Esos eventos
+pasan por las mismas colas y la misma política, así que una expulsión puede
+expulsar a otro consumidor lento, nunca a un lector que va al día.
 
 ## Varias instancias: el backplane
 

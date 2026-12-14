@@ -331,6 +331,9 @@ struct Entry {
 struct State {
     connections: HashMap<u64, Entry>,
     rooms: HashMap<Arc<str>, HashSet<u64>>,
+    /// Slow consumers removed by `fan_out`, announced by `settle` once the
+    /// fan-out that evicted them is over.
+    evicted: Vec<(Member, Vec<Arc<str>>)>,
 }
 
 struct Inner {
@@ -550,6 +553,7 @@ impl Rooms {
                 },
             );
         }
+        self.settle();
         self.spawn_publish(BackplaneMessage {
             instance: self.0.instance.clone(),
             room: room.to_string(),
@@ -580,6 +584,7 @@ impl Rooms {
             );
             member
         };
+        self.settle();
         self.spawn_publish(BackplaneMessage {
             instance: self.0.instance.clone(),
             room: room.to_owned(),
@@ -629,6 +634,7 @@ impl Rooms {
             (entry.member, departed)
         };
         let (member, rooms) = departed;
+        self.settle();
         for room in rooms {
             self.spawn_publish(BackplaneMessage {
                 instance: self.0.instance.clone(),
@@ -670,6 +676,7 @@ impl Rooms {
                 },
             )
         };
+        self.settle();
         if let Some(backplane) = self.0.backplane.get() {
             backplane
                 .publish(BackplaneMessage {
@@ -712,8 +719,51 @@ impl Rooms {
                 member,
             },
         };
-        let mut state = self.lock();
-        self.fan_out(&mut state, &room, None, event);
+        {
+            let mut state = self.lock();
+            self.fan_out(&mut state, &room, None, event);
+        }
+        self.settle();
+    }
+
+    /// Announce slow consumers that `fan_out` disconnected: a `Left` event
+    /// to the remaining local members of each of their rooms (which may in
+    /// turn evict further slow consumers, handled by the next round) and a
+    /// `Left` on the backplane, so other instances drop the member too.
+    fn settle(&self) {
+        loop {
+            let evicted = std::mem::take(&mut self.lock().evicted);
+            if evicted.is_empty() {
+                return;
+            }
+            {
+                let mut state = self.lock();
+                for (member, rooms) in &evicted {
+                    for room in rooms {
+                        self.fan_out(
+                            &mut state,
+                            room,
+                            None,
+                            RoomEvent::Left {
+                                room: room.clone(),
+                                member: member.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+            for (member, rooms) in evicted {
+                for room in rooms {
+                    self.spawn_publish(BackplaneMessage {
+                        instance: self.0.instance.clone(),
+                        room: room.to_string(),
+                        event: BackplaneEvent::Left {
+                            member: member.clone(),
+                        },
+                    });
+                }
+            }
+        }
     }
 
     /// Queue `event` for every local member of `room` except `skip`, applying
@@ -744,14 +794,16 @@ impl Rooms {
         }
         for id in slow {
             // Drop the entry (and its sender) so the connection's receiver
-            // ends. No Left events here: the peers are being written to right
-            // now, and a cascade could disconnect them too. Presence catches
-            // up through `members`.
+            // ends. Its Left events are sent by `settle` after this fan-out,
+            // locally and on the backplane.
             if let Some(entry) = state.connections.remove(&id) {
                 tracing::warn!(target: TARGET, "disconnected a slow room consumer");
-                for room in &entry.rooms {
-                    Self::detach(state, id, room);
-                }
+                let rooms = entry
+                    .rooms
+                    .iter()
+                    .map(|room| Self::detach(state, id, room))
+                    .collect();
+                state.evicted.push((entry.member, rooms));
             }
         }
         delivered

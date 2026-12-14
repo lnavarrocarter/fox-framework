@@ -198,13 +198,20 @@ async fn slow_consumers_lose_messages_or_are_disconnected() {
         reader.recv().await,
         Some(RoomEvent::Joined { .. })
     ));
+    let mut left = Vec::new();
     for n in 0..5 {
         rooms.broadcast("feed", &n.to_string()).await.unwrap();
-        assert!(matches!(
-            reader.recv().await,
-            Some(RoomEvent::Message { .. })
-        ));
+        loop {
+            match reader.recv().await {
+                Some(RoomEvent::Message { .. }) => break,
+                Some(RoomEvent::Left { member, .. }) => left.push(member),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
     }
+    // The remaining member is told that the slow consumer left.
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].identity.user.as_deref(), Some("stalled"));
     let members = rooms.members("feed");
     assert_eq!(members.len(), 1);
     assert_eq!(members[0].identity.user.as_deref(), Some("reader"));
@@ -369,4 +376,58 @@ async fn a_backplane_fans_out_across_instances_without_echo() {
         &message.event,
         BackplaneEvent::Message { data, .. } if data == "local"
     )));
+}
+
+#[tokio::test]
+async fn evicted_slow_consumers_leave_on_other_instances_too() {
+    let backplane = Arc::new(MemoryBackplane::new());
+    let east = Rooms::new(RoomsConfig {
+        queue_capacity: 2,
+        slow_consumer: SlowConsumer::Disconnect,
+        ..RoomsConfig::default()
+    })
+    .unwrap();
+    let west = Rooms::new(RoomsConfig::default()).unwrap();
+    east.attach_backplane(backplane.clone()).await.unwrap();
+    west.attach_backplane(backplane.clone()).await.unwrap();
+
+    let mut watcher = west.connect(Identity::user("watcher")).unwrap();
+    watcher.join("feed").unwrap();
+    let stalled = east.connect(Identity::user("stalled")).unwrap();
+    stalled.join("feed").unwrap();
+    match expect(&mut watcher).await {
+        RoomEvent::Joined { member, .. } => {
+            assert_eq!(member.identity.user.as_deref(), Some("stalled"))
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    for n in 0..4 {
+        east.broadcast("feed", &n.to_string()).await.unwrap();
+    }
+    assert!(east.members("feed").is_empty());
+    // The watcher sees the messages and then the eviction as a Left event,
+    // so no ghost member remains on the other instance.
+    let mut left = None;
+    for _ in 0..6 {
+        if let RoomEvent::Left { member, .. } = expect(&mut watcher).await {
+            left = Some(member);
+            break;
+        }
+    }
+    assert_eq!(left.unwrap().id, stalled.member().id);
+    // Dropping the evicted connection later announces nothing twice.
+    drop(stalled);
+    assert!(
+        timeout(Duration::from_millis(200), watcher.recv())
+            .await
+            .is_err()
+    );
+    let lefts = backplane
+        .published
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|message| matches!(message.event, BackplaneEvent::Left { .. }))
+        .count();
+    assert_eq!(lefts, 1);
 }

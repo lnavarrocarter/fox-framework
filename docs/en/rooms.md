@@ -100,9 +100,11 @@ let connection = rooms.connect(Identity::from(&principal))?;
 `Rooms::members(room)` lists the room's local members. Other members receive
 `RoomEvent::Joined` when someone joins (not the joiner itself) and
 `RoomEvent::Left` when someone leaves or disconnects. A connection
-disconnected as a slow consumer is removed silently, so the room's other
-members are not flooded at the moment they are being written to; `members`
-reflects it immediately.
+disconnected as a slow consumer leaves `members` immediately; right after the
+broadcast that evicted it, the remaining members (local and, through the
+backplane, on other instances) receive its `RoomEvent::Left`. Those events go
+through the same queues and policy, so an eviction can evict another slow
+consumer in turn, never a reader that keeps up.
 
 ## Several instances: the backplane
 
