@@ -3,8 +3,10 @@
 [Guide](index.md) | [Español](../es/engine.md)
 
 The H2 implementation branch adds `fox_framework::template`: a typed compiler
-and bounded HTML renderer. It is not a release, a complete H2 conformance
-claim, a site builder or a new HTTP integration. The earlier HTTP-only alpha
+and bounded HTML renderer. This guide covers the single-source core, not a
+release or complete H2 conformance claim. See the later implemented
+[composition](composition.md), [site](sites.md) and [HTTP](http-adapters.md)
+adapters separately. The earlier HTTP-only alpha
 and H1 design snapshots must not be confused with this implementation.
 
 ## Run the vertical slice
@@ -207,7 +209,8 @@ Generated templates require review and isolated preview before promotion:
 No provider, autonomous repair loop or publication pipeline is implemented.
 The [WASM MVP](wasm.md) has a fixed-schema sandbox preview, not a general
 authoring preview service or native mobile app.
-Layouts/components/iteration, H3 assets/site CLI, H4 HTTP
-integration, longer fuzzing campaigns, independent security review and broader language/HTML
-conformance remain open. Executing these historical vectors is not a complete
+[Composition](composition.md), [site commands](sites.md) and
+[HTTP adapters](http-adapters.md) are implemented on the unmerged H3/H4 branch.
+Longer fuzzing campaigns, independent security review, real-mobile acceptance
+and broader language/HTML conformance remain open. These historical vectors are not a complete
 H2 or production-readiness claim.

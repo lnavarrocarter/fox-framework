@@ -18,7 +18,7 @@ la aplicación puede revisarlo y validarlo.
 </section>
 <section class="feature-card">
 <h2>Una primitiva de render</h2>
-<p>Compila una vez y renderiza datos explícitos. Adaptadores de sitios y HTTP siguen pendientes.</p>
+<p>Compila una vez y renderiza datos explícitos. El build de sitios reutiliza motor, layouts y componentes compartidos.</p>
 </section>
 <section class="feature-card">
 <h2>Una frontera IA clara</h2>
@@ -51,8 +51,10 @@ cooperativos. Comienza con la [guía que indica la rama correcta](getting-starte
 El motor tiene [contratos compartidos ejecutables](engine.md#contratos-compartidos-ejecutables),
 no conformidad completa de lenguaje/HTML ni certificación de seguridad.
 
-**No hay un release Rust publicado**, garantía de producción, CLI de
-build/preview de sitios, sistema de layouts/componentes ni proveedores IA.
+La rama compartida H3 también ofrece comandos experimentales de build/preview
+de sitios y composición tipada de layouts/componentes.
+**No hay un release Rust publicado**, garantía de producción
+ni integración con proveedores IA.
 Las plantillas generadas requieren revisión y preview aislado:
 **compilar no sanitiza**.
 
@@ -63,5 +65,7 @@ Las plantillas generadas requieren revisión y preview aislado:
 - [Roadmap e hitos abiertos](roadmap.md)
 - [Código y pull requests abiertos](https://github.com/lnavarrocarter/fox-framework/pulls)
 
-Esta website usa el generador estático Python/rustdoc actual, no Fox.
-La migración posterior será una tarea de sitio de referencia dentro de H3.
+Las guías bilingües y la referencia de API pública de esta website se compilan
+y renderizan con Fox. Python prepara Markdown congelado e inputs de datos tipados;
+el JSON estructurado de rustdoc aporta metadatos de API, no HTML público.
+Leer la website no requiere JavaScript ni WebAssembly.

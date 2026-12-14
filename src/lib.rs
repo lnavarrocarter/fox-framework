@@ -2,12 +2,22 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(feature = "ai")]
+pub mod ai;
+#[cfg(feature = "server")]
+pub mod api;
 #[cfg(feature = "server")]
 mod app;
+#[cfg(feature = "auth")]
+pub mod auth;
 #[cfg(feature = "server")]
 mod error;
 #[cfg(feature = "server")]
 pub mod middleware;
+#[cfg(feature = "server")]
+pub mod observe;
+#[cfg(feature = "server")]
+pub mod render;
 #[cfg(feature = "server")]
 mod request;
 #[cfg(feature = "server")]
@@ -16,7 +26,13 @@ mod response;
 mod router;
 #[cfg(feature = "server")]
 mod server;
+#[cfg(feature = "site")]
+pub mod site;
+#[cfg(feature = "streaming")]
+pub mod streaming;
 pub mod template;
+#[cfg(feature = "server")]
+pub mod web;
 
 #[cfg(feature = "server")]
 pub use app::{App, FoxFactory, ServerConfig};

@@ -1,0 +1,57 @@
+FOX #81 — ENGLISH / ESPAÑOL
+
+Experimental shared Rust WASM browser Worker, NOT a native app.
+Worker web Rust WASM compartido experimental, NO app nativa.
+
+On the owner's computer, verify the ZIP checksum supplied separately, extract,
+then enter this directory. Python 3.11+; no Rust/Node needed to serve.
+En el ordenador del propietario, verificar SHA-256 del ZIP recibido por separado,
+extraer y entrar en esta carpeta. Python 3.11+; no requiere Rust/Node para servir.
+
+python3 serve.py --verify-only
+
+The manifest sourceProvenance must declare the reviewed clean commit for
+acceptance. Default/unverified builds are SMOKE ONLY and rejected by the gate.
+sourceProvenance del manifiesto debe declarar el commit limpio revisado para
+aceptación. Builds por defecto/no verificados son SOLO SMOKE y se rechazan.
+
+Loopback desktop check only / Solo escritorio local:
+python3 serve.py
+
+OWNER'S trusted LAN only, explicitly enable all interfaces / SOLO en LAN confiable
+del PROPIETARIO, habilitar explícitamente todas las interfaces:
+python3 serve.py --bind 0.0.0.0 --port 8000
+
+Open http://OWNER_COMPUTER_LAN_ADDRESS:8000/ in Safari on the real iPhone,
+and Chrome on the real Android. Allow only the trusted local subnet through
+the owner's firewall. No port forwarding/public tunnel. Ctrl-C to stop.
+Abrir http://DIRECCION_LAN_ORDENADOR:8000/ en Safari del iPhone físico y Chrome
+del Android físico. Permitir solo la subred local confiable en el firewall.
+Sin redirección de puertos ni túneles públicos. Ctrl-C para detener.
+
+Run automatic checks. Use touch to focus the public text field, open the software
+keyboard, type exactly "Fox é 🦊" (without quotes), tap Render, check the heading
+in the preview. Check portrait AND landscape: readable controls/output, scrolling,
+no horizontal overflow or trapped focus. Fill separate operator declarations,
+numeric OS/browser versions only; no device names, IDs, UA or private content.
+Download JSON on EACH phone and return both files with the ZIP checksum for review.
+Ejecutar pruebas automáticas. Tocar el campo público, abrir teclado en pantalla,
+escribir exactamente "Fox é 🦊" (sin comillas), tocar Render y comprobar título.
+Comprobar vertical Y horizontal: controles/salida legibles, desplazamiento,
+sin desbordamiento horizontal ni foco atrapado. Completar declaraciones separadas;
+solo versiones numéricas del SO/navegador, sin nombres/IDs/UA/datos privados.
+Descargar JSON en CADA teléfono y entregar ambos archivos con checksum del ZIP.
+
+Ordinary LAN HTTP may lack crypto.subtle: this is reported honestly as unavailable.
+The Python server verifies and retains immutable public asset bytes before listening.
+Browser checks against a fetched manifest are not authenticity or hardware proof.
+HTTP LAN puede carecer de crypto.subtle: el informe indica no disponible.
+El servidor Python verifica y retiene bytes públicos inmutables antes de escuchar.
+Verificación contra manifiesto descargado no prueba autenticidad ni hardware.
+
+Reports are not hardware attestations. No automatic H7 pass: physical-device
+acceptance stays PENDING until the owner reviews both matching reports.
+Desktop/mobile viewport emulation does not satisfy this gate.
+Informes no acreditan hardware. Sin aprobación H7 automática: aceptación física
+PENDIENTE hasta revisión del propietario de ambos informes coincidentes.
+Emulación/escritorio no satisfacen esta condición.

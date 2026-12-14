@@ -46,8 +46,8 @@ cargo run
 
 This generates a Rust HTTP app, **not a `.fox` site**. The local dependency is
 required until this crate version is published. Existing directories are not
-overwritten. `fox build`, `fox preview` and template generators are planned,
-not current CLI commands.
+overwritten. For actual `.fox` sites use the separate explicit
+[`fox site new/build/preview` commands](sites.md), not top-level `fox build`.
 
 ## Documentation and checks
 
@@ -56,19 +56,20 @@ From the Fox checkout:
 ```sh
 python3 scripts/docs.py check
 python3 -m unittest discover -s scripts -p 'test_*.py'
+rustup toolchain install nightly-2026-11-30 --profile minimal
 python3 scripts/docs.py build
 cargo test --doc --locked
 ```
 
-Open `target/doc/index.html` for the bilingual landing, guides, examples and API.
-The builder uses standalone rustdoc Markdown rendering and local CSS, not Next.js
-or Fox itself. Source links are pinned to the built Git commit. Spanish pages
+Open `target/fox-website-source/dist/index.html` for landing, guides and API.
+Python prepares trusted inputs and public metadata; Fox renders every page.
+No rustdoc HTML/Next.js service is used. Source links pin the built commit. Spanish pages
 declare their document language and the language switch preserves the page.
 The README Rust example is checked as a doctest; executable template examples
 and shared contracts have real-engine tests. Historical proposed syntax is not
 therefore fully implemented.
 
-For full Rust checks see [the README](../../README.md). For future websites,
-start with [the language contract](fox-language.md) and [roadmap](roadmap.md),
-not an unsupported command. See [website preview commands](examples.md#build-this-documentation-website);
+For full Rust checks see [the README](../../README.md). For websites,
+start with [implemented site support](sites.md) and [roadmap](roadmap.md).
+See [website preview commands](examples.md#build-this-documentation-website);
 public Pages deployment remains gated on `main`, not a PR build.
