@@ -91,7 +91,11 @@ handler)` construye el schema a partir de un tipo que deriva
 Las llamadas de un paso corren en paralelo hasta `max_parallel_tools`; sus
 resultados se devuelven en el orden de las llamadas, en un único mensaje. El
 límite de tokens cuenta los tokens de entrada y salida que informa el
-proveedor.
+proveedor. Si el plazo vence mientras se ejecutan herramientas, los handlers y
+hooks de aprobación sin terminar se cancelan y cada una de sus llamadas recibe
+un resultado de error `deadline expired`, así la transcripción del fallo se
+puede volver a enviar a un proveedor. Soltar el future de una ejecución también
+los cancela.
 
 ## Resultados
 

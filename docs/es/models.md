@@ -34,8 +34,10 @@ La feature `models` no añade dependencias aparte de `tokio` y `tracing`. Define
   `MaxTokens`, `ToolUse`, `StopSequence`, `Refusal`, `Other`), `Usage` (tokens
   de entrada y salida) y el modelo que respondió.
 - `ChatStream`: un stream acotado de `StreamEvent` (`TextDelta`, `ToolCall`
-  completos y un `Finished` final con motivo de parada y uso). Soltarlo cancela
-  la petición.
+  completos, bloques `Opaque` completos del proveedor y un `Finished` final con
+  motivo de parada y uso). `collect()` conserva el orden del stream, así un
+  turno recibido por streaming se puede reenviar. Soltar el stream cancela la
+  petición.
 - `ModelError`: fallos tipados que nunca contienen prompts, respuestas ni texto
   de error del proveedor. `RateLimited` y `Overloaded` conservan la pista
   `retry-after` del proveedor (con tope de una hora).

@@ -84,7 +84,11 @@ handler)` builds the schema from a type that derives `schemars::JsonSchema`.
 
 Tool calls of one step run in parallel up to `max_parallel_tools`; their
 results are returned in call order, in one message. The token limit counts
-input and output tokens reported by the provider.
+input and output tokens reported by the provider. When the deadline expires
+during tool execution, unfinished handlers and approval hooks are cancelled,
+and each of their calls gets a `deadline expired` error result, so the failure
+transcript can be sent to a provider again. Dropping a run future cancels them
+too.
 
 ## Results
 

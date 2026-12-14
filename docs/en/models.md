@@ -33,8 +33,9 @@ defines:
   `MaxTokens`, `ToolUse`, `StopSequence`, `Refusal`, `Other`), `Usage` (input
   and output tokens) and the model that answered.
 - `ChatStream`: a bounded stream of `StreamEvent`s (`TextDelta`, complete
-  `ToolCall`s and a final `Finished` with stop reason and usage). Dropping it
-  cancels the request.
+  `ToolCall`s, complete `Opaque` provider blocks and a final `Finished` with
+  stop reason and usage). `collect()` keeps the streamed order, so a streamed
+  turn can be replayed. Dropping the stream cancels the request.
 - `ModelError`: typed failures that never carry prompts, responses or upstream
   error text. `RateLimited` and `Overloaded` keep the provider's `retry-after`
   hint (capped at one hour).
