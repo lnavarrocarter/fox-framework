@@ -375,6 +375,11 @@ jobs:
   deploy-templates:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Explicit bash runs steps with -eo pipefail (the default shell has no
+    # pipefail), so a failure anywhere in a pipeline fails the step.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - name: Build the image
@@ -403,8 +408,11 @@ jobs:
           helm template fox deploy/helm/fox --set secrets.DATABASE_URL=postgres://ci --set shutdown.preStopSleep=3 > target/helm/secret.yaml
       - name: Kubernetes schema validation
         run: |
-          docker run --rm -v "$PWD/target/helm:/manifests:ro" ghcr.io/yannh/kubeconform:v0.7.0 \
-            -strict -summary -kubernetes-version 1.31.0 /manifests
+          # The chart's minimum (1.30: native preStop sleep) and a newer release.
+          for version in 1.30.0 1.31.0; do
+            docker run --rm -v "$PWD/target/helm:/manifests:ro" ghcr.io/yannh/kubeconform:v0.7.0 \
+              -strict -summary -kubernetes-version "$version" /manifests
+          done
       - name: systemd unit and LXC script
         run: |
           id=$(docker create localhost/fox-app:dev)
@@ -414,5 +422,10 @@ jobs:
           sudo install -d -m 0750 /etc/fox
           sudo install -m 0640 deploy/systemd/fox-app.env /etc/fox/fox-app.env
           systemd-analyze verify --man=no deploy/systemd/fox-app.service
-          systemd-analyze security --offline=yes --threshold=20 --no-pager deploy/systemd/fox-app.service | tail -1
+          systemd-analyze security --offline=yes --threshold=20 --no-pager deploy/systemd/fox-app.service
+          # The gate itself: an unhardened unit must exceed the threshold.
+          printf '[Service]\nExecStart=/usr/bin/true\n' > target/unhardened.service
+          if systemd-analyze security --offline=yes --threshold=20 --no-pager target/unhardened.service > /dev/null; then
+            echo "the security threshold did not reject an unhardened unit"; exit 1
+          fi
           shellcheck deploy/lxc/proxmox-create.sh

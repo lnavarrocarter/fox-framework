@@ -100,7 +100,7 @@ with Podman (`podman system service` plus `docker compose`, or
 ## Kubernetes and Helm
 
 The chart in [`deploy/helm/fox`](../../deploy/helm/fox/Chart.yaml) needs
-Kubernetes 1.29 or later and contains a Deployment, Service, ConfigMap,
+Kubernetes 1.30 or later (the native `preStop` sleep action is beta and on by default from 1.30) and contains a Deployment, Service, ConfigMap,
 optional Secret, HorizontalPodAutoscaler, PodDisruptionBudget, ServiceAccount
 and optional Ingress.
 
@@ -131,7 +131,7 @@ helm upgrade --install fox deploy/helm/fox -f deploy/helm/fox/values-prod.yaml -
 
 CI runs `helm lint --strict`, renders the default, dev, prod and
 inline-secret variants, and validates them with kubeconform against the
-Kubernetes 1.31 schemas.
+Kubernetes 1.30 and 1.31 schemas.
 
 ## VPS with systemd
 
