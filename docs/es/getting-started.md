@@ -46,8 +46,8 @@ cargo run
 
 Se genera una aplicación HTTP Rust, **no un sitio `.fox`**. La dependencia local
 es necesaria hasta publicar esta versión del crate. No se sobrescriben
-directorios existentes. `fox build`, `fox preview` y generadores de plantillas
-están planificados; no son comandos disponibles.
+directorios existentes. Para sitios `.fox` usar los comandos explícitos
+[`fox site new/build/preview`](sites.md), no `fox build` de primer nivel.
 
 ## Documentación y comprobaciones
 
@@ -56,19 +56,20 @@ Desde el checkout Fox:
 ```sh
 python3 scripts/docs.py check
 python3 -m unittest discover -s scripts -p 'test_*.py'
+rustup toolchain install nightly-2026-11-30 --profile minimal
 python3 scripts/docs.py build
 cargo test --doc --locked
 ```
 
-Abrir `target/doc/index.html` para landing, guías, ejemplos y API bilingües.
-El builder usa rustdoc para Markdown y CSS local, no Next.js ni Fox.
-Los enlaces a fuentes se fijan al commit Git construido. Las páginas españolas
+Abrir `target/fox-website-source/dist/index.html` para landing, guías y API.
+Python prepara entradas confiables y metadata pública; Fox renderiza todo.
+No usa HTML rustdoc ni servicio Next.js. Los enlaces fijan el commit construido. Las páginas españolas
 declaran su idioma y el selector de idioma conserva la página.
 El ejemplo Rust del README tiene doctest; los ejemplos de plantillas ejecutables
 y contratos compartidos tienen pruebas del motor real. Eso no implementa
 automáticamente toda la sintaxis histórica propuesta.
 
-Para comprobar Rust completo, ver [README](../../README.md). Para futuros
-sitios, empezar por [el contrato](fox-language.md) y [roadmap](roadmap.md),
-no por un comando no soportado. Ver [comandos de preview de la website](examples.md#construir-esta-website-documental);
+Para comprobar Rust completo, ver [README](../../README.md). Para sitios,
+empezar por [soporte implementado](sites.md) y [roadmap](roadmap.md).
+Ver [comandos de preview de la website](examples.md#construir-esta-website-documental);
 el despliegue público Pages sigue limitado a `main`, no al build de una PR.

@@ -18,21 +18,24 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | --- | --- | --- |
 | Factory independiente, configuración, router HTTP/1.1 | Sí | Endurecimiento/integración H4 |
 | Middleware async, JSON/errores tipados, límites y apagado HTTP | Sí | Controles web/API H4 |
-| CLI para proyectos HTTP Rust | Sí | Build/preview de sitios `.fox` H3 |
+| CLI para proyectos HTTP/sitios Rust | Sí en rama sin fusionar | [Build/preview confinado](sites.md) |
 | Parser `.fox`, funciones/helpers, renderizado HTML | Rama H2 experimental | [Subconjunto implementado](engine.md), no H2 completo |
 | Coherencia esquema exportado / render | Pruebas H2 dirigidas con validación draft 2020-12 independiente | [Fronteras estructurales y exclusiones semánticas](engine.md) |
 | Fuzzing del motor | [Smoke nativo acotado](fuzzing.md), tooling nightly aislado | Campañas largas y targets más amplios pendientes; sin certificación |
-| Layouts, componentes, assets y generación de sitios | No | Composición revisada H2; flujo de sitios H3 |
-| Validación HTTP, CORS, rate limiting, OpenAPI | Sin capacidades dedicadas | H4 |
-| Logging | Middleware tracing opcional | Observabilidad ampliada H4 |
-| Autenticación/autorización, adaptadores de datos | No | H5, recuperación progresiva |
-| Streaming/WebSockets, agentes/IA, caché/eventos/plugins | No | H6, contratos separados |
+| Layouts, componentes, assets y generación de sitios | H3 implementado, sin fusionar | [Composición](composition.md), [sitios](sites.md) |
+| Validación HTTP, CORS, rate limiting, OpenAPI | H4 implementado, opt-in | [Adaptadores](http-adapters.md), [controles](web-controls.md) |
+| Logging | Tracing y observaciones de transporte acotadas opt-in | [Alcance y privacidad](http-adapters.md) |
+| Autenticación/autorización, adaptadores de datos | `auth` opcional: sesiones/roles locales y SQLite | [Editor con permisos](auth.md); otros adaptadores diferidos |
+| Streaming/WebSockets | `streaming` opcional: transportes nativos acotados | [Contrato de wire/duración](realtime.md) |
+| Generación de datos IA | `ai` opcional: endpoint/modelo compatible explícitos | [Datos validados, no ejecución de fuentes generadas](ai.md) |
+| Agentes autónomos, caché/eventos/plugins | No | Integraciones H6 separadas |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
-| Sitio Next.js/Nextra | Retirado | Documentación estática bilingüe y rustdoc |
+| Sitio Next.js/Nextra | Retirado; guías/API bilingües renderizadas con Fox | [Build y publicación](sites.md) |
 
-Los ocho adaptadores de datos, seis de autenticación, paquetes de modelos,
-vectores, telemetría y serverless, caché, eventos y plugins/resiliencia
-siguen sin portarse. Un elemento del roadmap no demuestra implementación.
+Los primeros adaptadores nuevos de identidad local/SQLite y modelo compatible
+no prometen compatibilidad de API histórica. Los restantes adaptadores de
+datos/identidad/proveedor/vectores/telemetría/serverless, caché, eventos y
+plugins/resiliencia siguen sin portarse. El roadmap no demuestra implementación.
 
 ## Migrar aplicaciones HTTP
 
@@ -64,7 +67,7 @@ Los valores calculados `Input::` siguen la dirección aprobada de funciones
 restringidas; ver el [subconjunto implementado](engine.md), no solo el borrador H1.
 
 Renderizado estático y dinámico deben compartir ese contrato desde el primer
-motor. La integración HTTP y comandos de sitios llegan mediante H4/H3.
+motor. Los adaptadores HTTP y comandos de sitios están implementados en H4/H3 sin fusionar.
 
 ## Releases y mantenimiento
 

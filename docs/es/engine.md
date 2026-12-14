@@ -3,8 +3,10 @@
 [Guía](index.md) | [English](../en/engine.md)
 
 La rama de implementación H2 añade `fox_framework::template`: compilador tipado
-y renderer HTML acotado. No es un release, conformidad completa de H2,
-generador de sitios ni nueva integración HTTP. No confundir la alpha inicial
+y renderer HTML acotado. Esta guía describe el core de fuente individual,
+no un release ni conformidad completa de H2. Ver por separado los adaptadores
+implementados de [composición](composition.md), [sitios](sites.md) y
+[HTTP](http-adapters.md). No confundir la alpha inicial
 solo HTTP ni los contratos históricos H1 con esta implementación.
 
 ## Ejecutar la entrega vertical
@@ -208,7 +210,8 @@ Las plantillas generadas requieren revisión y preview aislado antes de promoci�
 No se implementan proveedores, reparación autónoma ni publicación.
 El [MVP WASM](wasm.md) tiene preview sandbox con esquema fijo, no un servicio
 general de preview para autores ni app móvil nativa.
-Siguen abiertos layouts/componentes/iteración, assets/CLI de H3,
-integración HTTP H4, campañas largas de fuzzing, revisión independiente y conformidad más amplia
+[Composición](composition.md), [comandos de sitios](sites.md) y
+[adaptadores HTTP](http-adapters.md) están implementados en la rama H3/H4 sin fusionar.
+Siguen pendientes campañas largas, revisión independiente, aceptación móvil real y conformidad más amplia
 del lenguaje/HTML. Ejecutar estos vectores históricos no demuestra H2 completo
 ni preparación para producción.

@@ -18,7 +18,7 @@ review and validate it.
 </section>
 <section class="feature-card">
 <h2>One render primitive</h2>
-<p>Compile once and render explicit data. Site and HTTP adapters remain separate work.</p>
+<p>Compile once and render explicit data. Site builds reuse the shared engine, layouts and components.</p>
 </section>
 <section class="feature-card">
 <h2>A clear AI boundary</h2>
@@ -51,8 +51,10 @@ resource limits. Start with the [branch-aware setup guide](getting-started.md).
 The engine has [executable shared contracts](engine.md#executable-shared-contracts),
 not a complete language/HTML conformance or security certification.
 
-There is **no published Rust release**, production-readiness guarantee,
-site build/preview CLI, layout/component system or model-provider integration.
+The shared H3 branch also provides experimental Site build/preview commands
+and typed layout/component composition.
+There is **no published Rust release**, production-readiness guarantee
+or model-provider integration.
 Generated templates require review and isolated preview:
 **compilation is not sanitization**.
 
@@ -63,5 +65,7 @@ Generated templates require review and isolated preview:
 - [Roadmap and open milestones](roadmap.md)
 - [Source and open pull requests](https://github.com/lnavarrocarter/fox-framework/pulls)
 
-This website uses the existing Python/rustdoc static generator, not Fox itself.
-Its later migration will be a reference-site task under H3.
+This website's bilingual guides and public API reference are compiled and
+rendered by Fox. Python prepares frozen Markdown and typed data inputs;
+structured rustdoc JSON supplies API metadata, not public HTML.
+Reading the website requires no JavaScript or WebAssembly.
