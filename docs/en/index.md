@@ -22,6 +22,7 @@ HTTP alpha implements the server and project CLI. The H2 branch adds the
 - [Configurable generation of typed AI data](ai.md)
 - [Resilience policies: timeouts, retries, circuit breakers and bulkheads](resilience.md)
 - [Telemetry: tracing conventions and OpenTelemetry](telemetry.md)
+- [SQL databases: PostgreSQL and MySQL/MariaDB](sql.md)
 - [Redis: cache, shared rate limiting and pub/sub](redis.md)
 - [Document stores: MongoDB and DynamoDB](documents.md)
 - [Real iPhone/Android acceptance artifact](mobile-acceptance.md)
