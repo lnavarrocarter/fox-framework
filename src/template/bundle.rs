@@ -675,9 +675,7 @@ impl BodyCompiler<'_> {
         }
         let mut slots = BTreeMap::new();
         let place = |slots: &mut BTreeMap<String, Nesting>, name: &str, context: Nesting| {
-            let entry = slots
-                .entry(name.to_owned())
-                .or_insert_with(Nesting::default);
+            let entry = slots.entry(name.to_owned()).or_default();
             *entry = entry.union(context);
         };
         for (index, control) in controls.iter().enumerate() {
