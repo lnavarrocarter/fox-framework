@@ -49,6 +49,13 @@ pub struct BusConfig {
     pub retry: RetryConfig,
     /// How long [`EventBus::shutdown`] waits for queues to drain, 1 ms – 1 h.
     pub shutdown_timeout: Duration,
+    /// What durable sources do with an envelope no subscriber handles.
+    /// `false` (the default): [`EventBus::deliver`] and the bus as a
+    /// [`Publisher`] fail with [`EventError::NoSubscribers`], so the outbox
+    /// retries the row and Redis Streams leaves the entry pending instead of
+    /// acknowledging a message nobody saw. `true`: such envelopes count as
+    /// handled and are dropped.
+    pub drop_unrouted: bool,
 }
 
 impl Default for BusConfig {
@@ -66,6 +73,7 @@ impl Default for BusConfig {
                 seed: None,
             },
             shutdown_timeout: Duration::from_secs(30),
+            drop_unrouted: false,
         }
     }
 }
@@ -402,13 +410,14 @@ impl EventBus {
     }
 
     /// Publish `envelope` and wait until every subscriber has handled it or
-    /// dead-lettered it. Returns how many subscribers it reached. Fails with
-    /// [`EventError::Interrupted`] if shutdown abandoned it first. Used by
-    /// durable sources (the outbox relay, Redis Streams) to acknowledge only
-    /// handled envelopes.
+    /// dead-lettered it, retries included. Returns how many subscribers it
+    /// reached. Fails with [`EventError::Interrupted`] if shutdown abandoned
+    /// it first, and with [`EventError::NoSubscribers`] when nobody handles
+    /// it (unless `drop_unrouted`). Redis Streams uses it to acknowledge only
+    /// handled entries.
     pub async fn deliver(&self, envelope: Envelope) -> Result<usize, EventError> {
         envelope.validate()?;
-        let senders = self.senders(&envelope.name)?;
+        let senders = self.routed(&envelope.name)?;
         let span = send_span(&envelope);
         async {
             let mut pending = Vec::with_capacity(senders.len());
@@ -428,6 +437,16 @@ impl EventBus {
         .instrument(span.clone())
         .await
         .inspect_err(|error: &EventError| fail(&span, error.kind()))
+    }
+
+    /// Like `senders`, failing with `NoSubscribers` when nobody handles the
+    /// event and `drop_unrouted` is off.
+    fn routed(&self, event: &str) -> Result<Vec<mpsc::Sender<Item>>, EventError> {
+        let senders = self.senders(event)?;
+        if senders.is_empty() && !self.0.config.drop_unrouted {
+            return Err(EventError::NoSubscribers);
+        }
+        Ok(senders)
     }
 
     fn senders(&self, event: &str) -> Result<Vec<mpsc::Sender<Item>>, EventError> {
@@ -477,9 +496,20 @@ impl EventBus {
 }
 
 impl Publisher for EventBus {
-    /// Waits for the handlers, like [`EventBus::deliver`].
+    /// Hands the envelope to every subscriber's queue (waiting for room) and
+    /// returns without waiting for the handlers or their retries, so a
+    /// caller's publish timeout never races handler retries. Fails with
+    /// [`EventError::NoSubscribers`] when nobody subscribes (unless
+    /// `drop_unrouted`). Once queued, the envelope lives in memory only: a
+    /// crash before the handler runs loses it, so put a durable broker such
+    /// as Redis Streams between the outbox and handlers that must survive
+    /// restarts.
     fn publish<'a>(&'a self, envelope: &'a Envelope) -> BoxFuture<'a, Result<(), EventError>> {
-        Box::pin(async move { self.deliver(envelope.clone()).await.map(drop) })
+        Box::pin(async move {
+            envelope.validate()?;
+            self.routed(&envelope.name)?;
+            self.publish_envelope(envelope.clone()).await.map(drop)
+        })
     }
 }
 

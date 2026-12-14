@@ -87,12 +87,24 @@ bus.shutdown().await?;
 | `handler_timeout` | 30 s | 1 ms – 1 h por intento |
 | `retry` | 5 intentos, 100 ms – 10 s, ×2, 120 s en total | `RetryConfig` del núcleo |
 | `shutdown_timeout` | 30 s | 1 ms – 1 h |
+| `drop_unrouted` | `false` | tratar como manejados los sobres sin suscriptores |
 
 - Cada suscriptor tiene su propia cola acotada y su worker. `publish` espera
   mientras una cola está llena; `try_publish` falla con `EventError::Full`.
 - `deliver` publica y espera a que cada suscriptor haya manejado el sobre o
-  lo haya enviado a dead letters; las fuentes duraderas lo usan para
-  confirmar solo trabajo hecho. El bus implementa `Publisher` igual.
+  lo haya enviado a dead letters (reintentos incluidos); Redis Streams lo usa
+  para confirmar solo trabajo hecho.
+- Como `Publisher` (para el relay del outbox) el bus entrega el sobre a las
+  colas de los suscriptores y vuelve sin esperar a los handlers ni a sus
+  reintentos, así el `publish_timeout` del relay nunca compite con ellos.
+  Desde ahí el sobre vive en memoria: una caída antes de que corra el
+  handler lo pierde. Si los handlers deben sobrevivir a reinicios, llevar el
+  outbox a Redis Streams y consumir desde ahí.
+- Un sobre sin suscriptores hace fallar `deliver` y el `Publisher` con
+  `EventError::NoSubscribers`, así el outbox reintenta la fila y Redis deja
+  la entrada pendiente en vez de descartarla en silencio. Con
+  `drop_unrouted: true` esos sobres cuentan como manejados. `publish` simple
+  solo devuelve 0.
 - Todo fallo (error, timeout o panic) se reintenta con backoff exponencial y
   jitter completo. Tras el último intento el sobre va al `DeadLetterSink` con
   el suscriptor, el número de intentos y el motivo (`handler_error`,
@@ -139,12 +151,18 @@ outbox.run(Arc::new(bus.clone()), shutdown_signal).await;
   existe un sobre con el mismo id: el id es la clave de idempotencia
   (`ON CONFLICT DO NOTHING` / `INSERT IGNORE`).
 - El relay reclama hasta `batch_size` filas con `SELECT … FOR UPDATE SKIP
-  LOCKED`, las publica en paralelo (cada una dentro de `publish_timeout`) y
-  las marca publicadas, todo en una transacción. Pueden correr varios relays
-  a la vez; cada uno salta las filas que tiene otro.
-- Una publicación fallida incrementa `attempts` y reprograma la fila tras un
-  backoff de `retry`; tras `retry.max_attempts` la fila queda marcada
-  `failed` con el tipo de error en `last_error`, para un operador.
+  LOCKED` en una transacción corta y las reserva durante `lease`, contando un
+  intento. Después las publica en paralelo, cada una dentro de
+  `publish_timeout`, **fuera de toda transacción**, y registra los resultados
+  en una segunda transacción corta. Pueden correr varios relays a la vez;
+  cada uno salta las filas que otro tiene bloqueadas o reservadas.
+- Un relay que muere a mitad de lote (o no puede registrar los resultados)
+  libera sus filas cuando acaba la reserva; se publican de nuevo, por eso
+  `lease` debe superar a `publish_timeout`.
+- Una publicación fallida reprograma la fila tras un backoff de `retry`;
+  agotados los `retry.max_attempts` intentos la fila queda marcada `failed`,
+  con el tipo de error en `last_error` (`timeout`, `no_subscribers`,
+  `lease_expired`, …), para un operador.
 - `pending()` cuenta las filas por publicar; `purge(older_than, limit)` borra
   filas publicadas antiguas.
 - `run` consulta su futuro de cierre entre lotes, así el lote en curso
@@ -152,10 +170,11 @@ outbox.run(Arc::new(bus.clone()), shutdown_signal).await;
 
 | Campo de `OutboxConfig` | Por defecto | Límites |
 | --- | --- | --- |
-| `table` | `fox_outbox` | `[a-z][a-z0-9_]*`, hasta 63 bytes |
+| `table` | `fox_outbox` | `[a-z][a-z0-9_]*`, hasta 48 bytes (los nombres de índice derivan de él) |
 | `batch_size` | 100 | 1 – 1.000 |
 | `poll_interval` | 500 ms | 1 ms – 1 h |
 | `publish_timeout` | 10 s | 1 ms – 1 h |
+| `lease` | 60 s | mayor que `publish_timeout`, hasta 2 h |
 | `retry` | 10 intentos, 1 s – 300 s, ×2 | `RetryConfig` del núcleo |
 
 PostgreSQL usa un índice parcial sobre las filas sin publicar; MySQL 8 y
@@ -189,7 +208,11 @@ consumer.run(shutdown_signal).await;
   `deliver` y confirma (`XACK`) solo lo manejado o enviado a dead letters. Un
   consumidor reiniciado con el mismo nombre relee primero sus entradas sin
   confirmar; las entradas inactivas más de `claim_idle` en otros
-  consumidores se reclaman (`XAUTOCLAIM`).
+  consumidores se reclaman (`XAUTOCLAIM`). Las entradas que ningún
+  suscriptor maneja quedan pendientes y se reclaman de nuevo tras
+  `claim_idle`.
+- `block` (cuánto espera una lectura) debe estar entre 1 ms y 60 s: Redis lee
+  `BLOCK 0` como "para siempre", así que el cero se rechaza.
 - La API de streams (`stream_add`, `stream_group`, `stream_consumer`) vive en
   `fox-redis`; ver [Redis](redis.md#streams).
 

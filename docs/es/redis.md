@@ -159,7 +159,8 @@ let stale = consumer.claim_stale(Duration::from_secs(60), 64).await?;
 - `stream_group` crea el grupo desde la primera entrada (y el stream si hace
   falta); un grupo existente no se toca.
 - `StreamConsumer::read` bloquea (hasta 60 s) en su propia conexión, así
-  nunca frena otros comandos. Un consumidor relee primero sus entradas sin
+  nunca frena otros comandos; un bloqueo cero vuelve al instante (sin
+  `BLOCK 0`, que Redis trataría como infinito). Un consumidor relee primero sus entradas sin
   confirmar y luego las nuevas. `ack` (`XACK`) y `claim_stale` (`XAUTOCLAIM`,
   una pasada) son idempotentes y se reintentan.
 

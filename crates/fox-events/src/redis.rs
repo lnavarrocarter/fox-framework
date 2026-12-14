@@ -142,7 +142,8 @@ pub struct StreamConsumerConfig {
     pub consumer: String,
     /// Entries read per batch, 1 – 10,000.
     pub batch_size: usize,
-    /// How long a read waits for new entries, up to 60 s.
+    /// How long a read waits for new entries: 1 ms – 60 s. Zero is rejected,
+    /// since the consumer would poll Redis in a tight loop.
     pub block: Duration,
     /// Claim entries other consumers left unacknowledged this long.
     pub claim_idle: Duration,
@@ -163,6 +164,20 @@ impl StreamConsumerConfig {
             claim_idle: Duration::from_secs(60),
             error_backoff: Duration::from_secs(1),
         }
+    }
+
+    /// Check the documented bounds.
+    pub fn validate(&self) -> Result<(), EventError> {
+        if !(1..=fox_redis::MAX_BATCH).contains(&self.batch_size) {
+            return Err(EventError::Invalid("batch_size must be 1-10000"));
+        }
+        if self.block < Duration::from_millis(1) || self.block > fox_redis::MAX_BLOCK {
+            return Err(EventError::Invalid("block must be 1 ms - 60 s"));
+        }
+        if self.error_backoff.is_zero() || self.error_backoff > Duration::from_secs(3600) {
+            return Err(EventError::Invalid("error_backoff must be 1 ms - 1 h"));
+        }
+        Ok(())
     }
 }
 
@@ -188,13 +203,7 @@ impl RedisStreamConsumer {
         bus: EventBus,
         config: StreamConsumerConfig,
     ) -> Result<Self, EventError> {
-        if !(1..=fox_redis::MAX_BATCH).contains(&config.batch_size)
-            || config.block > fox_redis::MAX_BLOCK
-            || config.error_backoff.is_zero()
-            || config.error_backoff > Duration::from_secs(3600)
-        {
-            return Err(EventError::Invalid("invalid stream consumer settings"));
-        }
+        config.validate()?;
         redis
             .stream_group(&config.stream, &config.group)
             .await
@@ -288,6 +297,28 @@ impl RedisStreamConsumer {
                     () = tokio::time::sleep(self.config.error_backoff) => {}
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consumer_settings_reject_a_zero_block() {
+        let config = StreamConsumerConfig::new("events", "billing", "b-1");
+        config.validate().unwrap();
+        for block in [
+            Duration::ZERO,
+            Duration::from_micros(500),
+            Duration::from_secs(61),
+        ] {
+            let config = StreamConsumerConfig {
+                block,
+                ..config.clone()
+            };
+            assert!(config.validate().is_err(), "{block:?}");
         }
     }
 }

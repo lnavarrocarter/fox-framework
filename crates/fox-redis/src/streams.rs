@@ -169,8 +169,8 @@ impl fmt::Debug for StreamConsumer {
 
 impl StreamConsumer {
     /// Read up to `count` entries, waiting up to `block` (at most
-    /// [`MAX_BLOCK`]) for new ones. Entries this consumer read before but
-    /// never acknowledged come first. An empty vector means nothing arrived
+    /// [`MAX_BLOCK`]; zero returns at once) for new ones. Entries this
+    /// consumer read before but never acknowledged come first. An empty vector means nothing arrived
     /// in time. Not retried: a transport failure drops the dedicated
     /// connection, and the next call reconnects.
     pub async fn read(
@@ -196,8 +196,10 @@ impl StreamConsumer {
             .arg(&self.consumer)
             .arg("COUNT")
             .arg(count);
-        if self.pending_drained {
-            command.arg("BLOCK").arg(block.as_millis() as u64);
+        // `BLOCK 0` means "wait forever" to Redis, so a zero `block` sends no
+        // BLOCK at all (return at once) and sub-millisecond waits round up.
+        if self.pending_drained && !block.is_zero() {
+            command.arg("BLOCK").arg((block.as_millis() as u64).max(1));
         }
         command.arg("STREAMS").arg(&self.key).arg(start);
         let client = self.redis.0.client.clone();

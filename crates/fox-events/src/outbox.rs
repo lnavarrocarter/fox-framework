@@ -1,11 +1,13 @@
 //! A transactional outbox over `fox-sql`: write envelopes in the same
 //! transaction as the business change, then let a relay publish them.
 //!
-//! The relay claims bounded batches with `SELECT … FOR UPDATE SKIP LOCKED`
-//! (PostgreSQL, MySQL 8, MariaDB 10.6+), so several relays can run side by
-//! side without publishing the same row at once. A row is marked published
-//! only after its publisher returned `Ok`; if the relay dies between the two,
-//! the row is published again. Delivery is therefore **at least once**:
+//! The relay claims and leases bounded batches with `SELECT … FOR UPDATE
+//! SKIP LOCKED` (PostgreSQL, MySQL 8, MariaDB 10.6+) in a short transaction,
+//! publishes outside any transaction and records outcomes in a second one,
+//! so several relays can run side by side without publishing the same row
+//! at once. A row is marked published only after its publisher returned
+//! `Ok`; if the relay dies in between, the lease ends and the row is
+//! published again. Delivery is therefore **at least once**:
 //! consumers deduplicate by [`Envelope::id`].
 //!
 //! ```no_run
@@ -52,18 +54,29 @@ use tracing::Instrument;
 /// Most rows one relay batch claims.
 pub const MAX_BATCH: usize = 1000;
 
+/// Longest outbox table name.
+pub const MAX_TABLE_BYTES: usize = 48;
+
 /// Outbox settings. [`Outbox::new`] validates them.
 #[derive(Clone, Debug)]
 pub struct OutboxConfig {
-    /// Table name: 1–63 bytes of lowercase ASCII letters, digits and `_`,
-    /// starting with a letter.
+    /// Table name: 1–48 bytes of lowercase ASCII letters, digits and `_`,
+    /// starting with a letter. The cap keeps the derived index names
+    /// (`{table}_pending_idx`, `{table}_id_key`) within MySQL's 64-character
+    /// and PostgreSQL's 63-byte identifier limits.
     pub table: String,
     /// Rows claimed per batch, 1 – [`MAX_BATCH`].
     pub batch_size: usize,
     /// Wait between polls when the outbox is empty, 1 ms – 1 h.
     pub poll_interval: Duration,
     /// Deadline of one publish, 1 ms – 1 h. A timeout counts as a failure.
+    /// Publishing happens outside any database transaction.
     pub publish_timeout: Duration,
+    /// How long a claimed row stays reserved for the relay that claimed it,
+    /// longer than `publish_timeout` and at most 2 h. A relay that dies
+    /// mid-batch releases its rows when the lease ends; each claim counts
+    /// as an attempt.
+    pub lease: Duration,
     /// Failed publishes are retried after a delay from this policy;
     /// after `max_attempts` the row is marked failed and left for an
     /// operator (`last_error` holds the error kind).
@@ -77,6 +90,7 @@ impl Default for OutboxConfig {
             batch_size: 100,
             poll_interval: Duration::from_millis(500),
             publish_timeout: Duration::from_secs(10),
+            lease: Duration::from_secs(60),
             retry: RetryConfig {
                 max_attempts: 10,
                 initial_backoff: Duration::from_secs(1),
@@ -94,14 +108,14 @@ impl OutboxConfig {
     pub fn validate(&self) -> Result<(), EventError> {
         let table = self.table.as_bytes();
         if table.is_empty()
-            || table.len() > 63
+            || table.len() > MAX_TABLE_BYTES
             || !table[0].is_ascii_lowercase()
             || !table
                 .iter()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_')
         {
             return Err(EventError::Invalid(
-                "outbox table names are 1-63 bytes of a-z, 0-9 and _, starting with a letter",
+                "outbox table names are 1-48 bytes of a-z, 0-9 and _, starting with a letter",
             ));
         }
         if !(1..=MAX_BATCH).contains(&self.batch_size) {
@@ -111,6 +125,11 @@ impl OutboxConfig {
             if duration.is_zero() || duration > Duration::from_secs(3600) {
                 return Err(EventError::Invalid("outbox durations must be 1 ms - 1 h"));
             }
+        }
+        if self.lease <= self.publish_timeout || self.lease > Duration::from_secs(7200) {
+            return Err(EventError::Invalid(
+                "lease must be longer than publish_timeout and at most 2 h",
+            ));
         }
         self.retry
             .validate()
@@ -139,6 +158,8 @@ struct Statements {
     schema: Vec<String>,
     insert: String,
     claim: String,
+    lease: String,
+    exhaust: String,
     published: String,
     retry: String,
     purge: String,
@@ -174,10 +195,14 @@ impl Statements {
                      WHERE published_at_ms IS NULL AND failed = FALSE AND available_at_ms <= ? \
                      ORDER BY seq LIMIT ? FOR UPDATE SKIP LOCKED"
                 ),
-                published: format!("UPDATE {t} SET published_at_ms = ? WHERE seq = ?"),
+                lease: format!("UPDATE {t} SET attempts = ?, available_at_ms = ? WHERE seq = ?"),
+                exhaust: format!("UPDATE {t} SET failed = TRUE, last_error = ? WHERE seq = ?"),
+                published: format!(
+                    "UPDATE {t} SET published_at_ms = ? WHERE seq = ? AND published_at_ms IS NULL"
+                ),
                 retry: format!(
-                    "UPDATE {t} SET attempts = ?, available_at_ms = ?, failed = ?, last_error = ? \
-                     WHERE seq = ?"
+                    "UPDATE {t} SET available_at_ms = ?, failed = ?, last_error = ? \
+                     WHERE seq = ? AND published_at_ms IS NULL"
                 ),
                 purge: format!(
                     "DELETE FROM {t} WHERE published_at_ms IS NOT NULL AND published_at_ms < ? \
@@ -218,10 +243,14 @@ impl Statements {
                      WHERE published_at_ms IS NULL AND NOT failed AND available_at_ms <= $1 \
                      ORDER BY seq LIMIT $2 FOR UPDATE SKIP LOCKED"
                 ),
-                published: format!("UPDATE {t} SET published_at_ms = $1 WHERE seq = $2"),
+                lease: format!("UPDATE {t} SET attempts = $1, available_at_ms = $2 WHERE seq = $3"),
+                exhaust: format!("UPDATE {t} SET failed = TRUE, last_error = $1 WHERE seq = $2"),
+                published: format!(
+                    "UPDATE {t} SET published_at_ms = $1 WHERE seq = $2 AND published_at_ms IS NULL"
+                ),
                 retry: format!(
-                    "UPDATE {t} SET attempts = $1, available_at_ms = $2, failed = $3, \
-                     last_error = $4 WHERE seq = $5"
+                    "UPDATE {t} SET available_at_ms = $1, failed = $2, last_error = $3 \
+                     WHERE seq = $4 AND published_at_ms IS NULL"
                 ),
                 purge: format!(
                     "DELETE FROM {t} WHERE seq IN (SELECT seq FROM {t} \
@@ -292,6 +321,9 @@ impl<D: Driver> Outbox<D> {
 }
 
 type Row = (i64, String, String, i32, String, i64, i32);
+
+/// A leased row after publishing: sequence, attempts so far, outcome.
+type Outcome = (i64, i32, Result<(), &'static str>);
 
 fn too_long() -> SqlError {
     SqlError::Invalid {
@@ -370,9 +402,13 @@ macro_rules! dialect {
                     .await
             }
 
-            /// Claim one batch, publish it through `publisher` and record
-            /// the outcome, in one transaction. Rows locked by another relay
-            /// are skipped.
+            /// Relay one batch: claim and lease up to `batch_size` rows in a
+            /// short transaction (`FOR UPDATE SKIP LOCKED`, so concurrent
+            /// relays take different rows), publish them through `publisher`
+            /// outside any transaction, then record the outcomes in a second
+            /// short transaction. If the relay dies or the second
+            /// transaction fails, the rows become claimable again when their
+            /// lease ends, and are published again (at least once).
             pub async fn relay_once(
                 &self,
                 publisher: Arc<dyn Publisher>,
@@ -390,14 +426,7 @@ macro_rules! dialect {
                     error.type = tracing::field::Empty,
                     otel.status_code = tracing::field::Empty,
                 );
-                let this = self.clone();
-                let outcome = self
-                    .db
-                    .transaction("outbox_relay", move |tx| {
-                        Box::pin(async move { this.relay_batch(tx, publisher).await })
-                    })
-                    .instrument(span.clone())
-                    .await;
+                let outcome = self.relay(publisher).instrument(span.clone()).await;
                 match &outcome {
                     Ok(report) => {
                         span.record("messaging.batch.message_count", report.claimed);
@@ -410,11 +439,52 @@ macro_rules! dialect {
                 outcome
             }
 
-            async fn relay_batch(
+            async fn relay(&self, publisher: Arc<dyn Publisher>) -> Result<RelayReport, SqlError> {
+                let this = self.clone();
+                let (mut report, leased) = self
+                    .db
+                    .transaction("outbox_claim", move |tx| {
+                        Box::pin(async move { this.claim(tx).await })
+                    })
+                    .await?;
+                if leased.is_empty() {
+                    return Ok(report);
+                }
+                let timeout = self.config.publish_timeout;
+                let outcomes: Vec<Outcome> =
+                    futures_util::future::join_all(leased.into_iter().map(|(seq, attempts, envelope)| {
+                        let publisher = publisher.clone();
+                        async move {
+                            let outcome =
+                                match tokio::time::timeout(timeout, publisher.publish(&envelope)).await {
+                                    Ok(Ok(())) => Ok(()),
+                                    Ok(Err(error)) => Err(error.kind()),
+                                    Err(_) => Err("timeout"),
+                                };
+                            (seq, attempts, outcome)
+                        }
+                    }))
+                    .await;
+                let this = self.clone();
+                let recorded = self
+                    .db
+                    .transaction("outbox_record", move |tx| {
+                        Box::pin(async move { this.record(tx, outcomes).await })
+                    })
+                    .await?;
+                report.published = recorded.published;
+                report.retried = recorded.retried;
+                report.failed += recorded.failed;
+                Ok(report)
+            }
+
+            /// Lock a batch, lease the publishable rows (counting an attempt)
+            /// and fail the ones that are unreadable or whose earlier leases
+            /// used up every attempt.
+            async fn claim(
                 &self,
                 tx: &mut sqlx::Transaction<'static, $driver>,
-                publisher: Arc<dyn Publisher>,
-            ) -> Result<RelayReport, SqlError> {
+            ) -> Result<(RelayReport, Vec<(i64, i32, Envelope)>), SqlError> {
                 let now = now_ms();
                 let rows: Vec<Row> = sqlx::query_as(sqlx::AssertSqlSafe(self.sql.claim.as_str()))
                     .bind(i64_ms(now))
@@ -425,35 +495,61 @@ macro_rules! dialect {
                     claimed: rows.len(),
                     ..RelayReport::default()
                 };
-                let timeout = self.config.publish_timeout;
-                let attempts = futures_util::future::join_all(rows.into_iter().map(|row| {
-                    let publisher = publisher.clone();
-                    async move {
-                        let (seq, id, name, version, payload, occurred_at_ms, attempts) = row;
-                        let envelope = serde_json::from_str(&payload).ok().map(|payload| Envelope {
-                            id,
-                            name,
-                            version: u32::try_from(version).unwrap_or(0),
-                            occurred_at_ms: u64::try_from(occurred_at_ms).unwrap_or(0),
-                            payload,
-                        });
-                        let outcome = match envelope {
-                            None => Err("unreadable"),
-                            Some(envelope) => {
-                                match tokio::time::timeout(timeout, publisher.publish(&envelope))
-                                    .await
-                                {
-                                    Ok(Ok(())) => Ok(()),
-                                    Ok(Err(error)) => Err(error.kind()),
-                                    Err(_) => Err("timeout"),
-                                }
-                            }
-                        };
-                        (seq, attempts, outcome)
+                let mut leased = Vec::with_capacity(rows.len());
+                let lease_until = i64_ms(now.saturating_add(self.config.lease.as_millis() as u64));
+                for (seq, id, name, version, payload, occurred_at_ms, attempts) in rows {
+                    let envelope = serde_json::from_str(&payload).ok().map(|payload| Envelope {
+                        id,
+                        name,
+                        version: u32::try_from(version).unwrap_or(0),
+                        occurred_at_ms: u64::try_from(occurred_at_ms).unwrap_or(0),
+                        payload,
+                    });
+                    let used_up =
+                        u32::try_from(attempts).unwrap_or(u32::MAX) >= self.config.retry.max_attempts;
+                    let failure = match &envelope {
+                        None => Some("unreadable"),
+                        Some(_) if used_up => Some("lease_expired"),
+                        Some(_) => None,
+                    };
+                    if let Some(kind) = failure {
+                        sqlx::query(sqlx::AssertSqlSafe(self.sql.exhaust.as_str()))
+                            .bind(kind)
+                            .bind(seq)
+                            .execute(&mut **tx)
+                            .await?;
+                        tracing::warn!(
+                            target: TARGET,
+                            error_type = kind,
+                            attempts,
+                            "outbox row failed permanently"
+                        );
+                        report.failed += 1;
+                        continue;
                     }
-                }))
-                .await;
-                for (seq, attempts, outcome) in attempts {
+                    let attempts = attempts.saturating_add(1);
+                    sqlx::query(sqlx::AssertSqlSafe(self.sql.lease.as_str()))
+                        .bind(attempts)
+                        .bind(lease_until)
+                        .bind(seq)
+                        .execute(&mut **tx)
+                        .await?;
+                    if let Some(envelope) = envelope {
+                        leased.push((seq, attempts, envelope));
+                    }
+                }
+                Ok((report, leased))
+            }
+
+            /// Mark published rows done; schedule failed ones after a
+            /// backoff, or fail them once their attempts are used up.
+            async fn record(
+                &self,
+                tx: &mut sqlx::Transaction<'static, $driver>,
+                outcomes: Vec<Outcome>,
+            ) -> Result<RelayReport, SqlError> {
+                let mut report = RelayReport::default();
+                for (seq, attempts, outcome) in outcomes {
                     match outcome {
                         Ok(()) => {
                             sqlx::query(sqlx::AssertSqlSafe(self.sql.published.as_str()))
@@ -464,15 +560,10 @@ macro_rules! dialect {
                             report.published += 1;
                         }
                         Err(kind) => {
-                            let attempts = attempts.saturating_add(1);
-                            let exhausted = kind == "unreadable"
-                                || u32::try_from(attempts).unwrap_or(u32::MAX)
-                                    >= self.config.retry.max_attempts;
-                            let delay = self
-                                .backoff
-                                .delay(u32::try_from(attempts).unwrap_or(u32::MAX));
+                            let attempts = u32::try_from(attempts).unwrap_or(u32::MAX);
+                            let exhausted = attempts >= self.config.retry.max_attempts;
+                            let delay = self.backoff.delay(attempts);
                             sqlx::query(sqlx::AssertSqlSafe(self.sql.retry.as_str()))
-                                .bind(attempts)
                                 .bind(i64_ms(now_ms().saturating_add(delay.as_millis() as u64)))
                                 .bind(exhausted)
                                 .bind(kind)
@@ -547,18 +638,34 @@ mod tests {
     #[test]
     fn config_is_validated() {
         OutboxConfig::default().validate().unwrap();
-        for table in ["", "Outbox", "1box", "out-box", &"a".repeat(64)] {
+        for table in ["", "Outbox", "1box", "out-box", &"a".repeat(49)] {
             let config = OutboxConfig {
                 table: table.to_owned(),
                 ..OutboxConfig::default()
             };
             assert!(config.validate().is_err(), "{table}");
         }
-        let config = OutboxConfig {
-            batch_size: 0,
+        let longest = OutboxConfig {
+            table: "a".repeat(MAX_TABLE_BYTES),
             ..OutboxConfig::default()
         };
-        assert!(config.validate().is_err());
+        longest.validate().unwrap();
+        // Derived index names stay within MySQL's 64-character limit.
+        let my = Statements::new("mysql", &longest.table);
+        assert!(my.schema[0].contains(&format!("{}_pending_idx", longest.table)));
+        assert!(format!("{}_pending_idx", longest.table).len() <= 63);
+        for config in [
+            OutboxConfig {
+                batch_size: 0,
+                ..OutboxConfig::default()
+            },
+            OutboxConfig {
+                lease: Duration::from_secs(10),
+                ..OutboxConfig::default()
+            },
+        ] {
+            assert!(config.validate().is_err());
+        }
     }
 
     #[test]

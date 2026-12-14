@@ -129,3 +129,34 @@ async fn unacknowledged_entries_are_claimed_by_another_consumer() {
     assert_eq!(healthy.poll_once().await.unwrap(), 1);
     assert_eq!(*seen.lock().unwrap(), [9]);
 }
+
+#[tokio::test]
+async fn entries_nobody_subscribes_to_stay_pending() {
+    let Some(redis) = redis("unrouted").await else {
+        return;
+    };
+    let publisher = RedisStreamPublisher::new(redis.clone(), "events", 1000).unwrap();
+    // This instance has no subscriber for the event yet.
+    let empty = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
+    let mut early = RedisStreamConsumer::new(redis.clone(), empty, settings("a"))
+        .await
+        .unwrap();
+    publisher
+        .publish(&Envelope::new(&OrderPlaced { id: 5 }).unwrap())
+        .await
+        .unwrap();
+    let mut acked = 0;
+    for _ in 0..3 {
+        acked += early.poll_once().await.unwrap();
+    }
+    assert_eq!(acked, 0, "an unrouted entry must not be acknowledged");
+
+    // A consumer that handles it claims the pending entry later.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let mut ready = RedisStreamConsumer::new(redis, bus(seen.clone()), settings("b"))
+        .await
+        .unwrap();
+    assert_eq!(ready.poll_once().await.unwrap(), 1);
+    assert_eq!(*seen.lock().unwrap(), [5]);
+}

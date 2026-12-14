@@ -86,12 +86,24 @@ bus.shutdown().await?;
 | `handler_timeout` | 30 s | 1 ms – 1 h per attempt |
 | `retry` | 5 attempts, 100 ms – 10 s, ×2, 120 s total | core `RetryConfig` |
 | `shutdown_timeout` | 30 s | 1 ms – 1 h |
+| `drop_unrouted` | `false` | treat envelopes nobody subscribes to as handled |
 
 - Each subscriber has its own bounded queue and worker. `publish` waits while
   a queue is full; `try_publish` fails with `EventError::Full` instead.
 - `deliver` publishes and waits until every subscriber handled the envelope
-  or dead-lettered it; durable sources use it to acknowledge only handled
-  work. The bus implements `Publisher` the same way.
+  or dead-lettered it (retries included); Redis Streams uses it to
+  acknowledge only handled work.
+- As a `Publisher` (for the outbox relay) the bus hands the envelope to the
+  subscriber queues and returns without waiting for handlers or their
+  retries, so the relay's `publish_timeout` never races them. From then on
+  the envelope lives in memory: a crash before the handler runs loses it.
+  When handlers must survive restarts, relay the outbox to Redis Streams and
+  consume from there.
+- An envelope nobody subscribes to fails `deliver` and the `Publisher` with
+  `EventError::NoSubscribers`, so the outbox retries the row and Redis
+  leaves the entry pending instead of silently dropping it. Set
+  `drop_unrouted: true` to accept such envelopes as handled. Plain `publish`
+  just returns 0.
 - Every failure (error, timeout or panic) is retried with exponential backoff
   and full jitter. After the last attempt the envelope goes to the
   `DeadLetterSink` with the subscriber, attempt count and reason
@@ -138,12 +150,18 @@ outbox.run(Arc::new(bus.clone()), shutdown_signal).await;
   an envelope with the same id already exists: the id is the idempotency key
   (`ON CONFLICT DO NOTHING` / `INSERT IGNORE`).
 - The relay claims up to `batch_size` rows with `SELECT … FOR UPDATE SKIP
-  LOCKED`, publishes them concurrently (each within `publish_timeout`) and
-  marks them published, all in one transaction. Several relays can run at
-  once; each skips rows another one holds.
-- A failed publish increments `attempts` and schedules the row after a
-  backoff from `retry`; after `retry.max_attempts` the row is marked `failed`
-  with the error kind in `last_error` and left for an operator.
+  LOCKED` in a short transaction and leases them for `lease`, counting an
+  attempt. It then publishes them concurrently, each within
+  `publish_timeout`, **outside any transaction**, and records the outcomes
+  in a second short transaction. Several relays can run at once; each skips
+  rows another one holds or leased.
+- A relay that dies mid-batch (or cannot record its outcomes) releases its
+  rows when the lease ends; they are published again, which is why the
+  lease must exceed `publish_timeout`.
+- A failed publish schedules the row after a backoff from `retry`; once
+  `retry.max_attempts` attempts are used up the row is marked `failed`, with
+  the error kind in `last_error` (`timeout`, `no_subscribers`,
+  `lease_expired`, …), and left for an operator.
 - `pending()` counts rows still to publish; `purge(older_than, limit)`
   deletes old published rows.
 - `run` checks its shutdown future between batches, so the batch in
@@ -151,10 +169,11 @@ outbox.run(Arc::new(bus.clone()), shutdown_signal).await;
 
 | `OutboxConfig` field | Default | Bounds |
 | --- | --- | --- |
-| `table` | `fox_outbox` | `[a-z][a-z0-9_]*`, up to 63 bytes |
+| `table` | `fox_outbox` | `[a-z][a-z0-9_]*`, up to 48 bytes (index names derive from it) |
 | `batch_size` | 100 | 1 – 1,000 |
 | `poll_interval` | 500 ms | 1 ms – 1 h |
 | `publish_timeout` | 10 s | 1 ms – 1 h |
+| `lease` | 60 s | longer than `publish_timeout`, up to 2 h |
 | `retry` | 10 attempts, 1 s – 300 s, ×2 | core `RetryConfig` |
 
 PostgreSQL uses a partial index on unpublished rows; MySQL 8 and MariaDB
@@ -187,7 +206,10 @@ consumer.run(shutdown_signal).await;
   `deliver` and acknowledges (`XACK`) only what was handled or
   dead-lettered. A restarted consumer with the same name first re-reads its
   own unacknowledged entries; entries idle longer than `claim_idle` in other
-  consumers are claimed (`XAUTOCLAIM`).
+  consumers are claimed (`XAUTOCLAIM`). Entries no subscriber handles are
+  left pending and claimed again after `claim_idle`.
+- `block` (how long a read waits) must be 1 ms – 60 s: Redis reads
+  `BLOCK 0` as "forever", so zero is rejected.
 - The stream API (`stream_add`, `stream_group`, `stream_consumer`) lives in
   `fox-redis`; see [Redis](redis.md#streams).
 

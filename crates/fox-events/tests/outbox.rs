@@ -28,12 +28,13 @@ impl Event for OrderPlaced {
     const VERSION: u32 = 1;
 }
 
-/// Records what it publishes; can be told to fail or to be slow.
+/// Records what it publishes; can be told to fail, to be slow or to hang.
 #[derive(Default)]
 struct Recorder {
     seen: Mutex<Vec<Envelope>>,
     failing: AtomicBool,
     slow: AtomicBool,
+    hanging: AtomicBool,
 }
 
 impl Publisher for Recorder {
@@ -41,6 +42,9 @@ impl Publisher for Recorder {
         Box::pin(async move {
             if self.slow.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            if self.hanging.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
             }
             if self.failing.load(Ordering::SeqCst) {
                 return Err(EventError::Backend("broker down".into()));
@@ -61,6 +65,7 @@ fn table(test: &str) -> OutboxConfig {
         batch_size: 10,
         poll_interval: Duration::from_millis(20),
         publish_timeout: Duration::from_secs(2),
+        lease: Duration::from_secs(3),
         retry: RetryConfig {
             max_attempts: 2,
             initial_backoff: Duration::from_millis(1),
@@ -124,8 +129,14 @@ macro_rules! suite {
             }
 
             async fn setup(test: &str) -> Option<(Database<$driver>, Outbox<$driver>)> {
+                setup_with(table(test)).await
+            }
+
+            async fn setup_with(
+                config: OutboxConfig,
+            ) -> Option<(Database<$driver>, Outbox<$driver>)> {
                 let db = database().await?;
-                let outbox = Outbox::new(db.clone(), table(test)).unwrap();
+                let outbox = Outbox::new(db.clone(), config).unwrap();
                 outbox.install().await.unwrap();
                 // Installing twice is harmless.
                 outbox.install().await.unwrap();
@@ -218,6 +229,100 @@ macro_rules! suite {
                 );
                 assert_eq!(outbox.pending().await.unwrap(), 0);
                 assert!(recorder.seen.lock().unwrap().is_empty());
+            }
+
+            #[tokio::test]
+            async fn hanging_publishers_time_out_outside_the_transaction_and_fail() {
+                let Some((db, outbox)) = setup_with(OutboxConfig {
+                    publish_timeout: Duration::from_millis(150),
+                    lease: Duration::from_millis(400),
+                    ..table("hang")
+                })
+                .await
+                else {
+                    return;
+                };
+                place(
+                    &db,
+                    &outbox,
+                    Envelope::new(&OrderPlaced { id: 1 }).unwrap(),
+                    true,
+                )
+                .await
+                .unwrap();
+                let recorder = Arc::new(Recorder::default());
+                recorder.hanging.store(true, Ordering::SeqCst);
+                // Each attempt ends at publish_timeout, its outcome is
+                // recorded, and the second attempt fails the row for good.
+                let started = std::time::Instant::now();
+                let report = outbox.relay_once(recorder.clone()).await.unwrap();
+                assert_eq!((report.retried, report.failed), (1, 0));
+                assert!(started.elapsed() < Duration::from_secs(2));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                let report = outbox.relay_once(recorder.clone()).await.unwrap();
+                assert_eq!((report.retried, report.failed), (0, 1));
+                assert_eq!(outbox.pending().await.unwrap(), 0);
+            }
+
+            #[tokio::test]
+            async fn a_crashed_relay_releases_its_rows_when_the_lease_ends() {
+                let Some((db, outbox)) = setup_with(OutboxConfig {
+                    publish_timeout: Duration::from_secs(1),
+                    lease: Duration::from_millis(1500),
+                    ..table("lease")
+                })
+                .await
+                else {
+                    return;
+                };
+                place(
+                    &db,
+                    &outbox,
+                    Envelope::new(&OrderPlaced { id: 1 }).unwrap(),
+                    true,
+                )
+                .await
+                .unwrap();
+                // The first relay claims the row and dies while publishing.
+                let stuck = Arc::new(Recorder::default());
+                stuck.hanging.store(true, Ordering::SeqCst);
+                let crashed = tokio::spawn({
+                    let outbox = outbox.clone();
+                    async move { outbox.relay_once(stuck).await }
+                });
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                crashed.abort();
+                // While leased, nobody else publishes it.
+                let recorder = Arc::new(Recorder::default());
+                assert_eq!(
+                    outbox.relay_once(recorder.clone()).await.unwrap().claimed,
+                    0
+                );
+                tokio::time::sleep(Duration::from_millis(1400)).await;
+                let report = outbox.relay_once(recorder.clone()).await.unwrap();
+                assert_eq!(report.published, 1);
+                assert_eq!(recorder.seen.lock().unwrap().len(), 1);
+            }
+
+            #[tokio::test]
+            async fn envelopes_without_subscribers_are_retried_not_marked_published() {
+                let Some((db, outbox)) = setup("unrouted").await else {
+                    return;
+                };
+                place(
+                    &db,
+                    &outbox,
+                    Envelope::new(&OrderPlaced { id: 1 }).unwrap(),
+                    true,
+                )
+                .await
+                .unwrap();
+                let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8)))
+                    .unwrap();
+                let report = outbox.relay_once(Arc::new(bus.clone())).await.unwrap();
+                assert_eq!((report.published, report.retried), (0, 1));
+                assert_eq!(outbox.pending().await.unwrap(), 1);
+                bus.shutdown().await.unwrap();
             }
 
             #[tokio::test]

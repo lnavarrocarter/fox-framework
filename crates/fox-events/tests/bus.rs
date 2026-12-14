@@ -46,6 +46,7 @@ fn config(attempts: u32) -> BusConfig {
             seed: Some(7),
         },
         shutdown_timeout: Duration::from_secs(5),
+        drop_unrouted: false,
     }
 }
 
@@ -87,21 +88,69 @@ async fn every_subscriber_receives_typed_events_and_deliver_waits() {
     handled.sort();
     assert_eq!(handled, [("billing", 1), ("email", 1)]);
 
-    // The bus is also a Publisher (for the outbox relay), waiting for handlers.
+    // The bus is also a Publisher (for the outbox relay): it hands off.
     let envelope = Envelope::new(&OrderPlaced { id: 2 }).unwrap();
     Publisher::publish(&bus, &envelope).await.unwrap();
-    assert_eq!(seen.lock().unwrap().len(), 4);
 
-    // No subscriber for this event: nothing to do.
-    #[derive(Serialize, Deserialize)]
-    struct Unheard;
-    impl Event for Unheard {
-        const NAME: &'static str = "nobody.listens";
-        const VERSION: u32 = 1;
-    }
+    // Nobody subscribes to this event: a plain publish reaches 0
+    // subscribers, but durable paths must not treat it as delivered.
+    let unheard = Envelope::new(&Unheard).unwrap();
     assert_eq!(bus.publish(&Unheard).await.unwrap(), 0);
+    assert!(matches!(
+        bus.deliver(unheard.clone()).await,
+        Err(EventError::NoSubscribers)
+    ));
+    assert!(matches!(
+        Publisher::publish(&bus, &unheard).await,
+        Err(EventError::NoSubscribers)
+    ));
     bus.shutdown().await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 4);
     assert!(letters.is_empty());
+
+    // Opting out drops unrouted envelopes as handled.
+    let dropping = EventBus::new(
+        BusConfig {
+            drop_unrouted: true,
+            ..config(1)
+        },
+        letters.clone(),
+    )
+    .unwrap();
+    assert_eq!(dropping.deliver(unheard.clone()).await.unwrap(), 0);
+    Publisher::publish(&dropping, &unheard).await.unwrap();
+}
+
+#[derive(Serialize, Deserialize)]
+struct Unheard;
+
+impl Event for Unheard {
+    const NAME: &'static str = "nobody.listens";
+    const VERSION: u32 = 1;
+}
+
+#[tokio::test]
+async fn the_bus_as_publisher_does_not_wait_for_handler_retries() {
+    // Each attempt times out after 200 ms and three are allowed: waiting for
+    // them would take over half a second.
+    let (bus, letters) = bus(3);
+    bus.subscribe("slow", |_: OrderPlaced, _| async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        Ok(())
+    })
+    .unwrap();
+    let envelope = Envelope::new(&OrderPlaced { id: 1 }).unwrap();
+    let started = std::time::Instant::now();
+    timeout(
+        Duration::from_millis(100),
+        Publisher::publish(&bus, &envelope),
+    )
+    .await
+    .expect("publishing must not wait for the handler")
+    .unwrap();
+    assert!(started.elapsed() < Duration::from_millis(100));
+    bus.shutdown().await.unwrap();
+    assert_eq!(letters.take()[0].reason, "timeout");
 }
 
 #[tokio::test]

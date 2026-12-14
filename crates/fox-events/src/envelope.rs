@@ -158,6 +158,9 @@ pub enum EventError {
     ShutdownTimeout,
     /// A delivery was interrupted before every handler finished.
     Interrupted,
+    /// No subscriber handles this event, so a durable source must not
+    /// consider it delivered (see `BusConfig::drop_unrouted`).
+    NoSubscribers,
     /// A broker or database operation failed.
     Backend(Box<dyn StdError + Send + Sync>),
 }
@@ -172,6 +175,7 @@ impl fmt::Display for EventError {
             Self::Full => f.write_str("subscriber queue is full"),
             Self::ShutdownTimeout => f.write_str("event bus did not drain before the timeout"),
             Self::Interrupted => f.write_str("event delivery was interrupted"),
+            Self::NoSubscribers => f.write_str("no subscriber handles this event"),
             Self::Backend(error) => write!(f, "event backend failed: {error}"),
         }
     }
@@ -198,6 +202,7 @@ impl EventError {
             Self::Full => "full",
             Self::ShutdownTimeout => "shutdown_timeout",
             Self::Interrupted => "interrupted",
+            Self::NoSubscribers => "no_subscribers",
             Self::Backend(_) => "backend",
         }
     }

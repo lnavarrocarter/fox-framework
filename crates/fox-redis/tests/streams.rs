@@ -96,6 +96,17 @@ async fn streams_redeliver_pending_entries_and_claim_stale_ones() {
             .unwrap()
             .is_empty()
     );
+    // A zero (or sub-millisecond) block returns at once instead of sending
+    // `BLOCK 0`, which Redis treats as "wait forever".
+    for block in [Duration::ZERO, Duration::from_micros(100)] {
+        let started = std::time::Instant::now();
+        let read = tokio::time::timeout(Duration::from_secs(3), restarted.read(1, block))
+            .await
+            .expect("a zero block must not wait forever")
+            .unwrap();
+        assert!(read.is_empty());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
     assert!(matches!(
         redis.stream_add("orders", &[], 10).await,
         Err(RedisError::Config(_))
