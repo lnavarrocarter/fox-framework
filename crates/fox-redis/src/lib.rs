@@ -49,6 +49,12 @@ use std::{
 use tokio::sync::{mpsc, watch};
 use tracing::Instrument;
 
+#[cfg(feature = "rooms")]
+mod rooms;
+
+#[cfg(feature = "rooms")]
+pub use rooms::RedisRoomBackplane;
+
 /// `tracing` target of every span and event emitted by this crate.
 pub const TARGET: &str = "fox::redis";
 

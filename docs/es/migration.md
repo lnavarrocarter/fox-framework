@@ -26,7 +26,7 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Validación HTTP, CORS, rate limiting, OpenAPI | H4 implementado, opt-in | [Adaptadores](http-adapters.md), [controles](web-controls.md) |
 | Logging, trazas y métricas | Span `http.request` con convenciones OTel y contexto W3C; crate `fox-otel` exporta trazas, métricas RED y logs por OTLP/HTTP y Prometheus opcional | [Telemetría](telemetry.md), [alcance y privacidad](http-adapters.md) |
 | Autenticación/autorización, adaptadores de datos | `auth` opcional: sesiones/roles locales y SQLite | [Editor con permisos](auth.md); otros adaptadores diferidos |
-| Streaming/WebSockets | `streaming` opcional: transportes nativos acotados | [Contrato de wire/duración](realtime.md) |
+| Streaming/WebSockets | `streaming` opcional: transportes nativos acotados, salas con presencia y backplane enchufable (Redis en `fox-redis`) | [Contrato de wire/duración](realtime.md), [salas](rooms.md) |
 | Health checks y readiness | `health` opcional: `/healthz`, `/readyz`, checks acotados y drenaje | [Salud](health.md); resiliencia y OpenTelemetry en H8 |
 | Generación de datos IA | `ai` opcional: endpoint/modelo compatible explícitos | [Datos validados, no ejecución de fuentes generadas](ai.md) |
 | Resiliencia (reintentos, circuit breaker, bulkheads) | `resilience` opcional: políticas componibles sin servidor | [Políticas y eventos](resilience.md); adaptadores H9–H11 |

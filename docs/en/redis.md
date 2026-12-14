@@ -11,8 +11,8 @@ the [adapter ADR](adapters.md).
 - a typed JSON **cache** with TTLs;
 - a **shared quota store** for the core peer-IP [rate limiter](web-controls.md),
   so several processes enforce one quota;
-- bounded **pub/sub**, the base for events and socket rooms in H11
-  ([#114](https://github.com/lnavarrocarter/fox-framework/issues/114)).
+- bounded **pub/sub**, plus a reconnecting backplane for socket
+  [rooms](rooms.md) (feature `rooms`).
 
 Auth sessions still live in SQLite: making them pluggable is
 [#124](https://github.com/lnavarrocarter/fox-framework/issues/124).
@@ -131,7 +131,8 @@ while let Some(message) = subscription.recv().await {
 - The subscription owns its connection, so it keeps working after the client
   that created it is dropped. It ends (`recv` returns `None`) when its
   connection drops or `close()` is called on that client. Resubscribe to
-  continue.
+  continue; the rooms backplane (`RedisRoomBackplane`, feature `rooms`) does
+  so on its own, with backoff — see [rooms](rooms.md).
 
 ## Resilience, telemetry and health
 

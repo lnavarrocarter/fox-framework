@@ -5,7 +5,9 @@ Redis for [Fox](https://github.com/lnavarrocarter/fox-framework) applications:
 - a typed JSON cache with TTLs;
 - a shared `QuotaStore` for the core peer-IP `RateLimiter` (one atomic Lua
   token bucket per IP, on the Redis server clock);
-- bounded pub/sub with drop counting;
+- bounded pub/sub with drop counting, and (feature `rooms`) a
+  `RedisRoomBackplane` for the core socket rooms that resubscribes with
+  backoff after connection drops;
 - a `PING` readiness check, core resilience policies on every command and
   `db.redis` tracing spans without keys or values.
 

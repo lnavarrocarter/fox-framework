@@ -96,6 +96,10 @@ name = "http"
 required-features = ["server"]
 
 [[test]]
+name = "rooms"
+required-features = ["streaming"]
+
+[[test]]
 name = "health"
 required-features = ["health"]
 

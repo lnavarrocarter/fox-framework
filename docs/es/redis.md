@@ -11,8 +11,8 @@
 - una **caché** JSON tipada con TTL;
 - un **almacén de cuotas compartido** para el [rate limiter](web-controls.md)
   por IP del núcleo, para que varios procesos apliquen una sola cuota;
-- **pub/sub** acotado, la base de los eventos y las salas de sockets de H11
-  ([#114](https://github.com/lnavarrocarter/fox-framework/issues/114)).
+- **pub/sub** acotado, más un backplane con reconexión para las
+  [salas](rooms.md) de sockets (feature `rooms`).
 
 Las sesiones de `auth` siguen en SQLite: hacerlas intercambiables es
 [#124](https://github.com/lnavarrocarter/fox-framework/issues/124).
@@ -132,7 +132,8 @@ while let Some(message) = subscription.recv().await {
 - La suscripción es dueña de su conexión, así que sigue funcionando aunque se
   suelte el cliente que la creó. Termina (`recv` devuelve `None`) cuando se cae
   su conexión o se llama a `close()` en ese cliente. Hay que volver a
-  suscribirse para seguir.
+  suscribirse para seguir; el backplane de salas (`RedisRoomBackplane`,
+  feature `rooms`) lo hace solo, con backoff: ver [salas](rooms.md).
 
 ## Resiliencia, telemetría y salud
 

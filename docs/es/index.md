@@ -18,6 +18,7 @@ La alpha HTTP implementa el servidor y CLI Rust. La rama H2 añade el
 - [Snapshots estáticos, CORS y cuotas acotadas](web-controls.md)
 - [Identidad SQLite, sesiones y editor con permisos](auth.md)
 - [SSE y WebSockets acotados](realtime.md)
+- [Salas, difusión y presencia sobre sockets](rooms.md)
 - [Salud: liveness y readiness](health.md)
 - [Generación configurable de datos IA tipados](ai.md)
 - [Proveedores de modelos: Anthropic, Ollama, GitHub Models y compatibles con OpenAI](models.md)
