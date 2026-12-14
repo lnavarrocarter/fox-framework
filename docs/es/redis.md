@@ -12,7 +12,9 @@
 - un **almacén de cuotas compartido** para el [rate limiter](web-controls.md)
   por IP del núcleo, para que varios procesos apliquen una sola cuota;
 - **pub/sub** acotado, más un backplane con reconexión para las
-  [salas](rooms.md) de sockets (feature `rooms`).
+  [salas](rooms.md) de sockets (feature `rooms`);
+- **streams** con grupos de consumidores, usados por el broker de
+  [eventos](events.md).
 
 Las sesiones de `auth` siguen en SQLite: hacerlas intercambiables es
 [#124](https://github.com/lnavarrocarter/fox-framework/issues/124).
@@ -126,7 +128,8 @@ while let Some(message) = subscription.recv().await {
   mensajes esperan en memoria; si el buffer está lleno, o un payload supera
   `max_value_bytes`, el mensaje se descarta y se cuenta en
   `Subscription::dropped()`. El pub/sub de Redis no garantiza entrega: la
-  entrega duradera corresponde al bus de eventos de H11.
+  entrega duradera corresponde a los [streams](#streams) y al
+  [bus de eventos](events.md).
 - `publish` nunca se reintenta, así que cada llamada envía el mensaje como
   mucho una vez, y devuelve cuántos suscriptores lo recibieron.
 - La suscripción es dueña de su conexión, así que sigue funcionando aunque se
@@ -134,6 +137,31 @@ while let Some(message) = subscription.recv().await {
   su conexión o se llama a `close()` en ese cliente. Hay que volver a
   suscribirse para seguir; el backplane de salas (`RedisRoomBackplane`,
   feature `rooms`) lo hace solo, con backoff: ver [salas](rooms.md).
+
+## Streams
+
+Redis Streams con grupos de consumidores, la contraparte duradera del pub/sub
+y el transporte del broker de [eventos](events.md):
+
+```rust
+redis.stream_group("orders", "billing").await?;
+redis.stream_add("orders", &[("id", b"7".as_slice())], 100_000).await?;
+let mut consumer = redis.stream_consumer("orders", "billing", "billing-1")?;
+let entries = consumer.read(64, Duration::from_secs(5)).await?;
+let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+consumer.ack(&ids).await?;
+let stale = consumer.claim_stale(Duration::from_secs(60), 64).await?;
+```
+
+- Los streams se guardan como `{key_prefix}st:{nombre}`. `stream_add`
+  (`XADD` con `MAXLEN ~`) nunca se reintenta; dar a las entradas una clave de
+  idempotencia.
+- `stream_group` crea el grupo desde la primera entrada (y el stream si hace
+  falta); un grupo existente no se toca.
+- `StreamConsumer::read` bloquea (hasta 60 s) en su propia conexión, así
+  nunca frena otros comandos. Un consumidor relee primero sus entradas sin
+  confirmar y luego las nuevas. `ack` (`XACK`) y `claim_stale` (`XAUTOCLAIM`,
+  una pasada) son idempotentes y se reintentan.
 
 ## Resiliencia, telemetría y salud
 

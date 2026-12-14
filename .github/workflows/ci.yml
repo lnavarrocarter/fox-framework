@@ -74,7 +74,8 @@ jobs:
             target/dependency-audit.json
             target/dependency-audit.lock.sha256
 
-  # fox-sql integration tests against real servers (docs/en/sql.md). MySQL 8.4
+  # fox-sql and fox-events outbox integration tests against real servers
+  # (docs/en/sql.md, docs/en/events.md). MySQL 8.4
   # uses caching_sha2_password, which needs TLS without sqlx's RSA support.
   sql:
     runs-on: ubuntu-latest
@@ -112,22 +113,30 @@ jobs:
       - name: Install pinned toolchain
         run: rustup show
       - name: Build the integration tests
-        run: cargo test -p fox-sql --all-features --locked --no-run
+        run: |
+          cargo test -p fox-sql --all-features --locked --no-run
+          cargo test -p fox-events --all-features --locked --test outbox --no-run
       - name: PostgreSQL 16
         env:
           FOX_IT_POSTGRES: "1"
           FOX_IT_POSTGRES_URL: postgres://postgres:fox@127.0.0.1:5432/fox
-        run: cargo test -p fox-sql --all-features --locked --test postgres
+        run: |
+          cargo test -p fox-sql --all-features --locked --test postgres
+          cargo test -p fox-events --all-features --locked --test outbox postgres
       - name: MariaDB 11
         env:
           FOX_IT_MYSQL: "1"
           FOX_IT_MYSQL_URL: mysql://root:fox@127.0.0.1:3306/fox
-        run: cargo test -p fox-sql --all-features --locked --test mysql
+        run: |
+          cargo test -p fox-sql --all-features --locked --test mysql
+          cargo test -p fox-events --all-features --locked --test outbox mysql
       - name: MySQL 8.4 over TLS
         env:
           FOX_IT_MYSQL: "1"
           FOX_IT_MYSQL_URL: mysql://root:fox@127.0.0.1:3307/fox?ssl-mode=required
-        run: cargo test -p fox-sql --all-features --locked --test mysql
+        run: |
+          cargo test -p fox-sql --all-features --locked --test mysql
+          cargo test -p fox-events --all-features --locked --test outbox mysql
 
   wasm:
     runs-on: ubuntu-latest
@@ -297,11 +306,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned toolchain
         run: rustup show
-      - name: fox-redis integration tests against Redis 7
+      - name: fox-redis and fox-events integration tests against Redis 7
         env:
           FOX_IT_REDIS: "1"
           FOX_IT_REDIS_URL: redis://127.0.0.1:6379
-        run: cargo test -p fox-redis --all-features --all-targets --locked
+        run: |
+          cargo test -p fox-redis --all-features --all-targets --locked
+          cargo test -p fox-events --all-features --locked --test redis
 
   # Vector stores against real servers (docs/en/vectors.md). Qdrant and Chroma
   # images ship no HTTP client for a health-cmd, so the runner waits for them.

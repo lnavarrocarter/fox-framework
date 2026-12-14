@@ -29,6 +29,7 @@ HTTP alpha implements the server and project CLI. The H2 branch adds the
 - [Redis: cache, shared rate limiting and pub/sub](redis.md)
 - [Document stores: MongoDB and DynamoDB](documents.md)
 - [Vector stores: pgvector, Qdrant, Chroma and Pinecone](vectors.md)
+- [Events: typed bus, transactional outbox and brokers](events.md)
 - [Real iPhone/Android acceptance artifact](mobile-acceptance.md)
 - [Real browser render: WebAssembly MVP and mobile limits](wasm.md)
 - [Bounded engine fuzzing and reproduction](fuzzing.md)

@@ -12,7 +12,8 @@ the [adapter ADR](adapters.md).
 - a **shared quota store** for the core peer-IP [rate limiter](web-controls.md),
   so several processes enforce one quota;
 - bounded **pub/sub**, plus a reconnecting backplane for socket
-  [rooms](rooms.md) (feature `rooms`).
+  [rooms](rooms.md) (feature `rooms`);
+- **streams** with consumer groups, used by the [event](events.md) broker.
 
 Auth sessions still live in SQLite: making them pluggable is
 [#124](https://github.com/lnavarrocarter/fox-framework/issues/124).
@@ -125,7 +126,7 @@ while let Some(message) = subscription.recv().await {
   messages wait in memory; when the buffer is full, or a payload exceeds
   `max_value_bytes`, the message is dropped and counted in
   `Subscription::dropped()`. Redis pub/sub is fire-and-forget: durable
-  delivery belongs to the H11 event bus.
+  delivery belongs to [streams](#streams) and the [event bus](events.md).
 - `publish` is never retried, so each call sends a message at most once, and it
   returns how many subscribers received it.
 - The subscription owns its connection, so it keeps working after the client
@@ -133,6 +134,30 @@ while let Some(message) = subscription.recv().await {
   connection drops or `close()` is called on that client. Resubscribe to
   continue; the rooms backplane (`RedisRoomBackplane`, feature `rooms`) does
   so on its own, with backoff — see [rooms](rooms.md).
+
+## Streams
+
+Redis Streams with consumer groups, the durable counterpart of pub/sub and
+the transport of the [event](events.md) broker:
+
+```rust
+redis.stream_group("orders", "billing").await?;
+redis.stream_add("orders", &[("id", b"7".as_slice())], 100_000).await?;
+let mut consumer = redis.stream_consumer("orders", "billing", "billing-1")?;
+let entries = consumer.read(64, Duration::from_secs(5)).await?;
+let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+consumer.ack(&ids).await?;
+let stale = consumer.claim_stale(Duration::from_secs(60), 64).await?;
+```
+
+- Streams are namespaced as `{key_prefix}st:{name}`. `stream_add` (`XADD`
+  with `MAXLEN ~`) is never retried; give entries an idempotency key.
+- `stream_group` creates the group from the first entry (and the stream if
+  needed); an existing group is left alone.
+- `StreamConsumer::read` blocks (up to 60 s) on its own connection, so it
+  never stalls other commands. A consumer first re-reads its own
+  unacknowledged entries, then new ones. `ack` (`XACK`) and `claim_stale`
+  (`XAUTOCLAIM`, one pass) are idempotent and retried.
 
 ## Resilience, telemetry and health
 

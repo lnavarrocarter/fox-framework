@@ -124,12 +124,13 @@ There is no `npx`, npm runtime, deployment command or controller generator.
 - Opt-in `auth`: local Argon2id identities, revocable hashed sessions, Origin/CSRF
   checks, transactional SQLite permissions and a Fox-rendered content editor.
 - Opt-in `streaming`: bounded SSE and WebSockets with explicit Origin policy
-  and upgraded connections tracked through server shutdown.
+  and upgraded connections tracked through server shutdown, plus bounded
+  rooms with presence and a pluggable cross-instance backplane.
 - Opt-in `ai`: configurable OpenAI-compatible generation of data validated
   against the same engine schema, with no automatic generated-source execution.
 
 Other historical identity/database/provider adapters, autonomous agents, vectors,
-caching, events, plugins, cloud deployment and the Next.js website are **not
+caching, plugins, cloud deployment and the Next.js website are **not
 ported**. TLS and HTTP/2 remain outside this alpha. Put public deployments behind an
 appropriately configured TLS reverse proxy. Header middleware is not an
 authentication or CSRF system. No benchmark, coverage or production-readiness
