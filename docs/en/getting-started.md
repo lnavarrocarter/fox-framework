@@ -12,8 +12,14 @@ git clone https://github.com/lnavarrocarter/fox-framework.git
 cd fox-framework
 ```
 
-Before the Rust/documentation PRs merge, check out `docs/h1-fox-contract`.
-After merging, use `main`. Then:
+Before the stacked Rust/website PRs merge, use the website branch, which
+includes the engine and its conformance tests:
+
+```sh
+git switch docs/bilingual-website
+```
+
+After those PRs merge, use `main`. No Rust release is published. Then:
 
 ```sh
 cargo run --locked --example hello
@@ -54,11 +60,15 @@ python3 scripts/docs.py build
 cargo test --doc --locked
 ```
 
-Open `target/doc/index.html` for the bilingual guide and API navigation.
-The builder uses standalone rustdoc Markdown rendering, not Next.js.
-The existing Rust README example is checked as a doctest. Proposed `.fox`
-samples cannot be executed or validated by the current engine.
+Open `target/doc/index.html` for the bilingual landing, guides, examples and API.
+The builder uses standalone rustdoc Markdown rendering and local CSS, not Next.js
+or Fox itself. Source links are pinned to the built Git commit. Spanish pages
+declare their document language and the language switch preserves the page.
+The README Rust example is checked as a doctest; executable template examples
+and shared contracts have real-engine tests. Historical proposed syntax is not
+therefore fully implemented.
 
 For full Rust checks see [the README](../../README.md). For future websites,
 start with [the language contract](fox-language.md) and [roadmap](roadmap.md),
-not an unsupported command.
+not an unsupported command. See [website preview commands](examples.md#build-this-documentation-website);
+public Pages deployment remains gated on `main`, not a PR build.

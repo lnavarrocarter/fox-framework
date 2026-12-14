@@ -1,0 +1,3 @@
+Input::later: string = () => helpers.echo(inputs.first);
+Input::first: string = () => data.note ?? data.title;
+<p>$later</p>
