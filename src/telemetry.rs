@@ -25,6 +25,9 @@ pub const ERROR_TYPE: &str = "error.type";
 pub const REQUEST_ID: &str = "fox.request_id";
 /// Route label used when no registered route matches.
 pub const UNMATCHED_ROUTE: &str = "unmatched";
+/// `error.type` of a request dropped before a response existed (client
+/// disconnect, forced shutdown).
+pub const CANCELLED: &str = "cancelled";
 
 const MAX_TRACESTATE_BYTES: usize = 512;
 const MAX_TRACESTATE_MEMBERS: usize = 32;
@@ -235,8 +238,9 @@ impl RequestStart<'_> {
 pub struct RequestEnd<'a> {
     /// The same start information.
     pub start: &'a RequestStart<'a>,
-    /// Final status code, including 500 for panics and 408 for deadlines.
-    pub status: u16,
+    /// Final status code, including 500 for panics and 408 for deadlines, or
+    /// `None` when the request was dropped before a response existed.
+    pub status: Option<u16>,
     /// Time from headers received to response ready (excludes body streaming).
     pub elapsed: Duration,
 }
@@ -251,7 +255,9 @@ pub trait Telemetry: Send + Sync + 'static {
         request_span(request)
     }
 
-    /// Called once per request after the status is recorded on the span.
+    /// Called exactly once per request, after the status is recorded on the
+    /// span; also for requests cancelled before a response, where
+    /// `RequestEnd::status` is `None` and `error.type` is [`CANCELLED`].
     fn finish(&self, _span: &tracing::Span, _request: &RequestEnd<'_>) {}
 }
 
@@ -275,6 +281,11 @@ pub fn request_span(request: &RequestStart<'_>) -> tracing::Span {
         otel.status_code = tracing::field::Empty,
         fox.request_id = tracing::field::Empty,
     )
+}
+
+pub(crate) fn record_cancelled(span: &tracing::Span) {
+    span.record(ERROR_TYPE, CANCELLED);
+    span.record("otel.status_code", "ERROR");
 }
 
 pub(crate) fn record_status(span: &tracing::Span, status: u16) {

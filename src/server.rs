@@ -351,20 +351,27 @@ async fn handle(
     request.extensions_mut().insert(transport.lifecycle.clone());
     let pattern = crate::router::pattern(&app.routes, request.method(), request.uri().path());
     let trace_context = crate::telemetry::TraceContext::from_headers(request.headers());
-    let started = std::time::Instant::now();
     let start = crate::telemetry::RequestStart {
         method: crate::telemetry::method_label(request.method()),
         route: pattern,
         trace_context: trace_context.as_ref(),
     };
-    let span = app.telemetry.start(&start);
+    // Calls `Telemetry::finish` exactly once, also when hyper drops this
+    // future (client disconnect, forced shutdown) before a response exists.
+    let telemetry = RequestTelemetry::start(&app, start);
     let observation = if let Some(observer) = &app.observability {
         let observation = match observer.begin(request.method(), pattern) {
             Ok(observation) => observation,
-            Err(error) => return Ok(finish_response(error.into_response(), head, &transport)),
+            Err(error) => {
+                let response = finish_response(error.into_response(), head, &transport);
+                telemetry.complete(response.status().as_u16());
+                return Ok(response);
+            }
         };
         let metadata = observation.metadata(pattern);
-        span.record(crate::telemetry::REQUEST_ID, metadata.id.as_str());
+        telemetry
+            .span
+            .record(crate::telemetry::REQUEST_ID, metadata.id.as_str());
         request.extensions_mut().insert(metadata);
         Some(observation)
     } else {
@@ -375,7 +382,7 @@ async fn handle(
     }
     let processing = tracing::Instrument::instrument(
         CatchPanic(Box::pin(process(&app, request, peer))),
-        span.clone(),
+        telemetry.span.clone(),
     );
     let response = match timeout(app.config.request_timeout, processing).await {
         Ok(Ok(response)) => response,
@@ -390,15 +397,7 @@ async fn handle(
     };
     let mut response = finish_response(response, head, &transport);
     let status = response.status().as_u16();
-    crate::telemetry::record_status(&span, status);
-    app.telemetry.finish(
-        &span,
-        &crate::telemetry::RequestEnd {
-            start: &start,
-            status,
-            elapsed: started.elapsed(),
-        },
-    );
+    telemetry.complete(status);
     if let Some(observation) = observation {
         let id = observation.finish(status);
         response.headers_mut().insert(
@@ -407,6 +406,53 @@ async fn handle(
         );
     }
     Ok(response)
+}
+
+/// Pairs `Telemetry::start` with exactly one `Telemetry::finish`.
+struct RequestTelemetry<'a> {
+    app: &'a App,
+    span: tracing::Span,
+    start: crate::telemetry::RequestStart<'a>,
+    started: std::time::Instant,
+    finished: bool,
+}
+
+impl<'a> RequestTelemetry<'a> {
+    fn start(app: &'a App, start: crate::telemetry::RequestStart<'a>) -> Self {
+        Self {
+            span: app.telemetry.start(&start),
+            app,
+            start,
+            started: std::time::Instant::now(),
+            finished: false,
+        }
+    }
+
+    fn complete(mut self, status: u16) {
+        crate::telemetry::record_status(&self.span, status);
+        self.finish(Some(status));
+    }
+
+    fn finish(&mut self, status: Option<u16>) {
+        self.finished = true;
+        self.app.telemetry.finish(
+            &self.span,
+            &crate::telemetry::RequestEnd {
+                start: &self.start,
+                status,
+                elapsed: self.started.elapsed(),
+            },
+        );
+    }
+}
+
+impl Drop for RequestTelemetry<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            crate::telemetry::record_cancelled(&self.span);
+            self.finish(None);
+        }
+    }
 }
 
 fn finish_response(

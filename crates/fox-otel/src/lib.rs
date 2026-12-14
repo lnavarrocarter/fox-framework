@@ -499,10 +499,15 @@ impl Telemetry for OtelTelemetry {
         let mut attributes = vec![
             KeyValue::new(METHOD, request.start.method),
             KeyValue::new(ROUTE, request.start.route_label().to_owned()),
-            KeyValue::new(STATUS_CODE, i64::from(request.status)),
         ];
-        if request.status >= 500 {
-            attributes.push(KeyValue::new(ERROR_TYPE, request.status.to_string()));
+        match request.status {
+            Some(status) => {
+                attributes.push(KeyValue::new(STATUS_CODE, i64::from(status)));
+                if status >= 500 {
+                    attributes.push(KeyValue::new(ERROR_TYPE, status.to_string()));
+                }
+            }
+            None => attributes.push(KeyValue::new(ERROR_TYPE, telemetry::CANCELLED)),
         }
         self.instruments
             .duration

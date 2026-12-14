@@ -19,7 +19,7 @@ OpenTelemetry HTTP semantic conventions.
 | `http.request.method` | `GET`, `POST`… or `_OTHER` for non-standard methods |
 | `http.route` | The registered pattern (`/users/:id`), or `unmatched`; **never** the raw path |
 | `http.response.status_code` | Final status, including 500 for a panicking handler and 408 for the request deadline |
-| `error.type`, `otel.status_code` | `500`… and `ERROR`, only for 5xx responses |
+| `error.type`, `otel.status_code` | `500`… and `ERROR` for 5xx responses; `cancelled` and `ERROR` when the client disconnects or a forced shutdown drops the request before a response exists (no status code then) |
 | `fox.request_id` | The generated `x-request-id`, when [observability](http-adapters.md) is enabled |
 
 Handlers and middleware run inside the span, so their own `tracing` events and
@@ -50,8 +50,10 @@ does not depend on OpenTelemetry; it hands the context to the telemetry hook.
 
 - `start(&RequestStart) -> tracing::Span` creates the request span. The default
   is `telemetry::request_span`, which applies the conventions above.
-- `finish(&Span, &RequestEnd)` runs once per request with the status and elapsed
-  time, after the status is recorded on the span.
+- `finish(&Span, &RequestEnd)` runs exactly once per request with the status and
+  elapsed time, after the status is recorded on the span. It also runs when the
+  request is dropped before a response exists; `RequestEnd::status` is then
+  `None`, so gauges such as active requests never leak.
 
 Without a hook the conventions still apply (`telemetry::Conventions`). Any
 `tracing` subscriber, such as `tracing-subscriber`'s formatter, sees the spans.

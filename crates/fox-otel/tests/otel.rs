@@ -79,6 +79,11 @@ async fn spans_and_red_metrics_follow_the_conventions() {
     .route(Method::GET, "/boom", |_| async {
         Err(HttpError::internal("boom"))
     })
+    .unwrap()
+    .route(Method::GET, "/slow", |_| async {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        Ok(text("late"))
+    })
     .unwrap();
     let server = app.bind().await.unwrap();
     let address = server.local_addr().unwrap();
@@ -94,6 +99,27 @@ async fn spans_and_red_metrics_follow_the_conventions() {
     );
     assert!(get(address, "/users/7", "").await.ends_with("user"));
     assert!(get(address, "/boom", "").await.starts_with("HTTP/1.1 500"));
+    // The client gives up before the slow handler answers: hyper drops the
+    // request future, and the request must still be finished exactly once.
+    let mut abandoned = TcpStream::connect(address).await.unwrap();
+    abandoned
+        .write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(abandoned);
+    timeout(Duration::from_secs(5), async {
+        while !spans
+            .get_finished_spans()
+            .unwrap()
+            .iter()
+            .any(|span| span.name == "GET /slow")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the abandoned request span never ended");
     stop.send(()).unwrap();
     task.await.unwrap().unwrap();
     otel.force_flush().unwrap();
@@ -103,7 +129,7 @@ async fn spans_and_red_metrics_follow_the_conventions() {
         .iter()
         .filter(|span| span.span_kind == SpanKind::Server)
         .collect();
-    assert_eq!(requests.len(), 3, "{finished:#?}");
+    assert_eq!(requests.len(), 4, "{finished:#?}");
     for span in &requests {
         assert!(
             !format!("{:?}", span.attributes).contains("/users/42"),
@@ -143,6 +169,20 @@ async fn spans_and_red_metrics_follow_the_conventions() {
         Some("500")
     );
 
+    let slow = requests
+        .iter()
+        .find(|span| span.name == "GET /slow")
+        .unwrap();
+    assert!(matches!(slow.status, Status::Error { .. }), "{slow:#?}");
+    assert_eq!(
+        attribute(&slow.attributes, "error.type").as_deref(),
+        Some("cancelled")
+    );
+    assert_eq!(
+        attribute(&slow.attributes, "http.response.status_code"),
+        None
+    );
+
     let exported = metrics.get_finished_metrics().unwrap();
     let mut durations = Vec::new();
     let mut active = Vec::new();
@@ -155,7 +195,7 @@ async fn spans_and_red_metrics_follow_the_conventions() {
                         for point in data.data_points() {
                             durations.push((
                                 attribute(point.attributes(), "http.route").unwrap(),
-                                attribute(point.attributes(), "http.response.status_code").unwrap(),
+                                attribute(point.attributes(), "http.response.status_code"),
                                 attribute(point.attributes(), "error.type"),
                                 point.count(),
                             ));
@@ -173,8 +213,9 @@ async fn spans_and_red_metrics_follow_the_conventions() {
     assert_eq!(
         durations,
         vec![
-            ("/boom".into(), "500".into(), Some("500".into()), 1),
-            ("/users/:id".into(), "200".into(), None, 2),
+            ("/boom".into(), Some("500".into()), Some("500".into()), 1),
+            ("/slow".into(), None, Some("cancelled".into()), 1),
+            ("/users/:id".into(), Some("200".into()), None, 2),
         ]
     );
     assert_eq!(active, vec![0], "every started request finished");

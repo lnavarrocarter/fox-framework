@@ -33,7 +33,7 @@ otel.shutdown()?;
 | Signal | Name | Attributes |
 | --- | --- | --- |
 | Span | `http.request` (shown as `GET /orders/:id`) | `http.request.method`, `http.route`, `http.response.status_code`, `error.type` (5xx) |
-| Histogram (s) | `http.server.request.duration` | method, route, status code, `error.type` |
+| Histogram (s) | `http.server.request.duration` | method, route, status code, `error.type` (`500`…, or `cancelled` with no status when the client disconnects) |
 | Up/down counter | `http.server.active_requests` | method |
 | Logs (`logs` feature) | `tracing` events | span correlation |
 

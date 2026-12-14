@@ -19,7 +19,7 @@ las convenciones semánticas HTTP de OpenTelemetry.
 | `http.request.method` | `GET`, `POST`… o `_OTHER` para métodos no estándar |
 | `http.route` | El patrón registrado (`/users/:id`) o `unmatched`; **nunca** la ruta real |
 | `http.response.status_code` | Estado final, incluido 500 si el handler entra en pánico y 408 si vence el plazo |
-| `error.type`, `otel.status_code` | `500`… y `ERROR`, solo para respuestas 5xx |
+| `error.type`, `otel.status_code` | `500`… y `ERROR` en respuestas 5xx; `cancelled` y `ERROR` si el cliente se desconecta o un apagado forzado descarta la petición antes de tener respuesta (entonces no hay código de estado) |
 | `fox.request_id` | El `x-request-id` generado, cuando la [observabilidad](http-adapters.md) está activa |
 
 Handlers y middleware se ejecutan dentro del span, así que sus eventos y spans
@@ -50,8 +50,11 @@ no depende de OpenTelemetry: entrega el contexto al hook de telemetría.
 
 - `start(&RequestStart) -> tracing::Span` crea el span de la petición. Por
   defecto usa `telemetry::request_span`, que aplica las convenciones de arriba.
-- `finish(&Span, &RequestEnd)` se ejecuta una vez por petición con el estado y
-  el tiempo transcurrido, después de registrar el estado en el span.
+- `finish(&Span, &RequestEnd)` se ejecuta exactamente una vez por petición con el
+  estado y el tiempo transcurrido, después de registrar el estado en el span.
+  También se ejecuta si la petición se descarta antes de tener respuesta;
+  entonces `RequestEnd::status` es `None`, así que contadores como el de
+  peticiones activas nunca quedan descuadrados.
 
 Sin hook las convenciones se aplican igual (`telemetry::Conventions`). Cualquier
 subscriber de `tracing`, como el formateador de `tracing-subscriber`, ve los spans.

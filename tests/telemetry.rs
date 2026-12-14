@@ -145,6 +145,20 @@ fn app() -> fox_framework::App {
         Err(HttpError::internal("boom"))
     })
     .unwrap()
+    .route(Method::GET, "/slow", |_| async {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        Ok(text("late"))
+    })
+    .unwrap()
+}
+
+/// Send a request and close the socket before the response arrives.
+async fn abandon(address: SocketAddr, path: &str) {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    stream.write_all(request.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    drop(stream);
 }
 
 // One test per process: a current-thread runtime keeps every spawned server
@@ -218,7 +232,7 @@ async fn request_span_follows_the_conventions() {
     );
 }
 
-type Seen = (String, u16, Option<String>);
+type Seen = (String, Option<u16>, Option<String>);
 
 #[derive(Clone, Default)]
 struct Hook(Arc<Mutex<Vec<Seen>>>);
@@ -254,6 +268,15 @@ async fn telemetry_hook_sees_every_request_once() {
         .await;
         send(address, "/users/2", "traceparent: not-a-trace\r\n").await;
         send(address, "/boom", "").await;
+        abandon(address, "/slow").await;
+        // The dropped request is reported as soon as hyper sees the close.
+        timeout(Duration::from_secs(5), async {
+            while hook.0.lock().unwrap().len() < 4 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("a cancelled request never reached Telemetry::finish");
     })
     .await;
     let mut seen = hook.0.lock().unwrap().clone();
@@ -261,9 +284,10 @@ async fn telemetry_hook_sees_every_request_once() {
     assert_eq!(
         seen,
         vec![
-            ("/boom".into(), 500, None),
-            ("/users/:id".into(), 200, None),
-            ("/users/:id".into(), 200, Some(TRACEPARENT.into())),
+            ("/boom".into(), Some(500), None),
+            ("/slow".into(), None, None),
+            ("/users/:id".into(), Some(200), None),
+            ("/users/:id".into(), Some(200), Some(TRACEPARENT.into())),
         ]
     );
 }
