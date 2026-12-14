@@ -232,7 +232,6 @@ impl Compiler<'_> {
             return Err(Diagnostic::limit("source_bytes", None).into());
         }
         self.budget.charge(source.len())?;
-        self.budget.allocation(source.len())?;
         if source.to_ascii_lowercase().contains(html::CONTROL_MARKER) {
             return Err(Diagnostic::new("reserved_html_marker", None).into());
         }
@@ -582,7 +581,7 @@ impl BodyCompiler<'_> {
         depth: usize,
     ) -> Result<Body, Diagnostic> {
         self.budget.depth(depth)?;
-        self.budget.allocation(end - start)?;
+        self.budget.compile_allocation(0, end - start, 0)?;
         let mut processed = String::new();
         let mut controls = Vec::new();
         let mut categories = BTreeMap::new();

@@ -1031,3 +1031,27 @@ Input::strict: string[] = () => inputs.loose;
         .expect("nullable elements must not fit string[]");
     assert_eq!(error.code, "result_type_mismatch");
 }
+
+#[test]
+fn compile_memory_is_bounded_by_source_not_by_data_limits() {
+    // About 170 KB of markup (34k DOM nodes, several MiB of arena) is within
+    // the default source_bytes and must compile with default limits: arena
+    // memory no longer counts against input_bytes (#92). Dense markup costs
+    // roughly 5-6 work units per source byte, so `work` stays the bound.
+    let source = format!("<ul>{}</ul>", "<li>x</li>".repeat(17_000));
+    assert!(source.len() < Limits::default().source_bytes);
+    let template = engine().compile(&source).unwrap();
+    assert!(template.render(&data(), &json!({})).is_ok());
+    // A small data limit must not stop a larger template from compiling.
+    let strict = Arc::new(
+        builder()
+            .limits(Limits {
+                input_bytes: 1024,
+                ..Limits::default()
+            })
+            .build()
+            .unwrap(),
+    );
+    let source = format!("<ul>{}</ul>", "<li>x</li>".repeat(1_000));
+    assert!(strict.compile(&source).is_ok());
+}

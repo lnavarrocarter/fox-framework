@@ -15,6 +15,13 @@ impl Cancellation {
     }
 }
 
+/// Compiler working memory allowed per source byte. A node costs well under
+/// this per byte of source that produces it, so valid templates within
+/// `source_bytes` always compile while memory stays proportional to source.
+const COMPILE_BYTES_PER_SOURCE_BYTE: usize = 256;
+/// Fixed compiler allowance for nodes the HTML parser implies (html, head, body).
+const COMPILE_BASE_BYTES: usize = 64 * 1024;
+
 /// Finite per-operation ceilings. Render overrides may only tighten them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
@@ -107,6 +114,31 @@ impl Budget {
             return Err(Diagnostic::limit("input_bytes", None));
         }
         self.charge(bytes)
+    }
+
+    /// Compiler working memory (expanded source, DOM arena, attributes) allowed
+    /// for one compiled plan. It is derived from `source_bytes`, not from
+    /// `input_bytes`, which only bounds render data, bindings and helper values.
+    pub(super) fn compile_bytes(&self) -> usize {
+        self.limits
+            .source_bytes
+            .saturating_mul(COMPILE_BYTES_PER_SOURCE_BYTE)
+            .saturating_add(COMPILE_BASE_BYTES)
+    }
+
+    /// Check compiler working memory before allocating it. `work` is charged
+    /// separately for bytes that are actually copied or scanned; structural
+    /// overhead (arena nodes, child handles) is bounded by the ceiling only.
+    pub(super) fn compile_allocation(
+        &mut self,
+        current: usize,
+        additional: usize,
+        work: usize,
+    ) -> Result<(), Diagnostic> {
+        if additional > self.compile_bytes().saturating_sub(current) {
+            return Err(Diagnostic::limit("source_bytes", None));
+        }
+        self.charge(work)
     }
 
     pub(super) fn depth(&mut self, depth: usize) -> Result<(), Diagnostic> {

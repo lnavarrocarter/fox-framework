@@ -271,7 +271,6 @@ impl HtmlPlan {
             return Err(Diagnostic::limit("source_bytes", Some(span)));
         }
         budget.charge(source.len())?;
-        budget.allocation(source.len())?;
         if source.contains("{{") || source.contains("}}") {
             return Err(Diagnostic::new(
                 "unsupported_legacy_interpolation",
@@ -616,14 +615,14 @@ fn expand(
                 .next()
                 .expect("nonempty source")
                 .len_utf8();
-            grow(budget, expanded.len(), index - begin)?;
+            budget.compile_allocation(expanded.len(), index - begin, 0)?;
             expanded.push_str(&source[begin..index]);
             continue;
         }
         index += 1;
         if source.as_bytes().get(index) == Some(&b'$') {
             index += 1;
-            grow(budget, expanded.len(), 1)?;
+            budget.compile_allocation(expanded.len(), 1, 0)?;
             expanded.push('$');
             continue;
         }
@@ -643,7 +642,7 @@ fn expand(
             }
         }
         if index == name_start {
-            grow(budget, expanded.len(), 1)?;
+            budget.compile_allocation(expanded.len(), 1, 0)?;
             expanded.push('$');
             continue;
         }
@@ -656,7 +655,7 @@ fn expand(
             return Err(Diagnostic::new("unknown_interpolation", Some(span)));
         }
         let marker = format!("{MARKER}{}-end", slots.len());
-        grow(budget, expanded.len(), marker.len())?;
+        compile_grow(budget, expanded.len(), marker.len())?;
         expanded.push_str(&marker);
         slots.push(Slot {
             marker,
@@ -673,7 +672,7 @@ fn parts(
     seen: &mut [usize],
     budget: &mut Budget,
 ) -> Result<Vec<Part>, Diagnostic> {
-    budget.allocation(text.len())?;
+    budget.compile_allocation(0, text.len(), text.len())?;
     let mut result = Vec::new();
     let mut remainder = text;
     while let Some(start) = remainder.find(MARKER) {
@@ -701,6 +700,12 @@ fn parts(
     Ok(result)
 }
 
+/// Compile-time copy of source text, bounded by the compile ceiling.
+fn compile_grow(budget: &mut Budget, current: usize, additional: usize) -> Result<(), Diagnostic> {
+    budget.compile_allocation(current, additional, additional)
+}
+
+/// Render-time growth of a value assembled from data, bounded by `input_bytes`.
 fn grow(budget: &mut Budget, current: usize, additional: usize) -> Result<(), Diagnostic> {
     if additional > budget.limits.input_bytes.saturating_sub(current) {
         return Err(Diagnostic::limit("input_bytes", None));
@@ -740,7 +745,7 @@ fn reject_encoded_markers(source: &str, budget: &mut Budget) -> Result<(), Diagn
             let result = match token {
                 Token::CharacterTokens(text) => {
                     // Character references can split adjacent text tokens.
-                    if let Err(failure) = grow(budget, tail.len(), text.len()) {
+                    if let Err(failure) = compile_grow(budget, tail.len(), text.len()) {
                         *error = Some(failure);
                         return TokenSinkResult::Continue;
                     }
@@ -994,11 +999,12 @@ impl ParseState<'_> {
         }
     }
 
-    fn allocate(&mut self, bytes: usize) -> bool {
+    /// Reserve DOM arena memory (`bytes`), charging `work` for copied payload.
+    fn allocate(&mut self, bytes: usize, work: usize) -> bool {
         if self.error.is_some() {
             return false;
         }
-        if let Err(error) = grow(self.budget, self.allocated, bytes) {
+        if let Err(error) = self.budget.compile_allocation(self.allocated, bytes, work) {
             self.error = Some(error.at(self.span));
             return false;
         }
@@ -1144,7 +1150,7 @@ impl Arena<'_, '_> {
         if !state.charge(1) {
             return Self::document_handle();
         }
-        if !state.allocate(std::mem::size_of::<Node>().saturating_add(bytes)) {
+        if !state.allocate(std::mem::size_of::<Node>().saturating_add(bytes), bytes) {
             return Self::document_handle();
         }
         let mut nodes = self.nodes.borrow_mut();
@@ -1199,7 +1205,7 @@ impl Arena<'_, '_> {
         let index = match child {
             NodeOrText::AppendNode(handle) => handle.index,
             NodeOrText::AppendText(text) => {
-                if !state.allocate(text.len()) {
+                if !state.allocate(text.len(), text.len()) {
                     return;
                 }
                 if position > 0 {
@@ -1209,7 +1215,7 @@ impl Arena<'_, '_> {
                         return;
                     }
                 }
-                if !state.allocate(std::mem::size_of::<Node>()) {
+                if !state.allocate(std::mem::size_of::<Node>(), 0) {
                     return;
                 }
                 let index = nodes.len();
@@ -1248,7 +1254,7 @@ impl Arena<'_, '_> {
         }
         nodes[index].parent = Some(parent);
         let position = position.min(nodes[parent].children.len());
-        if !state.allocate(std::mem::size_of::<usize>())
+        if !state.allocate(std::mem::size_of::<usize>(), 0)
             || !state.charge(nodes[parent].children.len() - position)
         {
             return;
@@ -1355,10 +1361,10 @@ impl TreeSink for Arena<'_, '_> {
                     return;
                 }
                 if !existing.iter().any(|old| old.name == attr.name) {
+                    let payload = attr.name.local.len().saturating_add(attr.value.len());
                     if !state.allocate(
-                        std::mem::size_of::<Attribute>()
-                            .saturating_add(attr.name.local.len())
-                            .saturating_add(attr.value.len()),
+                        std::mem::size_of::<Attribute>().saturating_add(payload),
+                        payload,
                     ) {
                         return;
                     }
@@ -1529,11 +1535,12 @@ mod tests {
         let node_bytes = std::mem::size_of::<Node>();
         // Document + text payload + one child handle would fit without the
         // missing text-node charge, but document + text node must not fit.
-        budget.limits.input_bytes = node_bytes + 1 + std::mem::size_of::<usize>();
+        // The arena is bounded by the compile ceiling, not by input_bytes.
+        let allocated = budget.compile_bytes() - 1 - std::mem::size_of::<usize>();
         let state = RefCell::new(ParseState {
             budget: &mut budget,
             error: None,
-            allocated: node_bytes,
+            allocated,
             span: SourceSpan { start: 0, end: 1 },
         });
         let arena = Arena {
@@ -1547,9 +1554,10 @@ mod tests {
         arena.insert(0, None, NodeOrText::AppendText(StrTendril::from_slice("a")));
         assert_eq!(
             state.borrow().error.as_ref().unwrap().resource,
-            Some("input_bytes")
+            Some("source_bytes")
         );
         assert_eq!(arena.nodes.borrow().len(), 1);
+        let _ = node_bytes;
     }
 
     #[test]
@@ -1630,14 +1638,20 @@ mod tests {
         );
         let source = "<div>".repeat(100);
         assert_eq!(compile(&source).err().unwrap().resource, Some("depth"));
+        // Compiler memory is derived from source_bytes: a tiny data limit must
+        // not block compiling a larger template (#92).
         let mut small = budget();
-        small.limits.input_bytes = 100;
+        small.limits.input_bytes = 8;
+        let list = format!("<ul>{}</ul>", "<li>x</li>".repeat(100));
+        assert!(HtmlPlan::compile(&list, 0, &BTreeSet::new(), &mut small).is_ok());
+        let mut small = budget();
+        small.limits.source_bytes = 4;
         assert_eq!(
             HtmlPlan::compile("<p>hello</p>", 0, &BTreeSet::new(), &mut small)
                 .err()
                 .unwrap()
                 .resource,
-            Some("input_bytes")
+            Some("source_bytes")
         );
         let mut small = budget();
         small.limits.output_bytes = 8;

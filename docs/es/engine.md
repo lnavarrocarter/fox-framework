@@ -194,6 +194,14 @@ tiempo CPU. El tamaño lógico cuenta bytes UTF-8 de strings/claves, entradas de
 colecciones y ocho bytes por escalar. Datos/bindings comparten presupuesto de
 entrada; también se comprueban valores materializados y argumentos/resultados
 de helpers. Es contabilidad lógica conservadora, no medición del heap/allocator.
+La memoria del compilador (fuente expandida, arena DOM, atributos) se acota con
+un techo derivado de `source_bytes` (256 bytes por byte de fuente más 64 KiB) y
+se informa como `source_bytes`; nunca consume `input_bytes`, que solo acota
+datos, bindings y valores de helpers. El markup denso cuesta unas 5-6 unidades
+de trabajo por byte de fuente, así que `work` sigue siendo el límite práctico.
+Las cadenas `data.a.b[0]` se resuelven por referencia: solo se copia y cobra el
+valor seleccionado, no toda la raíz de datos. La profundidad de un valor se mide
+desde su propia raíz, sin sumar la expresión o el markup que lo alcanza.
 Fuente/profundidad compiladas se contrastan también con los límites por render.
 Cancelación cooperativa. Los helpers descuentan trabajo antes de procesar o
 asignar; validar resultados no revierte una asignación nativa excesiva.
