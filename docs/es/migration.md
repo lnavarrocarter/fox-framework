@@ -27,6 +27,7 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Logging | Tracing y observaciones de transporte acotadas opt-in | [Alcance y privacidad](http-adapters.md) |
 | Autenticación/autorización, adaptadores de datos | `auth` opcional: sesiones/roles locales y SQLite | [Editor con permisos](auth.md); otros adaptadores diferidos |
 | Streaming/WebSockets | `streaming` opcional: transportes nativos acotados | [Contrato de wire/duración](realtime.md) |
+| Health checks y readiness | `health` opcional: `/healthz`, `/readyz`, checks acotados y drenaje | [Salud](health.md); resiliencia y OpenTelemetry en H8 |
 | Generación de datos IA | `ai` opcional: endpoint/modelo compatible explícitos | [Datos validados, no ejecución de fuentes generadas](ai.md) |
 | Agentes autónomos, caché/eventos/plugins | No | Integraciones H6 separadas |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
