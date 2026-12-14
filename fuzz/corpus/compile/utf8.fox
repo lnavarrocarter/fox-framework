@@ -1,0 +1,2 @@
+Input::title: string = "Español 日本語";
+<p title="$title">á &amp; $title $$</p>

@@ -1,0 +1,101 @@
+name: Rust CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main, migration/rust-framework, docs/h1-fox-contract, feat/h2-template-engine, test/h2-engine-conformance, docs/bilingual-website, feat/wasm-mobile-mvp, test/h2-boundary-coherence, test/h2-bounded-fuzzing, review/h1-h2-consolidation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Bilingual documentation checks
+        run: |
+          python3 scripts/docs.py check
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+          python3 -m json.tool docs/contracts/inputs-v0.1.json > /dev/null
+          python3 -m json.tool docs/contracts/types-v0.1.json > /dev/null
+          python3 -m json.tool docs/contracts/helpers-v0.1.json > /dev/null
+          python3 -m json.tool docs/contracts/resources-v0.1.json > /dev/null
+          python3 -m json.tool docs/contracts/expressions-v0.1.json > /dev/null
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests and generated project validation
+        run: |
+          cargo test --workspace --all-targets --locked
+          cargo test -p fox-framework --no-default-features --lib --test template --locked
+      - name: Run template authoring example
+        run: cargo run --locked --example marketing > target/marketing-preview.txt
+      - name: Documentation examples
+        run: |
+          cargo test --workspace --doc --locked
+          cargo test -p fox-framework --no-default-features --doc --locked
+      - name: Verify distributable crate
+        run: cargo package --locked
+      - name: Verify packaged engine conformance
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          cargo test --lib --test template --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
+      - name: Build example container
+        run: docker build --tag fox-example:ci .
+
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned WASM target
+        run: rustup target add wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install matching binding generator
+        run: |
+          version=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("Cargo.lock", "rb"))["package"] if p["name"] == "wasm-bindgen"))')
+          cargo install wasm-bindgen-cli --version "$version" --locked
+      - name: Check portable core
+        run: cargo check --lib --locked --no-default-features --target wasm32-unknown-unknown
+      - name: Build WASM demo and native reference
+        run: python3 scripts/wasm.py build
+      - name: Browser parity and mobile viewport proof
+        env:
+          CHROME_BIN: google-chrome
+        run: node scripts/test_wasm.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fox-wasm-mvp
+          path: target/wasm-demo
+
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install isolated pinned fuzz toolchain
+        working-directory: fuzz
+        run: rustup show
+      - name: Install pinned cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Check fuzz harnesses
+        working-directory: fuzz
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --all-targets --locked -- -D warnings
+      - name: Replay seeds and run bounded coverage-guided smoke
+        run: python3 scripts/fuzz.py smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fox-engine-fuzz
+          path: target/fuzz-results

@@ -1,0 +1,48 @@
+# Documentación de Fox
+
+[Inicio](home.md) | [English](../en/index.md)
+
+Fox evoluciona hacia un framework Rust centrado en documentos web `.fox`, con
+compilación estática y renderizado dinámico previstos desde el primer motor.
+La alpha HTTP implementa el servidor y CLI Rust. La rama H2 añade el
+[motor experimental](engine.md), sin release ni afirmación de H2 completo.
+
+## Comienza aquí
+
+- [Inicio rápido: disponible hoy](getting-started.md)
+- [Ejemplos ejecutables y build de la website](examples.md)
+- [Motor experimental y creación con IA](engine.md)
+- [Render real en navegador: MVP WebAssembly y límites móviles](wasm.md)
+- [Fuzzing acotado del motor y reproducción](fuzzing.md)
+- [Revisión de consolidación de la pila H1/H2](stack-review.md)
+
+La guía del motor describe comportamiento implementado y conformidad ejecutable.
+Leerla antes de las referencias históricas de diseño siguientes.
+
+## Diseño y referencia
+
+- [Visión y alcance](vision.md)
+- [Arquitectura: actual y propuesta](architecture.md)
+- [Lenguaje Fox: especificación propuesta](fox-language.md)
+- [Contrato aprobado de tipos](types.md)
+- [Contrato aprobado de expresiones y dependencias](expressions.md)
+- [Contrato aprobado de helpers Rust](helpers.md)
+- [Política aprobada de recursos](resources.md)
+- [Modelo de seguridad y requisitos de implementación](security.md)
+- [Migración y compatibilidad](migration.md)
+- [Roadmap y milestones de GitHub](roadmap.md)
+
+## Estados de lectura
+
+**Disponible** significa implementado en la alpha Rust. **Dirección aprobada**
+significa una decisión de diseño aprobada, no una función implementada.
+**Propuesto** identifica detalles de un borrador que deben revisarse antes de
+implementarlos. **Planificado** identifica trabajo futuro, no terminado.
+
+Las páginas H1 conservan ejemplos históricos de diseño; la [guía del motor](engine.md)
+identifica el subconjunto implementado. Hay ejemplos ejecutables de
+[HTTP](../../examples/hello.rs) y [plantillas](../../examples/marketing.rs).
+Las comprobaciones automáticas verifican archivos equivalentes y enlaces
+locales, no la calidad de traducción ni la implementación de sintaxis propuesta.
+
+Seguimiento: [H1 #45](https://github.com/lnavarrocarter/fox-framework/issues/45).

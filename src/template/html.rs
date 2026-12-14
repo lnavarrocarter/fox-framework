@@ -1,0 +1,1273 @@
+//! Browser-context compilation. Author HTML is trusted, not sanitized.
+//!
+//! Documents and fragments both normalize to full HTML5 documents. An indexed
+//! arena avoids recursively dropping adversarial DOMs; only owned instructions
+//! survive compilation.
+
+use super::{Budget, Diagnostic, SourceSpan};
+use html5ever::{
+    Attribute, QualName,
+    buffer_queue::BufferQueue,
+    tendril::StrTendril,
+    tokenizer::{Token, TokenSink, TokenSinkResult, Tokenizer},
+    tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeBuilder, TreeSink},
+};
+use serde_json::Value;
+use std::{
+    borrow::Cow,
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
+use url::Url;
+
+const MARKER: &str = "fox-internal-slot-";
+
+pub(super) struct HtmlPlan {
+    instructions: Vec<Instruction>,
+}
+
+enum Instruction {
+    Literal(String),
+    Text(Vec<Part>),
+    Attribute {
+        parts: Vec<Part>,
+        url: Option<UrlKind>,
+    },
+}
+
+enum Part {
+    Literal(String),
+    Slot { name: String, span: SourceSpan },
+}
+
+#[derive(Clone, Copy)]
+enum UrlKind {
+    Href,
+    Src,
+}
+
+struct Slot {
+    marker: String,
+    name: String,
+    span: SourceSpan,
+}
+
+impl HtmlPlan {
+    pub(super) fn compile(
+        source: &str,
+        offset: usize,
+        names: &BTreeSet<String>,
+        budget: &mut Budget,
+    ) -> Result<Self, Diagnostic> {
+        let span = SourceSpan {
+            start: offset,
+            end: offset.saturating_add(source.len()),
+        };
+        if source.len() > budget.limits.source_bytes {
+            return Err(Diagnostic::limit("source_bytes", Some(span)));
+        }
+        budget.charge(source.len())?;
+        budget.allocation(source.len())?;
+        if source.contains("{{") || source.contains("}}") {
+            return Err(Diagnostic::new(
+                "unsupported_legacy_interpolation",
+                Some(span),
+            ));
+        }
+        if source.contains("Exec::") {
+            return Err(Diagnostic::new("unsupported_legacy_directive", Some(span)));
+        }
+        if source.to_ascii_lowercase().contains(MARKER) {
+            return Err(Diagnostic::new("reserved_html_marker", Some(span)));
+        }
+        reject_encoded_markers(source, budget).map_err(|error| error.at(span))?;
+        let (expanded, slots) = expand(source, offset, names, budget)?;
+        let state = RefCell::new(ParseState {
+            budget,
+            error: None,
+            allocated: std::mem::size_of::<Node>(),
+            span,
+        });
+        let sink = Arena {
+            nodes: RefCell::new(vec![Node {
+                parent: None,
+                children: Vec::new(),
+                kind: Kind::Document,
+            }]),
+            state: &state,
+        };
+        let builder = TreeBuilder::new(sink, Default::default());
+        let tokenizer = Tokenizer::new(
+            Guard {
+                inner: builder,
+                state: &state,
+            },
+            Default::default(),
+        );
+        let queue = BufferQueue::default();
+        // Feed bounded pieces so cancellation and sink errors stop tokenization
+        // without processing the remainder of an already rejected document.
+        let mut start = 0;
+        while start < expanded.len() {
+            state.borrow_mut().check()?;
+            let mut end = (start + 256).min(expanded.len());
+            while !expanded.is_char_boundary(end) {
+                end -= 1;
+            }
+            queue.push_back(StrTendril::from_slice(&expanded[start..end]));
+            while let html5ever::TokenizerResult::Script(_) = tokenizer.feed(&queue) {}
+            state.borrow_mut().check()?;
+            start = end;
+        }
+        tokenizer.end();
+        state.borrow_mut().check()?;
+        let nodes = tokenizer.sink.inner.sink.nodes.borrow();
+        let mut instructions = Vec::new();
+        let mut seen = vec![0usize; slots.len()];
+        let mut traversal = vec![(0, 0, false)];
+        while let Some((index, depth, closing)) = traversal.pop() {
+            let mut state = state.borrow_mut();
+            state.budget.depth(depth)?;
+            let node = &nodes[index];
+            if closing {
+                if let Kind::Element(name, _) = &node.kind {
+                    instructions.push(Instruction::Literal(format!("</{}>", name.local)));
+                }
+                continue;
+            }
+            match &node.kind {
+                Kind::Document => {}
+                Kind::Doctype => {
+                    instructions.push(Instruction::Literal("<!DOCTYPE html>".into()));
+                }
+                Kind::Comment(text) => {
+                    state.budget.charge(text.len())?;
+                    instructions.push(Instruction::Literal(format!("<!--{text}-->")));
+                }
+                Kind::Text(text) => {
+                    instructions.push(Instruction::Text(parts(
+                        text,
+                        &slots,
+                        &mut seen,
+                        state.budget,
+                    )?));
+                }
+                Kind::Element(name, attrs) => {
+                    instructions.push(Instruction::Literal(format!("<{}", name.local)));
+                    for attr in attrs {
+                        let attr_name = attr.name.local.as_ref();
+                        let dynamic = attr.value.contains(MARKER);
+                        if dynamic && (!attr.name.ns.is_empty() || !dynamic_attribute(attr_name)) {
+                            return Err(Diagnostic::new(
+                                "unsupported_interpolation_context",
+                                Some(span),
+                            ));
+                        }
+                        instructions.push(Instruction::Literal(format!(" {attr_name}=\"")));
+                        instructions.push(Instruction::Attribute {
+                            parts: parts(&attr.value, &slots, &mut seen, state.budget)?,
+                            url: if dynamic {
+                                match attr_name {
+                                    "href" => Some(UrlKind::Href),
+                                    "src" => Some(UrlKind::Src),
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            },
+                        });
+                        instructions.push(Instruction::Literal("\"".into()));
+                    }
+                    instructions.push(Instruction::Literal(">".into()));
+                    if matches!(name.local.as_ref(), "pre" | "textarea" | "listing") {
+                        // The HTML parser strips one initial newline in these
+                        // elements. Supply that newline rather than losing data.
+                        instructions.push(Instruction::Literal("\n".into()));
+                    }
+                    if !void_element(name.local.as_ref()) {
+                        traversal.push((index, depth, true));
+                    }
+                }
+            }
+            for child in node.children.iter().rev() {
+                traversal.push((*child, depth + 1, false));
+            }
+        }
+        if let Some((index, _)) = seen.iter().enumerate().find(|(_, count)| **count != 1) {
+            return Err(Diagnostic::new(
+                "unsupported_interpolation_context",
+                Some(slots[index].span),
+            ));
+        }
+        Ok(Self { instructions })
+    }
+
+    pub(super) fn render(
+        &self,
+        values: &BTreeMap<String, Option<Value>>,
+        budget: &mut Budget,
+    ) -> Result<String, Diagnostic> {
+        let mut out = String::new();
+        for instruction in &self.instructions {
+            budget.charge(1)?;
+            match instruction {
+                Instruction::Literal(text) => budget.write(&mut out, text)?,
+                Instruction::Text(parts) => {
+                    render_parts(parts, values, budget, &mut out, false)?;
+                }
+                Instruction::Attribute { parts, url } => {
+                    if let Some(kind) = url {
+                        let mut value = String::new();
+                        for part in parts {
+                            let text = part_value(part, values, budget)?;
+                            grow(budget, value.len(), text.len())?;
+                            value.push_str(&text);
+                        }
+                        let span = parts.iter().find_map(|part| match part {
+                            Part::Slot { span, .. } => Some(*span),
+                            _ => None,
+                        });
+                        validate_url(&value, *kind, budget).map_err(|error| match span {
+                            Some(span) => error.at(span),
+                            None => error,
+                        })?;
+                        escape(&value, true, budget, &mut out)?;
+                    } else {
+                        render_parts(parts, values, budget, &mut out, true)?;
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn expand(
+    source: &str,
+    offset: usize,
+    names: &BTreeSet<String>,
+    budget: &mut Budget,
+) -> Result<(String, Vec<Slot>), Diagnostic> {
+    let mut expanded = String::new();
+    let mut slots = Vec::new();
+    let mut index = 0;
+    while index < source.len() {
+        budget.charge(1)?;
+        let begin = index;
+        if source.as_bytes()[index] != b'$' {
+            index += source[index..]
+                .chars()
+                .next()
+                .expect("nonempty source")
+                .len_utf8();
+            grow(budget, expanded.len(), index - begin)?;
+            expanded.push_str(&source[begin..index]);
+            continue;
+        }
+        index += 1;
+        if source.as_bytes().get(index) == Some(&b'$') {
+            index += 1;
+            grow(budget, expanded.len(), 1)?;
+            expanded.push('$');
+            continue;
+        }
+        let name_start = index;
+        if source
+            .as_bytes()
+            .get(index)
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+        {
+            index += 1;
+            while source
+                .as_bytes()
+                .get(index)
+                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            {
+                index += 1;
+            }
+        }
+        if index == name_start {
+            grow(budget, expanded.len(), 1)?;
+            expanded.push('$');
+            continue;
+        }
+        let name = &source[name_start..index];
+        let span = SourceSpan {
+            start: offset.saturating_add(begin),
+            end: offset.saturating_add(index),
+        };
+        if !names.contains(name) {
+            return Err(Diagnostic::new("unknown_interpolation", Some(span)));
+        }
+        let marker = format!("{MARKER}{}-end", slots.len());
+        grow(budget, expanded.len(), marker.len())?;
+        expanded.push_str(&marker);
+        slots.push(Slot {
+            marker,
+            name: name.into(),
+            span,
+        });
+    }
+    Ok((expanded, slots))
+}
+
+fn parts(
+    text: &str,
+    slots: &[Slot],
+    seen: &mut [usize],
+    budget: &mut Budget,
+) -> Result<Vec<Part>, Diagnostic> {
+    budget.allocation(text.len())?;
+    let mut result = Vec::new();
+    let mut remainder = text;
+    while let Some(start) = remainder.find(MARKER) {
+        budget.charge(start + MARKER.len())?;
+        if start > 0 {
+            result.push(Part::Literal(remainder[..start].into()));
+        }
+        let after = &remainder[start + MARKER.len()..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        let slot_index = after[..digits].parse::<usize>().ok();
+        let slot = slot_index
+            .and_then(|index| slots.get(index).map(|slot| (index, slot)))
+            .filter(|(_, slot)| remainder[start..].starts_with(&slot.marker))
+            .ok_or_else(|| Diagnostic::new("reserved_html_marker", None))?;
+        seen[slot.0] += 1;
+        result.push(Part::Slot {
+            name: slot.1.name.clone(),
+            span: slot.1.span,
+        });
+        remainder = &remainder[start + slot.1.marker.len()..];
+    }
+    if !remainder.is_empty() {
+        result.push(Part::Literal(remainder.into()));
+    }
+    Ok(result)
+}
+
+fn grow(budget: &mut Budget, current: usize, additional: usize) -> Result<(), Diagnostic> {
+    if additional > budget.limits.input_bytes.saturating_sub(current) {
+        return Err(Diagnostic::limit("input_bytes", None));
+    }
+    budget.allocation(additional)
+}
+
+// Entity references must not forge a surviving slot to replace one discarded
+// by browser error recovery. Use the HTML tokenizer for entity decoding too.
+fn reject_encoded_markers(source: &str, budget: &mut Budget) -> Result<(), Diagnostic> {
+    if !source.contains('&') {
+        return Ok(());
+    }
+    struct CollisionGuard<'a> {
+        state: RefCell<(&'a mut Budget, String, Option<Diagnostic>)>,
+    }
+    impl TokenSink for CollisionGuard<'_> {
+        type Handle = ();
+
+        fn process_token(&self, token: Token, _: u64) -> TokenSinkResult<()> {
+            let mut state = self.state.borrow_mut();
+            let (budget, tail, error) = &mut *state;
+            if error.is_some() {
+                return TokenSinkResult::Continue;
+            }
+            if let Err(failure) = budget.charge(1) {
+                *error = Some(failure);
+                return TokenSinkResult::Continue;
+            }
+            fn check(text: &str, budget: &mut Budget) -> Result<(), Diagnostic> {
+                budget.charge(text.len())?;
+                if text.to_ascii_lowercase().contains(MARKER) {
+                    return Err(Diagnostic::new("reserved_html_marker", None));
+                }
+                Ok(())
+            }
+            let result = match token {
+                Token::CharacterTokens(text) => {
+                    // Character references can split adjacent text tokens.
+                    if let Err(failure) = grow(budget, tail.len(), text.len()) {
+                        *error = Some(failure);
+                        return TokenSinkResult::Continue;
+                    }
+                    tail.push_str(&text);
+                    let result = check(tail, budget);
+                    let mut start = tail.len().saturating_sub(MARKER.len() - 1);
+                    while !tail.is_char_boundary(start) {
+                        start += 1;
+                    }
+                    tail.drain(..start);
+                    result
+                }
+                Token::TagToken(tag) => {
+                    tail.clear();
+                    tag.attrs
+                        .iter()
+                        .try_for_each(|attr| check(&attr.value, budget))
+                }
+                Token::ParseError(_) => Ok(()),
+                _ => {
+                    tail.clear();
+                    Ok(())
+                }
+            };
+            if let Err(failure) = result {
+                *error = Some(failure);
+            }
+            TokenSinkResult::Continue
+        }
+    }
+    let tokenizer = Tokenizer::new(
+        CollisionGuard {
+            state: RefCell::new((budget, String::new(), None)),
+        },
+        Default::default(),
+    );
+    let queue = BufferQueue::default();
+    queue.push_back(StrTendril::from_slice(source));
+    let _ = tokenizer.feed(&queue);
+    tokenizer.end();
+    match tokenizer.sink.state.into_inner().2 {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+fn part_value(
+    part: &Part,
+    values: &BTreeMap<String, Option<Value>>,
+    budget: &mut Budget,
+) -> Result<String, Diagnostic> {
+    let (value, span) = match part {
+        Part::Literal(text) => {
+            budget.allocation(text.len())?;
+            return Ok(text.clone());
+        }
+        Part::Slot { name, span } => (values.get(name).and_then(Option::as_ref), *span),
+    };
+    let text = match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => {
+            budget
+                .allocation(text.len())
+                .map_err(|error| error.at(span))?;
+            return Ok(text.clone());
+        }
+        Some(Value::Bool(value)) => value.to_string(),
+        Some(Value::Number(number)) => {
+            let number = number
+                .as_f64()
+                .filter(|number| number.is_finite())
+                .ok_or_else(|| Diagnostic::new("invalid_number", Some(span)))?;
+            if number == 0.0 {
+                "0".into()
+            } else {
+                let mut text = serde_json::to_string(&number)
+                    .map_err(|_| Diagnostic::new("invalid_number", Some(span)))?;
+                if let Some(index) = text.find(".0")
+                    && (index + 2 == text.len() || text.as_bytes().get(index + 2) == Some(&b'e'))
+                {
+                    text.replace_range(index..index + 2, "");
+                }
+                text
+            }
+        }
+        Some(Value::Array(_) | Value::Object(_)) => {
+            return Err(Diagnostic::new("non_scalar_interpolation", Some(span)));
+        }
+    };
+    budget
+        .allocation(text.len())
+        .map_err(|error| error.at(span))?;
+    Ok(text)
+}
+
+fn render_parts(
+    parts: &[Part],
+    values: &BTreeMap<String, Option<Value>>,
+    budget: &mut Budget,
+    out: &mut String,
+    attribute: bool,
+) -> Result<(), Diagnostic> {
+    for part in parts {
+        budget.charge(1)?;
+        let text = part_value(part, values, budget)?;
+        escape(&text, attribute, budget, out).map_err(|error| match part {
+            Part::Slot { span, .. } => error.at(*span),
+            _ => error,
+        })?;
+    }
+    Ok(())
+}
+
+fn escape(
+    text: &str,
+    attribute: bool,
+    budget: &mut Budget,
+    out: &mut String,
+) -> Result<(), Diagnostic> {
+    budget.charge(text.len())?;
+    let mut start = 0;
+    for (index, ch) in text.char_indices() {
+        let replacement = match ch {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' if attribute => "&quot;",
+            '\'' if attribute => "&#39;",
+            // Browsers replace NUL in HTML source; do not emit one dynamically.
+            '\0' => "\u{fffd}",
+            _ => continue,
+        };
+        budget.write(out, &text[start..index])?;
+        budget.write(out, replacement)?;
+        start = index + ch.len_utf8();
+    }
+    budget.write(out, &text[start..])
+}
+
+fn validate_url(value: &str, kind: UrlKind, budget: &mut Budget) -> Result<(), Diagnostic> {
+    budget.charge(value.len())?;
+    if value.chars().any(char::is_control) {
+        return Err(Diagnostic::new("invalid_dynamic_url", None));
+    }
+    let base = Url::parse("https://fox.invalid/").expect("fixed URL");
+    let parsed = Url::options()
+        .base_url(Some(&base))
+        .parse(value)
+        .map_err(|_| Diagnostic::new("invalid_dynamic_url", None))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        && !(matches!(kind, UrlKind::Href) && matches!(parsed.scheme(), "mailto" | "tel"))
+    {
+        return Err(Diagnostic::new("invalid_dynamic_url", None));
+    }
+    Ok(())
+}
+
+fn dynamic_attribute(name: &str) -> bool {
+    matches!(
+        name,
+        "id" | "class"
+            | "title"
+            | "alt"
+            | "role"
+            | "placeholder"
+            | "value"
+            | "aria-label"
+            | "aria-description"
+            | "href"
+            | "src"
+    )
+}
+
+fn void_element(name: &str) -> bool {
+    matches!(
+        name,
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
+    )
+}
+
+fn banned_element(name: &str) -> bool {
+    matches!(
+        name,
+        "script"
+            | "style"
+            | "svg"
+            | "math"
+            | "noscript"
+            | "iframe"
+            | "xmp"
+            | "noembed"
+            | "noframes"
+            | "plaintext"
+            | "template"
+    )
+}
+
+struct ParseState<'a> {
+    budget: &'a mut Budget,
+    error: Option<Diagnostic>,
+    allocated: usize,
+    span: SourceSpan,
+}
+
+impl ParseState<'_> {
+    fn charge(&mut self, units: usize) -> bool {
+        if self.error.is_some() {
+            return false;
+        }
+        if let Err(error) = self.budget.charge(units) {
+            self.error = Some(error.at(self.span));
+            return false;
+        }
+        true
+    }
+
+    fn reject(&mut self, code: &'static str) {
+        if self.error.is_none() {
+            self.error = Some(Diagnostic::new(code, Some(self.span)));
+        }
+    }
+
+    fn allocate(&mut self, bytes: usize) -> bool {
+        if self.error.is_some() {
+            return false;
+        }
+        if let Err(error) = grow(self.budget, self.allocated, bytes) {
+            self.error = Some(error.at(self.span));
+            return false;
+        }
+        self.allocated += bytes;
+        true
+    }
+
+    fn check(&mut self) -> Result<(), Diagnostic> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        self.budget
+            .checkpoint()
+            .map_err(|error| error.at(self.span))
+    }
+}
+
+struct Guard<'a, 'b> {
+    inner: TreeBuilder<Handle, Arena<'a, 'b>>,
+    state: &'a RefCell<ParseState<'b>>,
+}
+
+impl TokenSink for Guard<'_, '_> {
+    type Handle = Handle;
+
+    fn process_token(&self, token: Token, line: u64) -> TokenSinkResult<Handle> {
+        {
+            let mut state = self.state.borrow_mut();
+            if !state.charge(1) {
+                return TokenSinkResult::Continue;
+            }
+            match &token {
+                Token::TagToken(tag) => {
+                    if !state.charge(tag.name.len() + tag.attrs.len()) {
+                        return TokenSinkResult::Continue;
+                    }
+                    if matches!(tag.name.as_ref(), "action" | "loading") {
+                        state.reject("unsupported_legacy_directive");
+                    }
+                    if banned_element(&tag.name) {
+                        state.reject("unsupported_html_element");
+                    }
+                    if tag.name.contains(MARKER) {
+                        state.reject("unsupported_interpolation_context");
+                    }
+                    for attr in &tag.attrs {
+                        if !state.charge(attr.name.local.len() + attr.value.len()) {
+                            return TokenSinkResult::Continue;
+                        }
+                        let name = attr.name.local.as_ref();
+                        if name.contains(MARKER)
+                            || (attr.value.contains(MARKER)
+                                && (name.starts_with("on")
+                                    || name == "srcdoc"
+                                    || !dynamic_attribute(name)))
+                        {
+                            state.reject("unsupported_interpolation_context");
+                        }
+                    }
+                }
+                Token::CommentToken(text) if text.contains(MARKER) => {
+                    state.reject("unsupported_interpolation_context");
+                }
+                Token::DoctypeToken(doctype)
+                    if [&doctype.name, &doctype.public_id, &doctype.system_id]
+                        .iter()
+                        .any(|value| {
+                            value.as_ref().is_some_and(|value| value.contains(MARKER))
+                        }) =>
+                {
+                    state.reject("unsupported_interpolation_context");
+                }
+                _ => {}
+            }
+            if state.error.is_some() {
+                return TokenSinkResult::Continue;
+            }
+        }
+        self.inner.process_token(token, line)
+    }
+
+    fn end(&self) {
+        self.inner.end();
+    }
+
+    fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
+        self.inner
+            .adjusted_current_node_present_but_not_in_html_namespace()
+    }
+}
+
+#[derive(Clone)]
+struct Handle {
+    index: usize,
+    name: QualName,
+}
+
+struct Node {
+    parent: Option<usize>,
+    children: Vec<usize>,
+    kind: Kind,
+}
+
+enum Kind {
+    Document,
+    Doctype,
+    Element(QualName, Vec<Attribute>),
+    Text(String),
+    Comment(String),
+}
+
+struct Arena<'a, 'b> {
+    nodes: RefCell<Vec<Node>>,
+    state: &'a RefCell<ParseState<'b>>,
+}
+
+impl Arena<'_, '_> {
+    fn document_handle() -> Handle {
+        Handle {
+            index: 0,
+            name: QualName::new(None, html5ever::ns!(html), html5ever::local_name!("html")),
+        }
+    }
+
+    fn create(&self, kind: Kind, bytes: usize, name: Option<QualName>) -> Handle {
+        let mut state = self.state.borrow_mut();
+        if !state.charge(1) {
+            return Self::document_handle();
+        }
+        if !state.allocate(std::mem::size_of::<Node>().saturating_add(bytes)) {
+            return Self::document_handle();
+        }
+        let mut nodes = self.nodes.borrow_mut();
+        let index = nodes.len();
+        nodes.push(Node {
+            parent: None,
+            children: Vec::new(),
+            kind,
+        });
+        Handle {
+            index,
+            name: name.unwrap_or_else(|| Self::document_handle().name),
+        }
+    }
+
+    fn insert(&self, parent: usize, before: Option<usize>, child: NodeOrText<Handle>) {
+        let mut state = self.state.borrow_mut();
+        if !state.charge(1) {
+            return;
+        }
+        let mut nodes = self.nodes.borrow_mut();
+        let moving = match &child {
+            NodeOrText::AppendNode(handle) => Some(handle.index),
+            NodeOrText::AppendText(_) => None,
+        };
+        let mut ancestor = Some(parent);
+        let mut depth = 0;
+        while let Some(index) = ancestor {
+            if moving == Some(index) {
+                state.reject("invalid_html_tree");
+                return;
+            }
+            depth += 1;
+            if let Err(error) = state.budget.depth(depth) {
+                state.error = Some(error.at(state.span));
+                return;
+            }
+            ancestor = nodes[index].parent;
+        }
+        let mut position = if let Some(before) = before {
+            if !state.charge(nodes[parent].children.len()) {
+                return;
+            }
+            nodes[parent]
+                .children
+                .iter()
+                .position(|index| *index == before)
+                .unwrap_or(nodes[parent].children.len())
+        } else {
+            nodes[parent].children.len()
+        };
+        let index = match child {
+            NodeOrText::AppendNode(handle) => handle.index,
+            NodeOrText::AppendText(text) => {
+                if !state.allocate(text.len()) {
+                    return;
+                }
+                if position > 0 {
+                    let previous = nodes[parent].children[position - 1];
+                    if let Kind::Text(existing) = &mut nodes[previous].kind {
+                        existing.push_str(&text);
+                        return;
+                    }
+                }
+                if !state.allocate(std::mem::size_of::<Node>()) {
+                    return;
+                }
+                let index = nodes.len();
+                nodes.push(Node {
+                    parent: None,
+                    children: Vec::new(),
+                    kind: Kind::Text(text.to_string()),
+                });
+                index
+            }
+        };
+        // Tree-builder handles normally refer to detached nodes. Adoption
+        // agency moves are detached here, rather than forming shared subtrees.
+        if let Some(old_parent) = nodes[index].parent {
+            if !state.charge(nodes[old_parent].children.len()) {
+                return;
+            }
+            nodes[old_parent].children.retain(|child| *child != index);
+            if old_parent == parent {
+                if !state.charge(nodes[parent].children.len()) {
+                    return;
+                }
+                position = before
+                    .and_then(|before| {
+                        nodes[parent]
+                            .children
+                            .iter()
+                            .position(|child| *child == before)
+                    })
+                    .unwrap_or(nodes[parent].children.len());
+            }
+        }
+        if index == 0 || index == parent {
+            state.reject("invalid_html_tree");
+            return;
+        }
+        nodes[index].parent = Some(parent);
+        let position = position.min(nodes[parent].children.len());
+        if !state.allocate(std::mem::size_of::<usize>())
+            || !state.charge(nodes[parent].children.len() - position)
+        {
+            return;
+        }
+        nodes[parent].children.insert(position, index);
+    }
+}
+
+impl TreeSink for Arena<'_, '_> {
+    type Handle = Handle;
+    type Output = Self;
+    type ElemName<'a>
+        = &'a QualName
+    where
+        Self: 'a;
+
+    fn finish(self) -> Self {
+        self
+    }
+
+    fn parse_error(&self, _message: Cow<'static, str>) {
+        self.state.borrow_mut().charge(1);
+    }
+
+    fn get_document(&self) -> Handle {
+        Self::document_handle()
+    }
+
+    fn elem_name<'a>(&'a self, target: &'a Handle) -> &'a QualName {
+        &target.name
+    }
+
+    fn create_element(&self, name: QualName, attrs: Vec<Attribute>, _: ElementFlags) -> Handle {
+        let bytes = attrs
+            .iter()
+            .map(|attr| {
+                std::mem::size_of::<Attribute>()
+                    .saturating_add(attr.name.local.len())
+                    .saturating_add(attr.value.len())
+            })
+            .fold(name.local.len(), usize::saturating_add);
+        self.create(Kind::Element(name.clone(), attrs), bytes, Some(name))
+    }
+
+    fn create_comment(&self, text: StrTendril) -> Handle {
+        let bytes = text.len();
+        self.create(Kind::Comment(text.to_string()), bytes, None)
+    }
+
+    fn create_pi(&self, _target: StrTendril, data: StrTendril) -> Handle {
+        self.create_comment(data)
+    }
+
+    fn append(&self, parent: &Handle, child: NodeOrText<Handle>) {
+        self.insert(parent.index, None, child);
+    }
+
+    fn append_based_on_parent_node(
+        &self,
+        element: &Handle,
+        previous: &Handle,
+        child: NodeOrText<Handle>,
+    ) {
+        let parent = self.nodes.borrow()[element.index].parent;
+        if let Some(parent) = parent {
+            self.insert(parent, Some(element.index), child);
+        } else {
+            self.insert(previous.index, None, child);
+        }
+    }
+
+    fn append_doctype_to_document(&self, _: StrTendril, _: StrTendril, _: StrTendril) {
+        let child = self.create(Kind::Doctype, 0, None);
+        self.insert(0, None, NodeOrText::AppendNode(child));
+    }
+
+    fn get_template_contents(&self, _: &Handle) -> Handle {
+        // Guard rejects every template token before the tree builder sees it.
+        Self::document_handle()
+    }
+
+    fn same_node(&self, left: &Handle, right: &Handle) -> bool {
+        left.index == right.index
+    }
+
+    fn set_quirks_mode(&self, _: QuirksMode) {}
+
+    fn append_before_sibling(&self, sibling: &Handle, child: NodeOrText<Handle>) {
+        let parent = self.nodes.borrow()[sibling.index].parent;
+        if let Some(parent) = parent {
+            self.insert(parent, Some(sibling.index), child);
+        }
+    }
+
+    fn add_attrs_if_missing(&self, target: &Handle, attrs: Vec<Attribute>) {
+        let mut state = self.state.borrow_mut();
+        if !state.charge(attrs.len()) {
+            return;
+        }
+        let mut nodes = self.nodes.borrow_mut();
+        if let Kind::Element(_, existing) = &mut nodes[target.index].kind {
+            for attr in attrs {
+                if !state.charge(existing.len()) {
+                    return;
+                }
+                if !existing.iter().any(|old| old.name == attr.name) {
+                    if !state.allocate(
+                        std::mem::size_of::<Attribute>()
+                            .saturating_add(attr.name.local.len())
+                            .saturating_add(attr.value.len()),
+                    ) {
+                        return;
+                    }
+                    existing.push(attr);
+                }
+            }
+        }
+    }
+
+    fn remove_from_parent(&self, target: &Handle) {
+        let mut nodes = self.nodes.borrow_mut();
+        if let Some(parent) = nodes[target.index].parent.take() {
+            if !self.state.borrow_mut().charge(nodes[parent].children.len()) {
+                return;
+            }
+            nodes[parent]
+                .children
+                .retain(|child| *child != target.index);
+        }
+    }
+
+    fn reparent_children(&self, node: &Handle, parent: &Handle) {
+        let children = std::mem::take(&mut self.nodes.borrow_mut()[node.index].children);
+        for index in children {
+            self.nodes.borrow_mut()[index].parent = None;
+            let name = match &self.nodes.borrow()[index].kind {
+                Kind::Element(name, _) => name.clone(),
+                _ => Self::document_handle().name,
+            };
+            self.insert(
+                parent.index,
+                None,
+                NodeOrText::AppendNode(Handle { index, name }),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::template::{Cancellation, Limits};
+    use serde_json::json;
+
+    fn budget() -> Budget {
+        Budget::new(Limits::default(), Cancellation::default())
+    }
+
+    fn compile(source: &str) -> Result<HtmlPlan, Diagnostic> {
+        HtmlPlan::compile(
+            source,
+            10,
+            &BTreeSet::from(["x".into(), "y".into()]),
+            &mut budget(),
+        )
+    }
+
+    fn render(source: &str, x: Option<Value>, y: Option<Value>) -> Result<String, Diagnostic> {
+        compile(source)?.render(
+            &BTreeMap::from([("x".into(), x), ("y".into(), y)]),
+            &mut budget(),
+        )
+    }
+
+    #[test]
+    fn html_plan_is_send_and_sync() {
+        fn assert_traits<T: Send + Sync>() {}
+        assert_traits::<HtmlPlan>();
+    }
+
+    #[test]
+    fn escapes_decoded_html_and_values_without_reinterpreting_dollars() {
+        let output = render(
+            r#"<p title="$x">A&amp;B $$x $x</p>"#,
+            Some(json!(r#"<>&"'"#)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            "<html><head></head><body><p title=\"&lt;&gt;&amp;&quot;&#39;\">A&amp;B $x &lt;&gt;&amp;\"'</p></body></html>"
+        );
+        assert!(render("<p>$unknown</p>", None, None).is_err());
+        assert!(compile("<p>{{ x }}</p>").is_err());
+    }
+
+    #[test]
+    fn normalizes_html5_tables_and_preserves_rcdata() {
+        let output = render(
+            "<table><tr><td>$x</table><textarea>$y</textarea>",
+            Some(json!("cell")),
+            Some(json!("\n</textarea><script>alert(1)</script>")),
+        )
+        .unwrap();
+        assert!(output.contains("<tbody><tr><td>cell</td></tr></tbody>"));
+        assert!(output.contains(
+            "<textarea>\n\n&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;</textarea>"
+        ));
+    }
+
+    #[test]
+    fn rejects_lost_moved_and_unsupported_slots() {
+        for source in [
+            "<$x>hello</$x>",
+            "<p $x='yes'>hello</p>",
+            "<!-- $x -->",
+            "<!DOCTYPE $x>",
+            "<p onclick='$x'>",
+            "<p style='$x'>",
+            "<p srcdoc='$x'>",
+            "<p data-value='$x'>",
+            "<img srcset='$x'>",
+            "<p title='first' title='$x'>",
+            "<select><img title='$x'></select>",
+            "<p title='$x",
+            "<b title='$x'><p></b>text",
+        ] {
+            assert!(compile(source).is_err(), "accepted {source}");
+        }
+        for source in [
+            "<select><img title='$x'></select>&#102;ox-internal-slot-0-end",
+            "<select><img title='$x'></select><p title='&#102;ox-internal-slot-0-end'>",
+        ] {
+            assert_eq!(compile(source).err().unwrap().code, "reserved_html_marker");
+        }
+    }
+
+    #[test]
+    fn rejects_executable_foreign_and_rawtext_contexts_even_without_slots() {
+        for source in [
+            "<script>alert(1)</script>",
+            "<style>p{color:red}</style>",
+            "<svg><title>Hi</title></svg>",
+            "<math><mtext>Hi</mtext></math>",
+            "<select><svg></svg></select>",
+            "<noscript><p title='$x'></noscript>",
+            "<iframe>$x</iframe>",
+            "<xmp>$x</xmp>",
+            "<noembed>$x</noembed>",
+            "<noframes>$x</noframes>",
+            "<plaintext>$x",
+            "<template>$x</template>",
+        ] {
+            assert!(compile(source).is_err(), "accepted {source}");
+        }
+        assert!(compile("<action>legacy</action>").is_err());
+        assert!(compile("<loading>legacy</loading>").is_err());
+        assert!(compile("<p loading='$x'>").is_err());
+        assert!(compile("<p>Exec::legacy()</p>").is_err());
+    }
+
+    #[test]
+    fn preserves_benign_static_attributes_without_whitelisting_dynamic_ones() {
+        let output = render(
+            "<form action='/submit'><img loading='lazy'></form>",
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(output.contains("<form action=\"/submit\"><img loading=\"lazy\"></form>"));
+        assert!(compile("<form action='$x'>").is_err());
+        assert!(compile("<img loading='$x'>").is_err());
+    }
+
+    #[test]
+    fn first_child_text_nodes_consume_arena_node_allocation() {
+        let mut budget = budget();
+        let node_bytes = std::mem::size_of::<Node>();
+        // Document + text payload + one child handle would fit without the
+        // missing text-node charge, but document + text node must not fit.
+        budget.limits.input_bytes = node_bytes + 1 + std::mem::size_of::<usize>();
+        let state = RefCell::new(ParseState {
+            budget: &mut budget,
+            error: None,
+            allocated: node_bytes,
+            span: SourceSpan { start: 0, end: 1 },
+        });
+        let arena = Arena {
+            nodes: RefCell::new(vec![Node {
+                parent: None,
+                children: Vec::new(),
+                kind: Kind::Document,
+            }]),
+            state: &state,
+        };
+        arena.insert(0, None, NodeOrText::AppendText(StrTendril::from_slice("a")));
+        assert_eq!(
+            state.borrow().error.as_ref().unwrap().resource,
+            Some("input_bytes")
+        );
+        assert_eq!(arena.nodes.borrow().len(), 1);
+    }
+
+    #[test]
+    fn validates_whole_entity_decoded_urls() {
+        for (source, x, y) in [
+            ("<a href='$x'>link</a>", "javascript:alert(1)", ""),
+            ("<a href='$x:$y'>link</a>", "javascript", "alert(1)"),
+            ("<a href='java$x'>link</a>", "script:alert(1)", ""),
+            ("<a href='jav&#97;script:$x'>link</a>", "alert(1)", ""),
+            ("<a href='$x'>link</a>", " \tjavaScript:alert(1)", ""),
+            ("<img src='$x'>", "data:image/svg+xml,test", ""),
+            ("<img src='$x'>", "mailto:test@example.com", ""),
+            ("<a href='$x'>link</a>", "/ok\nbad", ""),
+            ("<a href='$x'>link</a>", "https://[bad", ""),
+        ] {
+            let error = render(source, Some(json!(x)), Some(json!(y))).unwrap_err();
+            assert_eq!(error.code, "invalid_dynamic_url", "{source}");
+            assert!(error.span.is_some());
+        }
+        for value in [
+            "/path?q=one&next=two",
+            "../relative",
+            "#section",
+            "//example.com/path",
+            "https://example.com/",
+            "http://example.com/",
+            "mailto:test@example.com",
+            "tel:+123",
+            "",
+        ] {
+            let output = render("<a href='$x'>link</a>", Some(json!(value)), None).unwrap();
+            assert!(output.contains("<a href="));
+        }
+        assert!(
+            render(
+                "<link rel='stylesheet' href='$x'>",
+                Some(json!("/styles/main.css")),
+                None
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn renders_scalars_and_rejects_collections_with_source_spans() {
+        assert!(
+            render("<p>$x/$y</p>", Some(Value::Null), None)
+                .unwrap()
+                .contains("<p>/</p>")
+        );
+        for (value, expected) in [
+            (json!(false), "false"),
+            (json!(true), "true"),
+            (json!(-0.0), "0"),
+            (json!(42.0), "42"),
+            (json!(1.0e30), "1e+30"),
+            (json!(9007199254740993_u64), "9007199254740992"),
+        ] {
+            let output = render("<p>$x</p>", Some(value), None).unwrap();
+            assert!(output.contains(&format!("<p>{expected}</p>")), "{output}");
+        }
+        for value in [json!([1, 2]), json!({"key": "value"})] {
+            let error = render("<p>$x</p>", Some(value), None).unwrap_err();
+            assert_eq!(error.code, "non_scalar_interpolation");
+            assert_eq!(error.span, Some(SourceSpan { start: 13, end: 15 }));
+        }
+    }
+
+    #[test]
+    fn source_dom_work_output_and_cancellation_are_bounded() {
+        // Text compilation must remain linear, not charge cumulative string
+        // length for each appended byte.
+        assert!(compile(&format!("<p>{}</p>", "a".repeat(10_000))).is_ok());
+        let source = "<div>".repeat(100_000);
+        assert_eq!(
+            compile(&source).err().unwrap().resource,
+            Some("source_bytes")
+        );
+        let source = "<div>".repeat(100);
+        assert_eq!(compile(&source).err().unwrap().resource, Some("depth"));
+        let mut small = budget();
+        small.limits.input_bytes = 100;
+        assert_eq!(
+            HtmlPlan::compile("<p>hello</p>", 0, &BTreeSet::new(), &mut small)
+                .err()
+                .unwrap()
+                .resource,
+            Some("input_bytes")
+        );
+        let mut small = budget();
+        small.limits.output_bytes = 8;
+        assert_eq!(
+            compile("<p>hello</p>")
+                .unwrap()
+                .render(&BTreeMap::new(), &mut small)
+                .unwrap_err()
+                .resource,
+            Some("output_bytes")
+        );
+        let cancellation = Cancellation::default();
+        let mut cancelled = Budget::new(Limits::default(), cancellation.clone());
+        cancellation.cancel();
+        assert_eq!(
+            HtmlPlan::compile("<p>hello</p>", 0, &BTreeSet::new(), &mut cancelled)
+                .err()
+                .unwrap()
+                .code,
+            "cancelled"
+        );
+    }
+}
