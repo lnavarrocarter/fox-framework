@@ -104,9 +104,19 @@ Clock regression or poisoned synchronization also fails closed with 503.
 Clones share a bounded synchronized map; separate limiter instances have separate
 quotas. Time comes from `std::time::Instant` and no lock spans an await. Keys use
 the actual TCP peer IP, not its port, `Forwarded` or `X-Forwarded-For`. Behind a
-reverse proxy, clients therefore share the proxy's quota. Distributed quotas,
-trusted-proxy interpretation and authenticated identity policies are not provided.
+reverse proxy, clients therefore share the proxy's quota. Trusted-proxy
+interpretation and authenticated identity policies are not provided.
 Middleware cannot cover transport failures rejected before application dispatch.
+
+### Shared quotas
+
+`RateLimiter::with_store(config, store)` keeps the buckets in a `QuotaStore`
+instead of the process-local map, so every process using the same store
+enforces one quota per peer IP. The store must consume a token atomically with
+the limiter's capacity and refill rate; `max_keys` does not apply, since stores
+expire idle buckets. `Limited { retry_after_seconds }` becomes 429 with
+`Retry-After` (at least one second), and a store error becomes 503 with no
+details. The [`fox-redis`](redis.md) crate provides a Redis store.
 
 ### Static snapshots
 

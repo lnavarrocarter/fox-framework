@@ -2,10 +2,13 @@
 
 use fox_framework::{
     App, FoxFactory, HttpError, Method, ServerConfig, middleware, text,
-    web::{Cors, CorsConfig, RateLimitConfig, RateLimiter, StaticAsset, StaticAssets},
+    web::{
+        Cors, CorsConfig, QuotaDecision, QuotaFuture, QuotaStore, RateLimitConfig, RateLimiter,
+        StaticAsset, StaticAssets,
+    },
 };
 use std::{
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -285,6 +288,78 @@ async fn limiter_counts_peer_ip_not_port_or_forwarded_headers_and_fails_closed()
             .await
             .starts_with("HTTP/1.1 429")
     );
+    stop(server).await;
+}
+
+/// A scripted shared store: answers in order, then errors.
+struct ScriptedStore {
+    answers: std::sync::Mutex<Vec<QuotaDecision>>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl QuotaStore for ScriptedStore {
+    fn admit<'a>(&'a self, peer: IpAddr, config: &'a RateLimitConfig) -> QuotaFuture<'a> {
+        assert_eq!(peer, IpAddr::from([127, 0, 0, 1]));
+        assert_eq!(config.capacity, 3);
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let next = self.answers.lock().unwrap().pop();
+        Box::pin(async move { next.ok_or_else(|| "store offline".into()) })
+    }
+}
+
+#[tokio::test]
+async fn shared_store_decides_admission_and_store_errors_fail_closed() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let store = ScriptedStore {
+        // Popped from the back: allowed, limited (0 is raised to 1), then error.
+        answers: std::sync::Mutex::new(vec![
+            QuotaDecision::Limited {
+                retry_after_seconds: 0,
+            },
+            QuotaDecision::Allowed,
+        ]),
+        calls: calls.clone(),
+    };
+    let limiter = RateLimiter::with_store(
+        RateLimitConfig {
+            capacity: 3,
+            ..RateLimitConfig::default()
+        },
+        store,
+    )
+    .unwrap();
+    assert!(format!("{limiter:?}").contains("shared_store: true"));
+    let handled = Arc::new(AtomicUsize::new(0));
+    let seen = handled.clone();
+    let server = start(
+        app()
+            .middleware(move |request, next| {
+                let limiter = limiter.clone();
+                async move { limiter.run(request, next).await }
+            })
+            .route(Method::GET, "/", move |_| {
+                let seen = seen.clone();
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    Ok(text("ok"))
+                }
+            })
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        request(&server, "GET", "/", "")
+            .await
+            .starts_with("HTTP/1.1 200")
+    );
+    let limited = request(&server, "GET", "/", "").await;
+    assert!(limited.starts_with("HTTP/1.1 429"));
+    assert!(limited.contains("retry-after: 1\r\n"));
+    let failed = request(&server, "GET", "/", "").await;
+    assert!(failed.starts_with("HTTP/1.1 503"));
+    assert!(!failed.contains("store offline"));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(handled.load(Ordering::SeqCst), 1);
     stop(server).await;
 }
 

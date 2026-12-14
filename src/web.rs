@@ -1,5 +1,6 @@
-//! Opt-in HTTP controls: exact CORS policy, process-local peer-IP quotas and
-//! immutable, explicitly published in-memory assets.
+//! Opt-in HTTP controls: exact CORS policy, peer-IP quotas (process-local, or
+//! shared through a [`QuotaStore`]) and immutable, explicitly published
+//! in-memory assets.
 //!
 //! These controls do not provide authentication, CSRF protection, trusted-proxy
 //! handling or filesystem confinement.
@@ -10,7 +11,11 @@ use crate::{
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use std::{
     collections::{BTreeMap, HashSet},
+    error::Error,
+    fmt,
+    future::Future,
     net::IpAddr,
+    pin::Pin,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -224,12 +229,54 @@ impl Default for RateLimitConfig {
     }
 }
 
+/// Outcome of one admission in a shared [`QuotaStore`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuotaDecision {
+    /// A token was consumed; the request proceeds.
+    Allowed,
+    /// The bucket is empty; answered with 429 and this `Retry-After`.
+    Limited {
+        /// Whole seconds until a token is available, at least one.
+        retry_after_seconds: u64,
+    },
+}
+
+/// Error from a [`QuotaStore`]. The limiter logs it and answers 503 without
+/// exposing the details.
+pub type QuotaError = Box<dyn Error + Send + Sync>;
+
+/// Future returned by [`QuotaStore::admit`].
+pub type QuotaFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<QuotaDecision, QuotaError>> + Send + 'a>>;
+
+/// Shared token-bucket storage for [`RateLimiter::with_store`], so several
+/// processes enforce one quota per peer IP. Implementations must consume a
+/// token atomically (for example with a server-side script) and apply the
+/// limiter's capacity and refill rate. `max_keys` does not apply: stores bound
+/// memory by expiring idle buckets.
+pub trait QuotaStore: Send + Sync + 'static {
+    /// Consume one token for `peer` under `config`, or report when one will be
+    /// available.
+    fn admit<'a>(&'a self, peer: IpAddr, config: &'a RateLimitConfig) -> QuotaFuture<'a>;
+}
+
 /// A bounded, concurrency-safe peer-IP limiter. Clones share quotas; independent
-/// instances do not. Forwarding headers and peer ports never influence the key.
-#[derive(Clone, Debug)]
+/// instances do not, unless they share a [`QuotaStore`]. Forwarding headers and
+/// peer ports never influence the key.
+#[derive(Clone)]
 pub struct RateLimiter {
     config: RateLimitConfig,
     state: Arc<Mutex<LimitState>>,
+    store: Option<Arc<dyn QuotaStore>>,
+}
+
+impl fmt::Debug for RateLimiter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RateLimiter")
+            .field("config", &self.config)
+            .field("shared_store", &self.store.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -275,15 +322,40 @@ impl RateLimiter {
         Ok(Self {
             config,
             state: Arc::new(Mutex::new(LimitState::default())),
+            store: None,
         })
+    }
+
+    /// Like [`RateLimiter::new`], but buckets live in `store`, shared by every
+    /// process that uses it. A store error answers 503 for that request.
+    pub fn with_store(
+        config: RateLimitConfig,
+        store: impl QuotaStore,
+    ) -> Result<Self, ConfigError> {
+        let mut limiter = Self::new(config)?;
+        limiter.store = Some(Arc::new(store));
+        Ok(limiter)
     }
 
     /// Consume one token before invoking the next handler (including failures).
     /// Returns explicit 429 + integer `Retry-After`, or 503 on key/clock/lock
     /// failure. No lock is held while awaiting the remaining middleware.
     pub async fn run(&self, request: Request, next: Next) -> Result<Response, HttpError> {
-        // Sample time under the lock so concurrent callers cannot reorder samples.
-        match self.check(request.peer_addr().ip()) {
+        let admission = match &self.store {
+            Some(store) => match store.admit(request.peer_addr().ip(), &self.config).await {
+                Ok(QuotaDecision::Allowed) => Admission::Allowed,
+                Ok(QuotaDecision::Limited {
+                    retry_after_seconds,
+                }) => Admission::Limited(retry_after_seconds.max(1)),
+                Err(error) => {
+                    tracing::warn!(%error, "shared rate-limit store failed; answering 503");
+                    Admission::Unavailable
+                }
+            },
+            // Sample time under the lock so concurrent callers cannot reorder samples.
+            None => self.check(request.peer_addr().ip()),
+        };
+        match admission {
             Admission::Allowed => next.run(request).await,
             Admission::Limited(seconds) => {
                 let mut response = text("Too Many Requests");
