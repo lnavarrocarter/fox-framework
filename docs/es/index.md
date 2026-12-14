@@ -25,6 +25,7 @@ La alpha HTTP implementa el servidor y CLI Rust. La rama H2 añade el
 - [Bases de datos SQL: PostgreSQL y MySQL/MariaDB](sql.md)
 - [Redis: caché, rate limiting compartido y pub/sub](redis.md)
 - [Bases documentales: MongoDB y DynamoDB](documents.md)
+- [Almacenes vectoriales: pgvector, Qdrant, Chroma y Pinecone](vectors.md)
 - [Artefacto de aceptación iPhone/Android real](mobile-acceptance.md)
 - [Render real en navegador: MVP WebAssembly y límites móviles](wasm.md)
 - [Fuzzing acotado del motor y reproducción](fuzzing.md)

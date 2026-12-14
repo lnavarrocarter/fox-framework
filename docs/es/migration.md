@@ -33,15 +33,17 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | PostgreSQL, MySQL/MariaDB | Crate `fox-sql`: pool, transacciones, migraciones explícitas, health check | [Guía SQL](sql.md); `auth` sobre PostgreSQL pendiente |
 | Redis: caché, rate limiting distribuido, pub/sub | Crate `fox-redis`: caché JSON con TTL, `QuotaStore` compartido para el limitador del núcleo, pub/sub acotado | [Redis](redis.md); sesiones de `auth` en Redis en [#124](https://github.com/lnavarrocarter/fox-framework/issues/124) |
 | Bases documentales (MongoDB, DynamoDB) | Crates `fox-mongo` y `fox-dynamodb`: repositorios tipados con versión y paginación | [Bases documentales](documents.md) |
+| Almacenes vectoriales (pgvector, Qdrant, Chroma, Pinecone) | Contrato `fox-vectors` con filtros portables y almacén en memoria; crates `fox-qdrant`, `fox-chroma`, `fox-pinecone` y la feature `pgvector` de `fox-sql` | [Almacenes vectoriales](vectors.md) |
 | Agentes autónomos, eventos/plugins | No | Integraciones H10/H11 separadas |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
 | Sitio Next.js/Nextra | Retirado; guías/API bilingües renderizadas con Fox | [Build y publicación](sites.md) |
 
 Los primeros adaptadores nuevos de identidad local/SQLite y modelo compatible
 no prometen compatibilidad de API histórica. Los restantes adaptadores de
-datos/identidad/proveedor/vectores/serverless, eventos y plugins siguen sin
-portarse; la resiliencia tiene sus políticas base (`resilience`) y Redis su
-crate `fox-redis`, no la API heredada. El roadmap no demuestra implementación.
+datos/identidad/proveedor/serverless, eventos y plugins siguen sin portarse;
+la resiliencia tiene sus políticas base (`resilience`), Redis su crate
+`fox-redis` y los almacenes vectoriales los crates `fox-vectors`, no la API
+heredada. El roadmap no demuestra implementación.
 
 ## Migrar aplicaciones HTTP
 
