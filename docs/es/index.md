@@ -22,6 +22,7 @@ La alpha HTTP implementa el servidor y CLI Rust. La rama H2 añade el
 - [Generación configurable de datos IA tipados](ai.md)
 - [Políticas de resiliencia: timeouts, reintentos, circuit breaker y bulkheads](resilience.md)
 - [Telemetría: convenciones de tracing y OpenTelemetry](telemetry.md)
+- [Bases de datos SQL: PostgreSQL y MySQL/MariaDB](sql.md)
 - [Redis: caché, rate limiting compartido y pub/sub](redis.md)
 - [Bases documentales: MongoDB y DynamoDB](documents.md)
 - [Artefacto de aceptación iPhone/Android real](mobile-acceptance.md)
