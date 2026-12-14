@@ -96,5 +96,9 @@ required-features = ["resilience"]
 
 # Lowers the process descriptor limit, so it runs in its own test binary.
 [[test]]
+name = "telemetry"
+required-features = ["server"]
+
+[[test]]
 name = "accept"
 required-features = ["server"]

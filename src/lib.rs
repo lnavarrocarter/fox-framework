@@ -34,6 +34,8 @@ mod server;
 pub mod site;
 #[cfg(feature = "streaming")]
 pub mod streaming;
+#[cfg(feature = "server")]
+pub mod telemetry;
 pub mod template;
 #[cfg(feature = "server")]
 pub mod web;

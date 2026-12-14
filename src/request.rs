@@ -56,6 +56,13 @@ impl Request {
             .and_then(|metadata| metadata.pattern.as_deref())
     }
 
+    /// Validated incoming W3C trace context (`traceparent`/`tracestate`), if any.
+    pub fn trace_context(&self) -> Option<&crate::telemetry::TraceContext> {
+        self.inner
+            .extensions()
+            .get::<crate::telemetry::TraceContext>()
+    }
+
     /// Parse a JSON body. Requires `application/json` or `application/*+json`.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, HttpError> {
         let content_type = self

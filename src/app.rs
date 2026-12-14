@@ -78,6 +78,7 @@ impl FoxFactory {
             observability: None,
             #[cfg(feature = "health")]
             health: None,
+            telemetry: Arc::new(crate::telemetry::Conventions),
         })
     }
 }
@@ -90,6 +91,7 @@ pub struct App {
     pub(crate) observability: Option<crate::observe::Observability>,
     #[cfg(feature = "health")]
     pub(crate) health: Option<Arc<crate::health::HealthState>>,
+    pub(crate) telemetry: Arc<dyn crate::telemetry::Telemetry>,
 }
 
 impl App {
@@ -142,6 +144,14 @@ impl App {
             async move { crate::health::readiness(&state).await }
         })
         .map_err(|_| PATH_ERROR)
+    }
+
+    /// Install a request telemetry hook such as `fox_otel`'s; replaces the
+    /// default [`crate::telemetry::Conventions`]. Handlers always run inside
+    /// the conventional `http.request` span.
+    pub fn telemetry(mut self, telemetry: impl crate::telemetry::Telemetry) -> Self {
+        self.telemetry = Arc::new(telemetry);
+        self
     }
 
     /// Register an async route. Paths are exact and never gain an `/api` prefix.

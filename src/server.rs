@@ -349,20 +349,34 @@ async fn handle(
     let head = request.method() == http::Method::HEAD;
     #[cfg(feature = "streaming")]
     request.extensions_mut().insert(transport.lifecycle.clone());
+    let pattern = crate::router::pattern(&app.routes, request.method(), request.uri().path());
+    let trace_context = crate::telemetry::TraceContext::from_headers(request.headers());
+    let started = std::time::Instant::now();
+    let start = crate::telemetry::RequestStart {
+        method: crate::telemetry::method_label(request.method()),
+        route: pattern,
+        trace_context: trace_context.as_ref(),
+    };
+    let span = app.telemetry.start(&start);
     let observation = if let Some(observer) = &app.observability {
-        let pattern = crate::router::pattern(&app.routes, request.method(), request.uri().path());
         let observation = match observer.begin(request.method(), pattern) {
             Ok(observation) => observation,
             Err(error) => return Ok(finish_response(error.into_response(), head, &transport)),
         };
-        request
-            .extensions_mut()
-            .insert(observation.metadata(pattern));
+        let metadata = observation.metadata(pattern);
+        span.record(crate::telemetry::REQUEST_ID, metadata.id.as_str());
+        request.extensions_mut().insert(metadata);
         Some(observation)
     } else {
         None
     };
-    let processing = CatchPanic(Box::pin(process(&app, request, peer)));
+    if let Some(context) = &trace_context {
+        request.extensions_mut().insert(context.clone());
+    }
+    let processing = tracing::Instrument::instrument(
+        CatchPanic(Box::pin(process(&app, request, peer))),
+        span.clone(),
+    );
     let response = match timeout(app.config.request_timeout, processing).await {
         Ok(Ok(response)) => response,
         Ok(Err(())) => {
@@ -375,8 +389,18 @@ async fn handle(
         }
     };
     let mut response = finish_response(response, head, &transport);
+    let status = response.status().as_u16();
+    crate::telemetry::record_status(&span, status);
+    app.telemetry.finish(
+        &span,
+        &crate::telemetry::RequestEnd {
+            start: &start,
+            status,
+            elapsed: started.elapsed(),
+        },
+    );
     if let Some(observation) = observation {
-        let id = observation.finish(response.status().as_u16());
+        let id = observation.finish(status);
         response.headers_mut().insert(
             http::HeaderName::from_static("x-request-id"),
             HeaderValue::from_str(&id).expect("generated identifier is a valid header"),
