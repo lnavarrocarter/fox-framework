@@ -10,7 +10,8 @@ certification or claim that the engine is secure**. The first
 sanitizer. Track requirements in
 [#48](https://github.com/lnavarrocarter/fox-framework/issues/48).
 
-Current HTTP controls include buffered-body/concurrency limits, deadlines,
+Current HTTP controls include buffered-body/concurrency limits, read, handler
+and write deadlines (clients that stop reading release their connection),
 bounded drain, sanitized internal HTTP errors and optional response headers.
 These do not provide authentication, CSRF, CORS, TLS or safe template evaluation.
 Parsing/body/deadline failures happen outside application middleware.

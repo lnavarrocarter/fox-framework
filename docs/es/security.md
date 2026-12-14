@@ -10,7 +10,8 @@ certificación ni afirmación de que el motor sea seguro**. La primera
 HTML. Seguimiento en
 [#48](https://github.com/lnavarrocarter/fox-framework/issues/48).
 
-HTTP ya dispone de límites de cuerpos/conexiones, plazos, apagado acotado,
+HTTP ya dispone de límites de cuerpos/conexiones, plazos de lectura, handler y
+escritura (clientes que no leen liberan su conexión), apagado acotado,
 errores internos sanitizados y headers opcionales. Eso no aporta autenticación,
 CSRF, CORS, TLS ni evaluación segura de plantillas. Los errores de parsing,
 cuerpo y plazo ocurren fuera del middleware de aplicación.
