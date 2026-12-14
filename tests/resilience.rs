@@ -2,8 +2,8 @@
 //! advance instantly and exactly.
 
 use fox_framework::resilience::{
-    BreakerState, Bulkhead, BulkheadConfig, CircuitBreaker, CircuitBreakerConfig, Failure,
-    Resilience, ResilienceError, Retry, RetryConfig, TripCondition,
+    BreakerPermit, BreakerState, Bulkhead, BulkheadConfig, CircuitBreaker, CircuitBreakerConfig,
+    Failure, MAX_DURATION, Resilience, ResilienceError, Retry, RetryConfig, TripCondition,
 };
 use std::{
     sync::{
@@ -376,4 +376,149 @@ async fn retries_stop_when_the_circuit_opens() {
         }
         other => panic!("unexpected result: {other:?}"),
     }
+}
+
+/// Opens a two-probe breaker, starts a slow probe in round 1, fails round 1
+/// with a second probe, and waits for the cooldown. Returns the breaker and
+/// the still-running round-1 probe.
+async fn breaker_with_stale_probe() -> (Arc<CircuitBreaker>, BreakerPermit) {
+    let breaker = consecutive_breaker(1, 2);
+    breaker.acquire::<()>().unwrap().failure();
+    tokio::time::advance(Duration::from_secs(10)).await;
+    let slow = breaker.acquire::<()>().unwrap();
+    breaker.acquire::<()>().unwrap().failure();
+    assert_eq!(breaker.snapshot().state, BreakerState::Open);
+    tokio::time::advance(Duration::from_secs(10)).await;
+    (breaker, slow)
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_probe_outcomes_do_not_decide_the_next_round() {
+    let (breaker, slow) = breaker_with_stale_probe().await;
+    let first = breaker.acquire::<()>().unwrap();
+    let second = breaker.acquire::<()>().unwrap();
+    // The round-1 probe finishes now: it must not free a slot or count.
+    slow.success();
+    assert!(
+        matches!(breaker.acquire::<()>(), Err(ResilienceError::CircuitOpen)),
+        "a stale probe freed a slot of the new round"
+    );
+    first.success();
+    assert_eq!(
+        breaker.snapshot().state,
+        BreakerState::HalfOpen,
+        "a stale probe counted towards closing the new round"
+    );
+    second.success();
+    assert_eq!(breaker.snapshot().state, BreakerState::Closed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_stale_probes_do_not_free_new_round_slots() {
+    let (breaker, slow) = breaker_with_stale_probe().await;
+    let _first = breaker.acquire::<()>().unwrap();
+    let _second = breaker.acquire::<()>().unwrap();
+    drop(slow); // a cancelled probe from the previous round
+    assert!(matches!(
+        breaker.acquire::<()>(),
+        Err(ResilienceError::CircuitOpen)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn failure_rate_trips_exactly_at_the_threshold() {
+    let breaker = CircuitBreaker::new(
+        "exact",
+        CircuitBreakerConfig {
+            trip: TripCondition::FailureRate {
+                rate: 0.3,
+                window: 10,
+                minimum_calls: 10,
+            },
+            cooldown: Duration::from_secs(1),
+            half_open_probes: 1,
+        },
+    )
+    .unwrap();
+    for index in 0..10 {
+        let permit = breaker.acquire::<()>().unwrap();
+        if index < 3 {
+            permit.failure();
+        } else {
+            permit.success();
+        }
+    }
+    // 3 / 10 is exactly the configured 30% (0.3 × 10 would be 3.0000000000000004).
+    assert_eq!(breaker.snapshot().state, BreakerState::Open);
+}
+
+#[test]
+fn durations_beyond_one_day_are_rejected() {
+    let huge = Duration::MAX;
+    let base = RetryConfig {
+        seed: Some(1),
+        ..RetryConfig::default()
+    };
+    for config in [
+        RetryConfig {
+            max_backoff: huge,
+            ..base.clone()
+        },
+        RetryConfig {
+            initial_backoff: huge,
+            max_backoff: huge,
+            ..base.clone()
+        },
+        RetryConfig {
+            max_elapsed: Some(huge),
+            ..base.clone()
+        },
+    ] {
+        assert!(Retry::new(config).is_err());
+    }
+    let breaker = CircuitBreakerConfig {
+        cooldown: huge,
+        ..CircuitBreakerConfig::default()
+    };
+    assert!(CircuitBreaker::new("huge", breaker).is_err());
+    let bulkhead = BulkheadConfig {
+        max_concurrent: 1,
+        max_queue: 1,
+        max_wait: Some(huge),
+    };
+    assert!(Bulkhead::new("huge", bulkhead).is_err());
+    assert!(Resilience::new("huge").timeout(huge).is_err());
+    assert!(Resilience::new("day").timeout(MAX_DURATION).is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn maximum_durations_do_not_panic_at_call_time() {
+    let retry = Retry::new(RetryConfig {
+        max_attempts: 100,
+        initial_backoff: MAX_DURATION,
+        max_backoff: MAX_DURATION,
+        multiplier: 1e300,
+        max_elapsed: Some(MAX_DURATION),
+        seed: Some(3),
+    })
+    .unwrap();
+    assert_eq!(retry.backoff_ceiling(u32::MAX), MAX_DURATION);
+    let breaker = CircuitBreaker::new(
+        "day",
+        CircuitBreakerConfig {
+            trip: TripCondition::ConsecutiveFailures(1),
+            cooldown: MAX_DURATION,
+            half_open_probes: 1,
+        },
+    )
+    .unwrap();
+    let policy = Resilience::new("day")
+        .timeout(MAX_DURATION)
+        .unwrap()
+        .retry(retry)
+        .circuit_breaker(breaker.clone());
+    let result: Result<(), ResilienceError<()>> =
+        policy.call_idempotent(|| async { Err(()) }).await;
+    assert!(result.is_err());
+    assert_eq!(breaker.snapshot().state, BreakerState::Open);
 }

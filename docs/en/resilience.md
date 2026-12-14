@@ -68,8 +68,15 @@ it, and a classifier sees it as `Failure::Timeout`.
 | `CircuitBreaker` | `CircuitBreakerConfig`: `trip` (`ConsecutiveFailures(n)` or `FailureRate { rate, window, minimum_calls }`, window ≤ 10,000), `cooldown` (30 s), `half_open_probes` (1) | Closed → open when the trip condition holds; open rejects calls without running them; after `cooldown`, up to `half_open_probes` probes run; all must succeed to close, and any failure reopens. |
 | `Bulkhead` | `BulkheadConfig`: `max_concurrent` (64), `max_queue` (0), `max_wait` | Limits concurrent attempts; up to `max_queue` callers wait at most `max_wait`; the rest are rejected at once. |
 
-Every configuration has a `validate()` method, and constructors reject values
+Every duration (timeout, backoffs, `max_elapsed`, `cooldown`, `max_wait`)
+must be greater than zero and at most one day (`MAX_DURATION`). Every
+configuration has a `validate()` method, and constructors reject values
 outside these bounds with `PolicyConfigError`.
+
+Each half-open phase is a separate round: a slow probe from an earlier round
+that finishes later neither frees a slot nor counts towards closing the
+current round. The failure-rate trip compares `failures / calls >= rate`, so
+the exact threshold (for example 3 of 10 with `rate: 0.3`) trips.
 
 ## Errors
 

@@ -54,6 +54,19 @@ pub const MAX_ATTEMPTS: u32 = 100;
 pub const MAX_WINDOW: usize = 10_000;
 /// Upper bound on bulkhead concurrency and queue length.
 pub const MAX_BULKHEAD: usize = 100_000;
+/// Upper bound on every configured duration (timeouts, backoffs, cooldowns,
+/// waits): one day. Larger values would overflow time arithmetic.
+pub const MAX_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn bounded(field: &'static str, value: Duration) -> Result<(), PolicyConfigError> {
+    if value.is_zero() {
+        Err(invalid(field, "must be greater than zero"))
+    } else if value > MAX_DURATION {
+        Err(invalid(field, "must be at most one day"))
+    } else {
+        Ok(())
+    }
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -195,17 +208,16 @@ impl RetryConfig {
         if self.max_attempts == 0 || self.max_attempts > MAX_ATTEMPTS {
             return Err(invalid("max_attempts", "must be between 1 and 100"));
         }
-        if self.initial_backoff.is_zero() {
-            return Err(invalid("initial_backoff", "must be greater than zero"));
-        }
+        bounded("initial_backoff", self.initial_backoff)?;
+        bounded("max_backoff", self.max_backoff)?;
         if self.max_backoff < self.initial_backoff {
             return Err(invalid("max_backoff", "must be at least initial_backoff"));
         }
         if !self.multiplier.is_finite() || self.multiplier < 1.0 {
             return Err(invalid("multiplier", "must be finite and at least 1"));
         }
-        if self.max_elapsed.is_some_and(|elapsed| elapsed.is_zero()) {
-            return Err(invalid("max_elapsed", "must be greater than zero"));
+        if let Some(elapsed) = self.max_elapsed {
+            bounded("max_elapsed", elapsed)?;
         }
         Ok(())
     }
@@ -265,12 +277,11 @@ impl Retry {
         let exponent = retry.saturating_sub(1).min(1_000) as i32;
         let ceiling =
             self.config.initial_backoff.as_secs_f64() * self.config.multiplier.powi(exponent);
-        let max = self.config.max_backoff.as_secs_f64();
-        Duration::from_secs_f64(if ceiling.is_finite() {
-            ceiling.min(max)
-        } else {
-            max
-        })
+        let max = self.config.max_backoff;
+        if !ceiling.is_finite() || ceiling >= max.as_secs_f64() {
+            return max;
+        }
+        Duration::try_from_secs_f64(ceiling).map_or(max, |ceiling| ceiling.min(max))
     }
 
     /// A jittered delay before retry `retry`, uniform in `[0, ceiling]`.
@@ -353,9 +364,7 @@ impl CircuitBreakerConfig {
                 }
             }
         }
-        if self.cooldown.is_zero() {
-            return Err(invalid("cooldown", "must be greater than zero"));
-        }
+        bounded("cooldown", self.cooldown)?;
         if self.half_open_probes == 0 {
             return Err(invalid("half_open_probes", "must be at least 1"));
         }
@@ -411,6 +420,8 @@ enum Phase {
         until: Instant,
     },
     HalfOpen {
+        /// Identifies this half-open round; probes from earlier rounds are ignored.
+        round: u64,
         in_flight: u32,
         successes: u32,
     },
@@ -424,6 +435,7 @@ pub struct CircuitBreaker {
     phase: Mutex<Phase>,
     rejected: AtomicU64,
     opened: AtomicU64,
+    rounds: AtomicU64,
 }
 
 /// Admission to run one call through a [`CircuitBreaker`]. Report the outcome
@@ -433,7 +445,8 @@ pub struct CircuitBreaker {
 #[derive(Debug)]
 pub struct BreakerPermit {
     breaker: Arc<CircuitBreaker>,
-    probe: bool,
+    /// The half-open round this permit probes, if it is a probe.
+    probe: Option<u64>,
     reported: bool,
 }
 
@@ -453,9 +466,13 @@ impl BreakerPermit {
 
 impl Drop for BreakerPermit {
     fn drop(&mut self) {
-        if !self.reported && self.probe {
+        if let (false, Some(probe)) = (self.reported, self.probe) {
             let mut phase = lock(&self.breaker.phase);
-            if let Phase::HalfOpen { in_flight, .. } = &mut *phase {
+            if let Phase::HalfOpen {
+                round, in_flight, ..
+            } = &mut *phase
+                && *round == probe
+            {
                 *in_flight = in_flight.saturating_sub(1);
             }
         }
@@ -476,6 +493,7 @@ impl CircuitBreaker {
             phase: Mutex::new(Self::closed()),
             rejected: AtomicU64::new(0),
             opened: AtomicU64::new(0),
+            rounds: AtomicU64::new(0),
         }))
     }
 
@@ -492,26 +510,30 @@ impl CircuitBreaker {
     pub fn acquire<E>(self: &Arc<Self>) -> Result<BreakerPermit, ResilienceError<E>> {
         let mut phase = lock(&self.phase);
         let probe = match &mut *phase {
-            Phase::Closed { .. } => false,
+            Phase::Closed { .. } => None,
             Phase::Open { until } => {
                 if Instant::now() < *until {
                     drop(phase);
                     return Err(self.reject());
                 }
+                let round = self.rounds.fetch_add(1, Ordering::Relaxed) + 1;
                 *phase = Phase::HalfOpen {
+                    round,
                     in_flight: 1,
                     successes: 0,
                 };
                 self.transition(BreakerState::Open, BreakerState::HalfOpen);
-                true
+                Some(round)
             }
-            Phase::HalfOpen { in_flight, .. } => {
+            Phase::HalfOpen {
+                round, in_flight, ..
+            } => {
                 if *in_flight >= self.config.half_open_probes {
                     drop(phase);
                     return Err(self.reject());
                 }
                 *in_flight += 1;
-                true
+                Some(*round)
             }
         };
         Ok(BreakerPermit {
@@ -541,12 +563,14 @@ impl CircuitBreaker {
 
     fn open(&self, phase: &mut Phase, from: BreakerState) {
         *phase = Phase::Open {
-            until: Instant::now() + self.config.cooldown,
+            until: Instant::now()
+                .checked_add(self.config.cooldown)
+                .unwrap_or_else(|| Instant::now() + MAX_DURATION),
         };
         self.transition(from, BreakerState::Open);
     }
 
-    fn record(&self, probe: bool, success: bool) {
+    fn record(&self, probe: Option<u64>, success: bool) {
         let mut phase = lock(&self.phase);
         match &mut *phase {
             Phase::Closed {
@@ -554,8 +578,8 @@ impl CircuitBreaker {
                 failures,
                 consecutive,
             } => {
-                if probe {
-                    return; // A stale probe from an earlier half-open phase.
+                if probe.is_some() {
+                    return; // A stale probe from an earlier half-open round.
                 }
                 let trip = match &self.config.trip {
                     TripCondition::ConsecutiveFailures(limit) => {
@@ -574,8 +598,11 @@ impl CircuitBreaker {
                         if outcomes.len() > *window && outcomes.pop_front() == Some(false) {
                             *failures -= 1;
                         }
+                        // Divide rather than multiply: `0.3 * 10.0` is
+                        // 3.0000000000000004, which 3 failures would miss,
+                        // while `3.0 / 10.0` rounds to exactly `0.3`.
                         outcomes.len() >= *minimum_calls
-                            && *failures as f64 >= rate * outcomes.len() as f64
+                            && *failures as f64 / outcomes.len() as f64 >= *rate
                     }
                 };
                 if trip {
@@ -584,11 +611,14 @@ impl CircuitBreaker {
             }
             Phase::Open { .. } => {}
             Phase::HalfOpen {
+                round,
                 in_flight,
                 successes,
             } => {
-                if !probe {
-                    return; // Started while closed; the probes decide.
+                if probe != Some(*round) {
+                    // Started while closed, or a probe from an earlier
+                    // round: only this round's probes decide.
+                    return;
                 }
                 *in_flight = in_flight.saturating_sub(1);
                 if !success {
@@ -664,7 +694,7 @@ impl BulkheadConfig {
             None if self.max_queue > 0 => {
                 Err(invalid("max_wait", "is required when max_queue is set"))
             }
-            Some(wait) if wait.is_zero() => Err(invalid("max_wait", "must be greater than zero")),
+            Some(wait) => bounded("max_wait", wait),
             _ => Ok(()),
         }
     }
@@ -784,11 +814,10 @@ impl Resilience {
         }
     }
 
-    /// Bound each attempt to `timeout`, which must be greater than zero.
+    /// Bound each attempt to `timeout`, which must be greater than zero and at
+    /// most [`MAX_DURATION`].
     pub fn timeout(mut self, timeout: Duration) -> Result<Self, PolicyConfigError> {
-        if timeout.is_zero() {
-            return Err(invalid("timeout", "must be greater than zero"));
-        }
+        bounded("timeout", timeout)?;
         self.timeout = Some(timeout);
         Ok(self)
     }
@@ -871,7 +900,7 @@ impl Resilience {
             if retry
                 .config
                 .max_elapsed
-                .is_some_and(|limit| started.elapsed() + delay > limit)
+                .is_some_and(|limit| started.elapsed().saturating_add(delay) > limit)
             {
                 return Err(Self::exhausted(attempt, failure));
             }

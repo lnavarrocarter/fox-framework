@@ -70,8 +70,15 @@ un clasificador lo recibe como `Failure::Timeout`.
 | `CircuitBreaker` | `CircuitBreakerConfig`: `trip` (`ConsecutiveFailures(n)` o `FailureRate { rate, window, minimum_calls }`, ventana ≤ 10.000), `cooldown` (30 s), `half_open_probes` (1) | Cerrado → abierto cuando se cumple la condición; abierto rechaza las llamadas sin ejecutarlas; tras `cooldown` se ejecutan hasta `half_open_probes` sondas; todas deben salir bien para cerrar, y cualquier fallo lo reabre. |
 | `Bulkhead` | `BulkheadConfig`: `max_concurrent` (64), `max_queue` (0), `max_wait` | Limita los intentos simultáneos; hasta `max_queue` llamadas esperan como mucho `max_wait`; el resto se rechaza al momento. |
 
-Cada configuración tiene un método `validate()`, y los constructores rechazan
-valores fuera de estos límites con `PolicyConfigError`.
+Toda duración (timeout, backoffs, `max_elapsed`, `cooldown`, `max_wait`) debe
+ser mayor que cero y de como mucho un día (`MAX_DURATION`). Cada configuración
+tiene un método `validate()`, y los constructores rechazan valores fuera de
+estos límites con `PolicyConfigError`.
+
+Cada fase half-open es una ronda distinta: una sonda lenta de una ronda
+anterior que termina después no libera cupo ni cuenta para cerrar la ronda
+actual. La condición por tasa compara `fallos / llamadas >= rate`, así que el
+umbral exacto (por ejemplo 3 de 10 con `rate: 0.3`) abre el circuito.
 
 ## Errores
 
