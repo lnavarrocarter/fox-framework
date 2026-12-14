@@ -30,7 +30,9 @@ Sin inputs necesarios imprime `pending`, sale3 y nunca declara éxito.
 Exige:
 
 - Commit exacto y SHA256 de fuentes obtenido independientemente de provenance
-  CI confiable, no copiado de un reporte de navegador no confiable.
+  CI confiable, no copiado de un reporte de navegador no confiable. En pull
+  requests el job móvil hace checkout del commit head del PR, no del commit de
+  merge sintético de GitHub, así que su provenance coincide con `head_sha`.
 - Ambos reportes físicos, artefacto/fuentes/assets limpios coincidentes,
   declaraciones separadas de táctil/teclado/orientación y hashes originales
   revisados de los reportes.
