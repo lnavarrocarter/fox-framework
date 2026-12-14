@@ -42,6 +42,7 @@ Use it before the historical design references below.
 - [Security model and implementation requirements](security.md)
 - [Migration and compatibility](migration.md)
 - [Roadmap and GitHub milestones](roadmap.md)
+- [ADR: adapter crate layout (H8–H12)](adapters.md)
 
 ## Reading status
 
