@@ -31,6 +31,7 @@ lo fusiona, publica un crate ni cierra actualizaciones npm históricas.
 | Generación de datos IA | `ai` opcional: endpoint/modelo compatible explícitos | [Datos validados, no ejecución de fuentes generadas](ai.md) |
 | Resiliencia (reintentos, circuit breaker, bulkheads) | `resilience` opcional: políticas componibles sin servidor | [Políticas y eventos](resilience.md); adaptadores H9–H11 |
 | Redis: caché, rate limiting distribuido, pub/sub | Crate `fox-redis`: caché JSON con TTL, `QuotaStore` compartido para el limitador del núcleo, pub/sub acotado | [Redis](redis.md); sesiones de `auth` en Redis en [#124](https://github.com/lnavarrocarter/fox-framework/issues/124) |
+| Bases documentales (MongoDB, DynamoDB) | Crates `fox-mongo` y `fox-dynamodb`: repositorios tipados con versión y paginación | [Bases documentales](documents.md); SQL en H9 |
 | Agentes autónomos, eventos/plugins | No | Integraciones H10/H11 separadas |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
 | Sitio Next.js/Nextra | Retirado; guías/API bilingües renderizadas con Fox | [Build y publicación](sites.md) |

@@ -1,0 +1,29 @@
+[package]
+name = "fox-dynamodb"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Amazon DynamoDB document repositories for Fox applications"
+readme = "README.md"
+
+[features]
+default = []
+# Opt-in constructor that loads credentials and region through the AWS default
+# provider chain (environment, profiles, IMDS…). Off by default.
+default-chain = ["dep:aws-config"]
+
+[dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1", default-features = false, features = ["health", "resilience"] }
+aws-config = { version = "1.14", default-features = false, features = ["rt-tokio", "default-https-client"], optional = true }
+aws-sdk-dynamodb = { version = "1.143", default-features = false, features = ["rt-tokio", "default-https-client"] }
+serde = "1"
+serde_dynamo = { version = "4.3", default-features = false, features = ["aws-sdk-dynamodb+1"] }
+tracing = "0.1"
+
+[dev-dependencies]
+# Already in the SDK's tree; used to build raw responses for error tests.
+aws-smithy-types = "1.10"
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

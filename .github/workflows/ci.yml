@@ -163,6 +163,45 @@ jobs:
           name: fox-wasm-mvp
           path: target/wasm-demo
 
+  documents:
+    # Integration tests for fox-mongo and fox-dynamodb against real services
+    # (docs/en/adapters.md: one job per integration with service containers).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      mongo:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      dynamodb:
+        image: amazon/dynamodb-local:latest
+        ports:
+          - 8000:8000
+    env:
+      FOX_IT_MONGO: "1"
+      FOX_MONGO_URI: mongodb://127.0.0.1:27017
+      FOX_IT_DYNAMODB: "1"
+      FOX_DYNAMODB_ENDPOINT: http://127.0.0.1:8000
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned toolchain
+        run: rustup show
+      - name: Wait for DynamoDB Local
+        run: |
+          for attempt in $(seq 1 30); do
+            curl --silent --output /dev/null http://127.0.0.1:8000 && exit 0
+            sleep 2
+          done
+          echo "DynamoDB Local did not start" >&2
+          exit 1
+      - name: MongoDB integration tests
+        run: cargo test -p fox-mongo --all-features --locked --test mongo
+      - name: DynamoDB integration tests
+        run: cargo test -p fox-dynamodb --all-features --locked --test dynamodb
+
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 15
