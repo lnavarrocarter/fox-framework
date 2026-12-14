@@ -46,6 +46,7 @@ const browser = spawn(process.env.CHROME_BIN ?? "chromium", [
   "about:blank",
 ], { stdio: ["ignore", "ignore", "pipe"] });
 const spawned = once(browser, "spawn");
+const browserClosed = new Promise((resolve) => browser.once("close", resolve));
 let browserLog = "";
 let socket;
 browser.stderr.on("data", (chunk) => { browserLog = (browserLog + chunk).slice(-12000); });
@@ -169,17 +170,18 @@ try {
   assert.ok(requests.some(({ url }) => url === "/page.fox"), "Worker loaded real template source");
   assert.ok(requests.some(({ url }) => url === "/preview.css"), "sandbox preview loaded its stylesheet");
   assert.ok(requests.every(({ method }) => method === "GET"), "no server rendering/API requests");
-  console.log("PASS: native/WASM HTML parity, live Worker render, escaped values, Missing fallback, typed errors, raw JSON limit, recovery, cancellation/restart, template-fetch retry, sandbox and 390px layout.");
 } catch (error) {
   console.error(browserLog);
   throw error;
 } finally {
   socket?.close();
-  if (browser.pid && browser.exitCode === null) {
+  if (browser.pid && browser.exitCode === null && browser.signalCode === null) {
     browser.kill("SIGTERM");
-    await once(browser, "exit");
   }
+  await browserClosed;
   server.closeAllConnections();
   await new Promise((resolve) => server.close(resolve));
-  await rm(profile, { recursive: true, force: true });
+  // Chromium helpers may finish profile writes after the main process exits.
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
+console.log("PASS: native/WASM HTML parity, live Worker render, escaped values, Missing fallback, typed errors, raw JSON limit, recovery, cancellation/restart, template-fetch retry, sandbox and 390px layout.");

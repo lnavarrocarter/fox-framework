@@ -46,7 +46,9 @@ Chromium móvil emulado; sigue pendiente aceptación Android/iOS real.
    dirigidas de tipos/accesos/HTML/recursos y pruebas independientes de
    coherencia JSON Schema/render implementadas en la rama de trabajo. Ver
    [alcance y exclusiones semánticas](engine.md); siguen requiriendo revisión.
-2. Seguir con fuzzing acotado y regresiones; revisar la pila de PRs abiertas.
+2. [#68](https://github.com/lnavarrocarter/fox-framework/issues/68) añade
+   [fuzzing acotado de compilador/render](fuzzing.md), semillas revisadas y
+   artefactos de CI. Siguen pendientes campañas largas y revisión de la pila.
    CI verde no completa H1/H2 ni autoriza fusiones automáticas.
 3. Revisar contratos de composición antes de añadir layouts, componentes o iteración.
 4. Construir un sitio Fox real de referencia en H3; integrar el renderer con
