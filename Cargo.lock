@@ -1157,6 +1157,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fox-chroma"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "fox-framework",
+ "fox-vectors",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "fox-dynamodb"
 version = "2.0.0-alpha.1"
 dependencies = [
@@ -1233,6 +1243,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fox-pinecone"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "fox-framework",
+ "fox-vectors",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "fox-qdrant"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "fox-framework",
+ "fox-vectors",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
 name = "fox-redis"
 version = "2.0.0-alpha.1"
 dependencies = [
@@ -1251,11 +1282,26 @@ name = "fox-sql"
 version = "2.0.0-alpha.1"
 dependencies = [
  "fox-framework",
+ "fox-vectors",
  "futures-core",
+ "serde_json",
  "sqlx",
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "fox-vectors"
+version = "2.0.0-alpha.1"
+dependencies = [
+ "fox-framework",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]

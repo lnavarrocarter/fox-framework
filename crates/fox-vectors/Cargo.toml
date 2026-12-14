@@ -1,0 +1,28 @@
+[package]
+name = "fox-vectors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Vector store contract, portable filters and an in-memory store for Fox applications"
+readme = "README.md"
+
+[features]
+# Shared REST plumbing for the HTTP backends (fox-qdrant, fox-chroma,
+# fox-pinecone): reqwest over rustls, resilience policies and spans.
+http = ["dep:reqwest"]
+
+[dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1", default-features = false, features = ["health", "resilience"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[package.metadata.docs.rs]
+all-features = true

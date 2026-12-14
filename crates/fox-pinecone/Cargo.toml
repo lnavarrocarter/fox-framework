@@ -1,0 +1,17 @@
+[package]
+name = "fox-pinecone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pinecone vector store for Fox applications over its REST data plane"
+readme = "README.md"
+
+[dependencies]
+fox-vectors = { path = "../fox-vectors", version = "=2.0.0-alpha.1", features = ["http"] }
+serde_json = "1"
+
+[dev-dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1", default-features = false, features = ["health"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
