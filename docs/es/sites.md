@@ -19,6 +19,8 @@ Abrir `http://127.0.0.1:4173/`; detener con Ctrl-C. Preview acepta
 `--addr 127.0.0.1:0` para asignar puerto y rechaza binds fuera de loopback.
 Sirve una publicación inmutable en memoria, no archivos elegidos por requests.
 `/index.html` recibe un alias `/` de preview cuando no hay `/` explícito.
+Preview aplica las mismas reglas de rutas que build, así que sirve toda ruta
+que build acepta.
 `fox new` continúa generando la aplicación HTTP original.
 
 El sitio generado contiene documento, fragmento tipado, JSON y CSS.
@@ -58,7 +60,10 @@ no es un snapshot transaccional de fuentes editadas concurrentemente ni
 aislamiento frente al propietario confiable del filesystem del host.
 
 Las URLs son rutas absolutas ASCII válidas, sin escapes porcentuales, query
-ni fragmento. `/` corresponde a `index.html`, `/en/` a `en/index.html`.
+fragmento, `:` ni `*`. `/` corresponde a `index.html`, `/en/` a
+`en/index.html`. Una página o asset HTML cuyo último segmento no tiene extensión,
+como `/about`, escribe `about/index.html`, para que los hosts estáticos lo sirvan
+como HTML y no como descarga sin extensión; los demás archivos conservan su ruta.
 Duplicados, conflictos archivo/ancestro y colisiones por mayúsculas ASCII fallan
 antes de publicar. `output` es un directorio no oculto directamente bajo el proyecto.
 

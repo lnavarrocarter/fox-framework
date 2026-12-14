@@ -286,6 +286,38 @@ class WebsiteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unsafe"):
             website.confined(project, "../outside")
 
+    def test_interrupted_source_publication_can_be_repeated(self):
+        project = self.root / "project"
+        website.publish_sources(project, {"a.json": b"old a", "b.json": b"old b", "gone": b"x"})
+        new = {"a.json": b"new a", "b.json": b"new b", "c.json": b"new c"}
+        real = website.write_atomic
+        for stop_after in range(5):
+            calls = []
+
+            def interrupted(destination, content):
+                if len(calls) == stop_after:
+                    raise KeyboardInterrupt
+                calls.append(destination)
+                real(destination, content)
+
+            website.write_atomic = interrupted
+            try:
+                with self.assertRaises(KeyboardInterrupt):
+                    website.publish_sources(project, new)
+            finally:
+                website.write_atomic = real
+            website.publish_sources(project, new)
+            for name, content in new.items():
+                self.assertEqual((project / name).read_bytes(), content)
+            self.assertFalse((project / "gone").exists())
+            self.assertFalse((project / website.JOURNAL).exists())
+            website.publish_sources(project, {"a.json": b"old a", "b.json": b"old b", "gone": b"x"})
+        (project / website.JOURNAL).write_text(
+            json.dumps({"a.json": [website.digest(b"old a")]}), encoding="utf-8")
+        (project / "a.json").write_text("edited by hand", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "was modified"):
+            website.publish_sources(project, new)
+
     def test_repository_source_symlinks_are_rejected_before_freezing_content(self):
         self.create_repository()
         source = self.root / "docs/en/index.md"

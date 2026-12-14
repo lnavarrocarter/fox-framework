@@ -146,6 +146,36 @@ impl Publication {
     pub fn files(&self) -> &[PublicFile] {
         &self.files
     }
+
+    /// Serve exactly what `build` writes, for `fox site preview`.
+    ///
+    /// Routes were already validated when the manifest was rendered, so the
+    /// preview applies the same rules as the build instead of the stricter
+    /// `StaticAssets` deny-list, which is meant for hand-written manifests.
+    /// `/` serves `/index.html` when the site does not publish `/` itself.
+    pub fn assets(&self) -> Result<crate::web::StaticAssets, crate::ConfigError> {
+        let mut entries: Vec<_> = self
+            .files
+            .iter()
+            .map(|file| {
+                crate::web::StaticAsset::new(
+                    file.route.clone(),
+                    file.bytes.clone(),
+                    file.content_type.clone(),
+                )
+            })
+            .collect();
+        if !self.files.iter().any(|file| file.route == "/")
+            && let Some(index) = self.files.iter().find(|file| file.route == "/index.html")
+        {
+            entries.push(crate::web::StaticAsset::new(
+                "/",
+                index.bytes.clone(),
+                index.content_type.clone(),
+            ));
+        }
+        crate::web::StaticAssets::published(entries)
+    }
 }
 
 struct Snapshot {
@@ -243,19 +273,31 @@ impl Snapshot {
     }
 }
 
-fn output_path(route: &str) -> Result<String, SiteError> {
+/// Map a publication route to the file `build` writes.
+///
+/// `/` and routes ending in `/` write `index.html` inside that directory. An
+/// HTML file whose last segment has no extension (`/about`) also writes
+/// `about/index.html`, so static hosts serve it as HTML rather than as an
+/// extensionless download; other files keep their exact path.
+fn output_path(route: &str, html: bool) -> Result<String, SiteError> {
     if !route.starts_with('/')
         || !route.is_ascii()
-        || route.contains(['%', '?', '#', '\\', ':'])
+        || route.contains(['%', '?', '#', '\\', ':', '*'])
         || route.parse::<crate::Uri>().is_err()
     {
         return Err(fail("invalid publication route"));
     }
     let tail = &route[1..];
+    let extensionless = tail
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| !last.is_empty() && !last.contains('.'));
     let path = if tail.is_empty() {
         "index.html".into()
     } else if tail.ends_with('/') {
         format!("{tail}index.html")
+    } else if html && extensionless {
+        format!("{tail}/index.html")
     } else {
         tail.into()
     };
@@ -304,6 +346,10 @@ fn mime(path: &str) -> &'static str {
         "txt" => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
+}
+
+fn is_html(content_type: &str) -> bool {
+    content_type.starts_with("text/html")
 }
 
 /// Freeze and render a manifest without writing output or binding a socket.
@@ -378,13 +424,13 @@ fn prepare(manifest: &Path) -> Result<(Publication, Dir, String, SiteLimits), Si
         return Err(fail("invalid publication file count"));
     }
     let mut paths = BTreeSet::new();
-    for route in config
-        .pages
-        .iter()
-        .map(|p| &p.route)
-        .chain(config.assets.iter().map(|a| &a.route))
-    {
-        let path = output_path(route)?.to_ascii_lowercase();
+    for (route, html) in config.pages.iter().map(|p| (&p.route, true)).chain(
+        config
+            .assets
+            .iter()
+            .map(|a| (&a.route, is_html(mime(&a.source)))),
+    ) {
+        let path = output_path(route, html)?.to_ascii_lowercase();
         public_asset(&path)?;
         let prefix = format!("{path}/");
         if paths.contains(&path)
@@ -705,7 +751,7 @@ pub fn build(manifest: impl AsRef<Path>) -> Result<Publication, SiteError> {
     };
     let staged = (|| {
         for file in &publication.files {
-            let path = output_path(&file.route)?;
+            let path = output_path(&file.route, is_html(&file.content_type))?;
             write_new(&directory, &path, &file.bytes)?;
             inventory.files.insert(path, digest(&file.bytes));
         }

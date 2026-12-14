@@ -60,9 +60,10 @@ y bases no vacías sin versión. No hay migraciones destructivas implícitas.
 Utiliza un `Auth` propio y clonable por aplicación. La duración absoluta
 predeterminada es de ocho horas, sin renovación deslizante; `AuthLimits` permite
 entre un segundo y 30 días. Los desafíos duran cinco minutos. Las sesiones
-caducadas se rechazan inmediatamente y se limpian al emitir desafíos. La base
-admite como máximo 10.000 registros vivos de sesión/desafío; después rechaza
-admisión en vez de crecer sin límite.
+caducadas se rechazan inmediatamente y se limpian al emitir desafíos. Los
+desafíos anónimos pendientes están limitados por `AuthLimits::pending_challenges`
+(10.000 por defecto): al llenarse se expulsa el más antiguo, así que una
+inundación de desafíos no bloquea nuevos logins ni elimina sesiones autenticadas.
 
 Las contraseñas de cuentas nuevas tienen 12–1.024 bytes UTF-8; el login también
 limita a 1.024 bytes. Los nombres distinguen mayúsculas y admiten 1–64 bytes
@@ -76,7 +77,10 @@ de resúmenes es de tiempo constante. Secretos/configuración/capacidades no
 implementan Debug y los errores tipados sanitizados no incluyen detalles privados.
 
 `AuthLimits::max_work` admite cuatro cierres nativos por defecto, incluidos los
-que esperan la conexión SQLite propia. Argon2id y SQLite usan `spawn_blocking`,
+que esperan la conexión SQLite propia. El hash y la verificación Argon2id se
+ejecutan entre pasos cortos de base de datos, nunca con la conexión o una
+transacción de escritura tomadas; el paso siguiente vuelve a comprobar desafío,
+cuenta y hash antes de escribir. Argon2id y SQLite usan `spawn_blocking`,
 no workers asíncronos. La saturación devuelve `Busy` inmediatamente. Cancelar
 la espera asíncrona no libera capacidad antes de terminar el cierre nativo.
 Una conexión serializa el trabajo de cada adaptador; las transacciones coordinan
@@ -106,7 +110,9 @@ transacciones, no sólo en HTTP/interfaz. Los títulos no están en blanco y tie
 como máximo 200 bytes UTF-8; el cuerpo de texto plano, 65.536 bytes. Nada se publica
 automáticamente ni se ejecuta como Fox/HTML/SQL. Actualizaciones/publicación exigen
 la revisión esperada; los conflictos devuelven `Conflict` atómicamente. Primero
-hay que despublicar para editar contenido publicado.
+hay que despublicar para editar contenido publicado. Actualizar un borrador
+que quien llama no puede ver (el de otro editor) devuelve `NotFound`, igual que
+un identificador inexistente.
 `posts(principal, after_id)` devuelve hasta 50 posts visibles ordenados por ID;
 `users(principal, after_id)`, hasta 200 usuarios. Continúa después del último ID.
 Usa el escape del motor al renderizar estos valores.

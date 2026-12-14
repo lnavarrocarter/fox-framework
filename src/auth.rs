@@ -134,6 +134,10 @@ pub struct AuthLimits {
     pub busy_timeout: Duration,
     /// Absolute, non-sliding session lifetime, at most 30 days.
     pub session_ttl: Duration,
+    /// Maximum pending (anonymous) login challenges, 1 to 100,000. When full,
+    /// the oldest pending challenge is evicted, so a challenge flood cannot
+    /// stop new logins and never touches authenticated sessions.
+    pub pending_challenges: usize,
 }
 
 impl Default for AuthLimits {
@@ -142,6 +146,7 @@ impl Default for AuthLimits {
             max_work: 4,
             busy_timeout: Duration::from_secs(2),
             session_ttl: Duration::from_secs(8 * 60 * 60),
+            pending_challenges: 10_000,
         }
     }
 }
@@ -201,6 +206,7 @@ impl AuthConfig {
                 url.scheme() != "https"
             }
             || !(1..=64).contains(&self.limits.max_work)
+            || !(1..=100_000).contains(&self.limits.pending_challenges)
             || self.limits.busy_timeout.is_zero()
             || self.limits.busy_timeout > Duration::from_secs(30)
             || self.limits.session_ttl < Duration::from_secs(1)
@@ -216,6 +222,15 @@ impl AuthConfig {
 struct Store {
     connection: Mutex<Connection>,
     dummy_password: String,
+}
+
+impl Store {
+    /// Hold the connection only for one short database step. Password hashing
+    /// and verification run between steps, never under this lock.
+    fn with<T>(&self, operation: impl FnOnce(&mut Connection) -> Result<T>) -> Result<T> {
+        let mut connection = self.connection.lock().map_err(|_| AuthError::Internal)?;
+        operation(&mut connection)
+    }
 }
 
 struct Inner {
@@ -346,6 +361,18 @@ impl Auth {
         &self,
         operation: impl FnOnce(&mut Connection, &str) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.native(move |store| {
+            store.with(|connection| operation(connection, &store.dummy_password))
+        })
+        .await
+    }
+
+    /// Run native work under one `max_work` permit with access to the store,
+    /// so the operation can take the connection lock for short steps only.
+    async fn native<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&Store) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let permit = self
             .0
             .capacity
@@ -356,12 +383,7 @@ impl Auth {
         tokio::task::spawn_blocking(move || {
             // The permit lives in the native closure, even if its async waiter is dropped.
             let _permit = permit;
-            let mut connection = inner
-                .store
-                .connection
-                .lock()
-                .map_err(|_| AuthError::Internal)?;
-            operation(&mut connection, &inner.store.dummy_password)
+            operation(&inner.store)
         })
         .await
         .map_err(|_| AuthError::Internal)?
@@ -373,28 +395,35 @@ impl Auth {
     pub async fn bootstrap_owner(&self, name: &str, password: &str) -> Result<User> {
         validate_user(name, password)?;
         let (name, password) = (name.to_owned(), password.to_owned());
-        self.work(move |connection, _| {
-            let tx = transaction(connection)?;
-            let count: i64 = tx
-                .query_row("SELECT count(*) FROM users", [], |row| row.get(0))
-                .map_err(internal)?;
-            if count != 0 {
-                return Err(AuthError::Conflict);
-            }
-            let hash = hash_password(&password)?;
-            tx.execute(
-                "INSERT INTO users(name,password,role) VALUES(?1,?2,'owner')",
-                params![name, hash],
-            )
-            .map_err(internal)?;
-            let user = User {
-                id: tx.last_insert_rowid(),
-                name,
-                role: Role::Owner,
-                disabled: false,
+        self.native(move |store| {
+            let empty = |connection: &Connection| {
+                let count: i64 = connection
+                    .query_row("SELECT count(*) FROM users", [], |row| row.get(0))
+                    .map_err(internal)?;
+                if count != 0 {
+                    return Err(AuthError::Conflict);
+                }
+                Ok(())
             };
-            tx.commit().map_err(internal)?;
-            Ok(user)
+            store.with(|connection| empty(connection))?;
+            let hash = hash_password(&password)?;
+            store.with(|connection| {
+                let tx = transaction(connection)?;
+                empty(&tx)?;
+                tx.execute(
+                    "INSERT INTO users(name,password,role) VALUES(?1,?2,'owner')",
+                    params![name, hash],
+                )
+                .map_err(internal)?;
+                let user = User {
+                    id: tx.last_insert_rowid(),
+                    name,
+                    role: Role::Owner,
+                    disabled: false,
+                };
+                tx.commit().map_err(internal)?;
+                Ok(user)
+            })
         })
         .await
     }
@@ -479,17 +508,29 @@ impl Auth {
         let token = random_token()?;
         let csrf = random_token()?;
         let (token_hash, csrf_hash) = (digest(&token), digest(&csrf));
+        let pending = self.0.config.limits.pending_challenges as i64;
         self.work(move |connection, _| {
             let tx = transaction(connection)?;
             let now = now()?;
             tx.execute("DELETE FROM sessions WHERE expires<=?1", [now])
                 .map_err(internal)?;
-            // A finite store bound also limits unauthenticated challenge growth.
+            // Pending challenges have their own finite bound. Evicting the
+            // oldest keeps login available under a flood instead of refusing
+            // every new challenge; authenticated sessions are never evicted.
             let count: i64 = tx
-                .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
+                .query_row(
+                    "SELECT count(*) FROM sessions WHERE user_id IS NULL",
+                    [],
+                    |row| row.get(0),
+                )
                 .map_err(internal)?;
-            if count >= 10_000 {
-                return Err(AuthError::Busy);
+            if count >= pending {
+                tx.execute(
+                    "DELETE FROM sessions WHERE rowid IN (SELECT rowid FROM sessions
+                     WHERE user_id IS NULL ORDER BY expires, rowid LIMIT ?1)",
+                    [count - pending + 1],
+                )
+                .map_err(internal)?;
             }
             tx.execute(
                 "INSERT INTO sessions(token,csrf,expires) VALUES(?1,?2,?3)",
@@ -523,53 +564,79 @@ impl Auth {
         let (new_token, new_csrf) = (digest(&token), digest(&csrf));
         let ttl = self.0.config.limits.session_ttl.as_secs();
         let user = self
-            .work(move |connection, dummy| {
-                let tx = transaction(connection)?;
-                check_csrf(&tx, &old_token, &csrf_hash)?;
-                let anonymous: bool = tx
-                    .query_row(
-                        "SELECT user_id IS NULL FROM sessions WHERE token=?1",
-                        [old_token.as_slice()],
-                        |row| row.get(0),
-                    )
-                    .map_err(internal)?;
-                if !anonymous {
-                    return Err(AuthError::Forbidden);
-                }
-                let record = tx
-                    .query_row(
-                        "SELECT id,name,role,disabled,password FROM users WHERE name=?1",
-                        [&name],
-                        |row| Ok((read_user(row)?, row.get::<_, String>(4)?)),
-                    )
-                    .optional()
-                    .map_err(internal)?;
-                let hash = record.as_ref().map_or(dummy, |(_, hash)| hash.as_str());
+            .native(move |store| {
+                // Step 1 (locked): check the challenge and read the stored hash.
+                let challenge = |connection: &Connection| {
+                    check_csrf(connection, &old_token, &csrf_hash)?;
+                    let anonymous: bool = connection
+                        .query_row(
+                            "SELECT user_id IS NULL FROM sessions WHERE token=?1",
+                            [old_token.as_slice()],
+                            |row| row.get(0),
+                        )
+                        .map_err(internal)?;
+                    if !anonymous {
+                        return Err(AuthError::Forbidden);
+                    }
+                    Ok(())
+                };
+                let read = |connection: &Connection| {
+                    connection
+                        .query_row(
+                            "SELECT id,name,role,disabled,password FROM users WHERE name=?1",
+                            [&name],
+                            |row| Ok((read_user(row)?, row.get::<_, String>(4)?)),
+                        )
+                        .optional()
+                        .map_err(internal)
+                };
+                let record = store.with(|connection| {
+                    challenge(connection)?;
+                    read(connection)
+                })?;
+                // Step 2 (unlocked): Argon2id verification, on the dummy hash
+                // for unknown users so both paths cost the same.
+                let hash = record
+                    .as_ref()
+                    .map_or(store.dummy_password.as_str(), |(_, hash)| hash.as_str());
                 let parsed = PasswordHash::new(hash).map_err(|_| AuthError::Internal)?;
                 let verified = Argon2::default()
                     .verify_password(password.as_bytes(), &parsed)
                     .is_ok();
                 let user = match record {
-                    Some((user, _)) if verified && !user.disabled => user,
+                    Some((user, hash)) if verified && !user.disabled => (user, hash),
                     _ => return Err(AuthError::BadCredentials),
                 };
-                tx.execute(
-                    "DELETE FROM sessions WHERE token=?1",
-                    [old_token.as_slice()],
-                )
-                .map_err(internal)?;
-                tx.execute(
-                    "INSERT INTO sessions(token,csrf,user_id,expires) VALUES(?1,?2,?3,?4)",
-                    params![
-                        new_token.as_slice(),
-                        new_csrf.as_slice(),
-                        user.id,
-                        now()? + ttl as i64
-                    ],
-                )
-                .map_err(internal)?;
-                tx.commit().map_err(internal)?;
-                Ok(user)
+                // Step 3 (locked): re-check challenge and account, then rotate.
+                store.with(|connection| {
+                    let tx = transaction(connection)?;
+                    challenge(&tx)?;
+                    let (user, hash) = user;
+                    match read(&tx)? {
+                        Some((current, current_hash))
+                            if current.id == user.id
+                                && !current.disabled
+                                && current_hash == hash => {}
+                        _ => return Err(AuthError::BadCredentials),
+                    }
+                    tx.execute(
+                        "DELETE FROM sessions WHERE token=?1",
+                        [old_token.as_slice()],
+                    )
+                    .map_err(internal)?;
+                    tx.execute(
+                        "INSERT INTO sessions(token,csrf,user_id,expires) VALUES(?1,?2,?3,?4)",
+                        params![
+                            new_token.as_slice(),
+                            new_csrf.as_slice(),
+                            user.id,
+                            now()? + ttl as i64
+                        ],
+                    )
+                    .map_err(internal)?;
+                    tx.commit().map_err(internal)?;
+                    Ok(user)
+                })
             })
             .await?;
         Ok(Session {
@@ -645,33 +712,40 @@ impl Auth {
         let token = self.key(&mutation.0)?;
         validate_user(name, password)?;
         let (name, password) = (name.to_owned(), password.to_owned());
-        self.work(move |connection, _| {
-            let tx = transaction(connection)?;
-            require_owner(&current_user(&tx, &token)?)?;
-            let exists: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM users WHERE name=?1)",
-                    [&name],
-                    |r| r.get(0),
+        self.native(move |store| {
+            let allowed = |connection: &Connection| {
+                require_owner(&current_user(connection, &token)?)?;
+                let exists: bool = connection
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM users WHERE name=?1)",
+                        [&name],
+                        |r| r.get(0),
+                    )
+                    .map_err(internal)?;
+                if exists {
+                    return Err(AuthError::Conflict);
+                }
+                Ok(())
+            };
+            store.with(|connection| allowed(connection))?;
+            let hash = hash_password(&password)?;
+            store.with(|connection| {
+                let tx = transaction(connection)?;
+                allowed(&tx)?;
+                tx.execute(
+                    "INSERT INTO users(name,password,role) VALUES(?1,?2,?3)",
+                    params![name, hash, role.as_str()],
                 )
                 .map_err(internal)?;
-            if exists {
-                return Err(AuthError::Conflict);
-            }
-            let hash = hash_password(&password)?;
-            tx.execute(
-                "INSERT INTO users(name,password,role) VALUES(?1,?2,?3)",
-                params![name, hash, role.as_str()],
-            )
-            .map_err(internal)?;
-            let user = User {
-                id: tx.last_insert_rowid(),
-                name,
-                role,
-                disabled: false,
-            };
-            tx.commit().map_err(internal)?;
-            Ok(user)
+                let user = User {
+                    id: tx.last_insert_rowid(),
+                    name: name.clone(),
+                    role,
+                    disabled: false,
+                };
+                tx.commit().map_err(internal)?;
+                Ok(user)
+            })
         })
         .await
     }
@@ -807,8 +881,15 @@ impl Auth {
             let tx = transaction(connection)?;
             let user = current_user(&tx, &token)?;
             let mut post = get_post(&tx, id)?;
-            if user.role == Role::Reader || (user.role != Role::Owner && user.id != post.author_id)
-            {
+            let own = user.role == Role::Owner
+                || (user.role == Role::Editor && user.id == post.author_id);
+            // Same visibility as `posts`: someone else's draft does not exist
+            // for this caller, so it must not answer differently from a
+            // missing identifier.
+            if !post.published && !own {
+                return Err(AuthError::NotFound);
+            }
+            if !own {
                 return Err(AuthError::Forbidden);
             }
             if post.published {
@@ -1026,7 +1107,7 @@ fn require_owner(user: &User) -> Result<()> {
     }
 }
 
-fn check_csrf(tx: &Transaction<'_>, token: &[u8; 32], csrf: &[u8; 32]) -> Result<()> {
+fn check_csrf(tx: &Connection, token: &[u8; 32], csrf: &[u8; 32]) -> Result<()> {
     let expected: Option<Vec<u8>> = tx
         .query_row(
             "SELECT csrf FROM sessions WHERE token=?1 AND expires>?2",
@@ -1041,7 +1122,7 @@ fn check_csrf(tx: &Transaction<'_>, token: &[u8; 32], csrf: &[u8; 32]) -> Result
     Ok(())
 }
 
-fn current_user(tx: &Transaction<'_>, token: &[u8; 32]) -> Result<User> {
+fn current_user(tx: &Connection, token: &[u8; 32]) -> Result<User> {
     tx.query_row(
         "SELECT u.id,u.name,u.role,u.disabled FROM users u JOIN sessions s ON s.user_id=u.id
          WHERE s.token=?1 AND s.expires>?2 AND u.disabled=0",
@@ -1168,6 +1249,65 @@ mod tests {
             second.posts(&owner.0, 0).await,
             Err(AuthError::Unauthenticated)
         ));
+    }
+
+    fn browser(session: Option<&Session>) -> Request {
+        let mut inner = http::Request::new(crate::Bytes::new());
+        let headers = inner.headers_mut();
+        headers.insert("origin", "http://127.0.0.1:38080".parse().unwrap());
+        if let Some(session) = session {
+            let cookie = session.set_cookie().split(';').next().unwrap();
+            headers.insert("cookie", cookie.parse().unwrap());
+            headers.insert("x-fox-csrf", session.csrf_token().parse().unwrap());
+        }
+        Request {
+            inner,
+            params: Default::default(),
+            peer_addr: ([127, 0, 0, 1], 38080).into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn challenge_flood_evicts_oldest_pending_and_keeps_login_available() {
+        let mut config = AuthConfig::loopback_development(":memory:", "http://127.0.0.1:38080");
+        config.limits.pending_challenges = 3;
+        let auth = Auth::open(config).await.unwrap();
+        auth.bootstrap_owner("owner", "correct horse battery")
+            .await
+            .unwrap();
+        let first = auth.challenge(&browser(None)).await.unwrap();
+        let signed_in = auth
+            .login(&browser(Some(&first)), "owner", "correct horse battery")
+            .await
+            .unwrap();
+        let oldest = auth.challenge(&browser(None)).await.unwrap();
+        for _ in 0..10 {
+            auth.challenge(&browser(None)).await.unwrap();
+        }
+        let pending: i64 = auth
+            .work(|connection, _| {
+                connection
+                    .query_row(
+                        "SELECT count(*) FROM sessions WHERE user_id IS NULL",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(internal)
+            })
+            .await
+            .unwrap();
+        assert_eq!(pending, 3);
+        assert_eq!(
+            auth.login(&browser(Some(&oldest)), "owner", "correct horse battery")
+                .await
+                .err(),
+            Some(AuthError::Forbidden)
+        );
+        let fresh = auth.challenge(&browser(None)).await.unwrap();
+        auth.login(&browser(Some(&fresh)), "owner", "correct horse battery")
+            .await
+            .unwrap();
+        assert!(auth.authenticate(&browser(Some(&signed_in))).await.is_ok());
     }
 
     #[tokio::test]

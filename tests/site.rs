@@ -67,6 +67,51 @@ fn scaffold_build_is_real_fox_repeatable_and_refuses_modified_output() {
 }
 
 #[test]
+fn preview_accepts_every_built_route_and_extensionless_pages_write_index_html() {
+    use fox_framework::{FoxFactory, ServerConfig};
+    let project = Project::new();
+    fs::write(project.root.join("app.js.map"), "{}").unwrap();
+    fs::write(project.root.join("install.sh"), "echo fox").unwrap();
+    let mut config = project.config();
+    let page = config["pages"][0].clone();
+    for route in ["/settings/", "/docs/configuration/", "/about"] {
+        let mut extra = page.clone();
+        extra["route"] = json!(route);
+        config["pages"].as_array_mut().unwrap().push(extra);
+    }
+    for (route, source) in [
+        ("/js/app.js.map", "app.js.map"),
+        ("/install.sh", "install.sh"),
+    ] {
+        config["assets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"route": route, "source": source}));
+    }
+    project.save(&config);
+
+    build(project.manifest()).unwrap();
+    let dist = project.root.join("dist");
+    for file in [
+        "settings/index.html",
+        "docs/configuration/index.html",
+        "about/index.html",
+        "js/app.js.map",
+        "install.sh",
+    ] {
+        assert!(dist.join(file).is_file(), "{file}");
+    }
+    assert!(dist.join("about").is_dir());
+
+    // `fox site preview` serves the same publication the build accepted.
+    let publication = render(project.manifest()).unwrap();
+    let assets = publication.assets().unwrap();
+    assets
+        .mount(FoxFactory::create(ServerConfig::default()).unwrap())
+        .unwrap();
+}
+
+#[test]
 fn failing_render_and_route_collisions_never_replace_previous_output() {
     let project = Project::new();
     build(project.manifest()).unwrap();
