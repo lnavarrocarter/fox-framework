@@ -19,6 +19,8 @@ Open `http://127.0.0.1:4173/`; stop with Ctrl-C. Preview accepts
 `--addr 127.0.0.1:0` for an assigned port and refuses non-loopback binds.
 It renders a frozen in-memory publication, not arbitrary request-time files.
 The root `/index.html` gains a preview `/` alias when no explicit `/` exists.
+Preview applies the same route rules as build, so every route build accepts is
+also served by preview.
 `fox new` still creates the original HTTP application.
 
 The generated site contains a document, a typed fragment, JSON data and CSS.
@@ -57,7 +59,10 @@ during rendering; this is not a transactional snapshot of concurrently edited
 source files or isolation from the trusted owner of the host filesystem.
 
 Publication URLs are valid absolute ASCII URL paths, with no percent escapes,
-query or fragment. `/` maps to `index.html`, `/en/` to `en/index.html`.
+query, fragment, `:` or `*`. `/` maps to `index.html`, `/en/` to
+`en/index.html`. An HTML page or asset whose last segment has no extension,
+such as `/about`, writes `about/index.html`, so static hosts serve it as HTML
+instead of an extensionless download; other files keep their exact path.
 Duplicates, ancestor-file conflicts and ASCII case-fold collisions fail before
 publication. `output` is one non-hidden directory directly under the project.
 

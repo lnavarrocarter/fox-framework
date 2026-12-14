@@ -145,35 +145,9 @@ fn site_command(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<()
 
 #[cfg(feature = "site")]
 fn preview_site(path: &Path, address: std::net::SocketAddr) -> Result<(), Box<dyn Error>> {
-    use fox_framework::{
-        FoxFactory, ServerConfig,
-        web::{StaticAsset, StaticAssets},
-    };
+    use fox_framework::{FoxFactory, ServerConfig};
     let publication = fox_framework::site::render(path)?;
-    let mut files: Vec<_> = publication
-        .files()
-        .iter()
-        .map(|file| {
-            StaticAsset::new(
-                file.route.clone(),
-                file.bytes.clone(),
-                file.content_type.clone(),
-            )
-        })
-        .collect();
-    if !publication.files().iter().any(|file| file.route == "/")
-        && let Some(index) = publication
-            .files()
-            .iter()
-            .find(|file| file.route == "/index.html")
-    {
-        files.push(StaticAsset::new(
-            "/",
-            index.bytes.clone(),
-            index.content_type.clone(),
-        ));
-    }
-    let assets = StaticAssets::new(files)?;
+    let assets = publication.assets()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
