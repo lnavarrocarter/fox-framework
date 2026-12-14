@@ -42,6 +42,7 @@ Leerla antes de las referencias históricas de diseño siguientes.
 - [Modelo de seguridad y requisitos de implementación](security.md)
 - [Migración y compatibilidad](migration.md)
 - [Roadmap y milestones de GitHub](roadmap.md)
+- [ADR: estructura de crates de adaptadores (H8–H12)](adapters.md)
 
 ## Estados de lectura
 
