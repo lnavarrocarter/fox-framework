@@ -12,6 +12,8 @@ mod app;
 pub mod auth;
 #[cfg(feature = "server")]
 mod error;
+#[cfg(feature = "health")]
+pub mod health;
 #[cfg(feature = "server")]
 pub mod middleware;
 #[cfg(feature = "server")]

@@ -27,6 +27,7 @@ does not merge it, publish a crate or close historical npm updates.
 | Logging | Tracing plus opt-in bounded transport observations | [Scope and privacy](http-adapters.md) |
 | Authentication/authorization, database adapters | Optional `auth`: local sessions/roles and SQLite | [Permission-aware editor](auth.md); other identity/data adapters deferred |
 | Streaming/WebSockets | Optional `streaming`: bounded native transports | [Wire/lifetime contract](realtime.md) |
+| Health checks and readiness | Optional `health`: `/healthz`, `/readyz`, bounded checks and draining | [Health](health.md); resilience and OpenTelemetry in H8 |
 | AI data generation | Optional `ai`: explicit compatible endpoint/model | [Validated data, not generated-source execution](ai.md) |
 | Autonomous agents, cache/events/plugins | No | Separate H6 integrations |
 | TLS and HTTP/2 | No | Not promised by these milestones |

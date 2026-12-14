@@ -18,6 +18,7 @@ HTTP alpha implements the server and project CLI. The H2 branch adds the
 - [Static snapshots, CORS and bounded quotas](web-controls.md)
 - [SQLite identities, sessions and permission-aware editor](auth.md)
 - [Bounded SSE and WebSockets](realtime.md)
+- [Health: liveness and readiness](health.md)
 - [Configurable generation of typed AI data](ai.md)
 - [Real iPhone/Android acceptance artifact](mobile-acceptance.md)
 - [Real browser render: WebAssembly MVP and mobile limits](wasm.md)
