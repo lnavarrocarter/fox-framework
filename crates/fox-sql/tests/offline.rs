@@ -218,8 +218,15 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Spans {
         fields.insert("name".to_owned(), attrs.metadata().name().to_owned());
         attrs.record(&mut Fields(&mut fields));
         let span = ctx.span(id).unwrap();
-        span.extensions_mut().insert(self.0.lock().unwrap().len());
-        self.0.lock().unwrap().push(fields);
+        // Take the index and push under one lock: spans from tests on other
+        // threads would otherwise shift it and send later fields to the
+        // wrong entry.
+        let index = {
+            let mut all = self.0.lock().unwrap();
+            all.push(fields);
+            all.len() - 1
+        };
+        span.extensions_mut().insert(index);
     }
 
     fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
