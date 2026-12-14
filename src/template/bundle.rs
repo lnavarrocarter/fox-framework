@@ -5,7 +5,7 @@ use super::{
     SourceSpan, Type,
     analyze::{self, Shape},
     eval,
-    html::{self, Category, HtmlPlan},
+    html::{self, Category, HtmlPlan, Nesting},
     schema,
     syntax::{self, Declaration, Expr, Kind},
 };
@@ -69,6 +69,9 @@ impl Error for BundleDiagnostic {
 struct Slot {
     category: Category,
     optional: bool,
+    /// Interactive/form ancestors around this slot in its module, so a fill
+    /// cannot nest `a`/`button`/`form` that the browser would restructure.
+    context: Nesting,
 }
 
 struct Header {
@@ -91,6 +94,9 @@ struct Body {
     html: HtmlPlan,
     controls: Vec<Control>,
     span: SourceSpan,
+    /// Interactive/form ancestors of each slot inserted in this body, relative
+    /// to the body's root, including slots inside nested controls and fills.
+    slots: BTreeMap<String, Nesting>,
 }
 
 struct Control {
@@ -232,7 +238,6 @@ impl Compiler<'_> {
             return Err(Diagnostic::limit("source_bytes", None).into());
         }
         self.budget.charge(source.len())?;
-        self.budget.allocation(source.len())?;
         if source.to_ascii_lowercase().contains(html::CONTROL_MARKER) {
             return Err(Diagnostic::new("reserved_html_marker", None).into());
         }
@@ -261,6 +266,12 @@ impl Compiler<'_> {
             },
             0,
         )?;
+        let mut slots = header.slots;
+        for (name, context) in &body.slots {
+            if let Some(slot) = slots.get_mut(name) {
+                slot.context = slot.context.union(*context);
+            }
+        }
         self.modules.insert(
             id.to_owned(),
             Module {
@@ -273,7 +284,7 @@ impl Compiler<'_> {
                     compiled_depth: 0,
                 },
                 controls: body.controls,
-                slots: header.slots,
+                slots,
                 category: header.category,
                 span: SourceSpan {
                     start: header.offset,
@@ -397,6 +408,7 @@ fn header(source: &str, budget: &mut Budget) -> Result<Header, Diagnostic> {
                 let slot = Slot {
                     category: category(ty.trim(), start, end)?,
                     optional,
+                    context: Nesting::default(),
                 };
                 if !schema::identifier(name) || header.slots.insert(name.to_owned(), slot).is_some()
                 {
@@ -582,7 +594,7 @@ impl BodyCompiler<'_> {
         depth: usize,
     ) -> Result<Body, Diagnostic> {
         self.budget.depth(depth)?;
-        self.budget.allocation(end - start)?;
+        self.budget.compile_allocation(0, end - start, 0)?;
         let mut processed = String::new();
         let mut controls = Vec::new();
         let mut categories = BTreeMap::new();
@@ -595,7 +607,7 @@ impl BodyCompiler<'_> {
                 return Err(failure("unexpected_control_close", begin, open.end));
             }
             let close = block(self.source, &open, end, self.budget)?;
-            let (kind, category) = self.control(&open, &close, locals, depth + 1)?;
+            let (kind, category, contains) = self.control(&open, &close, locals, depth + 1)?;
             let index = controls.len();
             let marker = format!("<!--{}{index:x}", html::CONTROL_MARKER);
             let length = close.end - begin;
@@ -620,7 +632,7 @@ impl BodyCompiler<'_> {
                     end: close.end,
                 },
             });
-            categories.insert(index, category);
+            categories.insert(index, (category, contains));
             pos = close.end;
         }
         self.budget.charge(end - pos)?;
@@ -661,10 +673,37 @@ impl BodyCompiler<'_> {
         if body_document {
             html.wrap_document();
         }
+        let mut slots = BTreeMap::new();
+        let place = |slots: &mut BTreeMap<String, Nesting>, name: &str, context: Nesting| {
+            let entry = slots.entry(name.to_owned()).or_default();
+            *entry = entry.union(context);
+        };
+        for (index, control) in controls.iter().enumerate() {
+            self.budget.charge(1)?;
+            let context = html.context(index);
+            match &control.kind {
+                ControlKind::Slot(name) => place(&mut slots, name, context),
+                ControlKind::If { body, .. } | ControlKind::Each { body, .. } => {
+                    for (name, inner) in &body.slots {
+                        place(&mut slots, name, inner.union(context));
+                    }
+                }
+                ControlKind::Component { module, fills, .. } => {
+                    let module = &self.modules[module];
+                    for (fill, body) in fills {
+                        let around = module.slots[fill].context.union(context);
+                        for (name, inner) in &body.slots {
+                            place(&mut slots, name, inner.union(around));
+                        }
+                    }
+                }
+            }
+        }
         Ok(Body {
             html,
             controls,
             span: SourceSpan { start, end },
+            slots,
         })
     }
 
@@ -674,7 +713,7 @@ impl BodyCompiler<'_> {
         close: &Tag,
         locals: &BTreeMap<String, Shape>,
         depth: usize,
-    ) -> Result<(ControlKind, Category), Diagnostic> {
+    ) -> Result<(ControlKind, Category, Nesting), Diagnostic> {
         match open.name.as_str() {
             "component" => {
                 open.attributes(&["name", "props"])?;
@@ -746,6 +785,13 @@ impl BodyCompiler<'_> {
                         Some(slot.category),
                         depth,
                     )?;
+                    if slot.context.conflicts(body.html.contains()) {
+                        return Err(failure(
+                            "nested_interactive_content",
+                            fill.end,
+                            fill_close.start,
+                        ));
+                    }
                     fills.insert(name, body);
                     pos = fill_close.end;
                 }
@@ -754,6 +800,13 @@ impl BodyCompiler<'_> {
                         return Err(failure("missing_required_fill", open.start, open.end));
                     }
                 }
+                // Fills end up inside the component's output, so the component
+                // contains whatever its own markup and its fills contain.
+                let contains = fills
+                    .values()
+                    .fold(module.template.html.contains(), |all, fill| {
+                        all.union(fill.html.contains())
+                    });
                 Ok((
                     ControlKind::Component {
                         module: target,
@@ -761,6 +814,7 @@ impl BodyCompiler<'_> {
                         fills,
                     },
                     module.category,
+                    contains,
                 ))
             }
             "slot" => {
@@ -777,7 +831,8 @@ impl BodyCompiler<'_> {
                 if !self.slots_seen.insert(name.clone()) {
                     return Err(failure("multiple_slot_insertions", open.start, open.end));
                 }
-                Ok((ControlKind::Slot(name), slot.category))
+                // The fill is checked against this slot's context at use sites.
+                Ok((ControlKind::Slot(name), slot.category, Nesting::default()))
             }
             "if" => {
                 open.attributes(&["test"])?;
@@ -792,7 +847,8 @@ impl BodyCompiler<'_> {
                 )?;
                 let body = self.body(open.end, close.start, locals, Some(Category::Flow), depth)?;
                 let category = body.html.category();
-                Ok((ControlKind::If { test, body }, category))
+                let contains = body.html.contains();
+                Ok((ControlKind::If { test, body }, category, contains))
             }
             "each" => {
                 open.attributes(&["items", "as"])?;
@@ -822,7 +878,8 @@ impl BodyCompiler<'_> {
                     depth,
                 )?;
                 let category = body.html.category();
-                Ok((ControlKind::Each { items, alias, body }, category))
+                let contains = body.html.contains();
+                Ok((ControlKind::Each { items, alias, body }, category, contains))
             }
             _ => Err(failure("fill_outside_component", open.start, open.end)),
         }

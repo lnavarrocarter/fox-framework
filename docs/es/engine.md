@@ -172,6 +172,10 @@ no reciben escape genérico. Se rechazan elementos script/style y SVG/MathML
 completos en esta entrega. Usar enlaces a CSS externo.
 href/src dinámicos validan el valor completo: relativo/fragmento/http/https,
 más mailto/tel solo en href; rechazar controles y otros esquemas.
+href dinámico solo en `a`/`area`, y en `link` solo con `rel` estático revisado;
+src dinámico solo en `img`/`source`/`audio`/`video`/`track`. Los links de
+stylesheet/icon/preload/manifest deben resolver al mismo origen (relativos).
+`base`, `embed`, `object` y otros elementos rechazan URLs dinámicas.
 Atributos dinámicos limitados a id/class/title/alt/role/placeholder/value,
 aria-label/aria-description y href/src. También se rechazan elementos template,
 noscript, iframe, xmp, noembed, noframes y plaintext por sus contextos especiales
@@ -194,6 +198,14 @@ tiempo CPU. El tamaño lógico cuenta bytes UTF-8 de strings/claves, entradas de
 colecciones y ocho bytes por escalar. Datos/bindings comparten presupuesto de
 entrada; también se comprueban valores materializados y argumentos/resultados
 de helpers. Es contabilidad lógica conservadora, no medición del heap/allocator.
+La memoria del compilador (fuente expandida, arena DOM, atributos) se acota con
+un techo derivado de `source_bytes` (256 bytes por byte de fuente más 64 KiB) y
+se informa como `source_bytes`; nunca consume `input_bytes`, que solo acota
+datos, bindings y valores de helpers. El markup denso cuesta unas 5-6 unidades
+de trabajo por byte de fuente, así que `work` sigue siendo el límite práctico.
+Las cadenas `data.a.b[0]` se resuelven por referencia: solo se copia y cobra el
+valor seleccionado, no toda la raíz de datos. La profundidad de un valor se mide
+desde su propia raíz, sin sumar la expresión o el markup que lo alcanza.
 Fuente/profundidad compiladas se contrastan también con los límites por render.
 Cancelación cooperativa. Los helpers descuentan trabajo antes de procesar o
 asignar; validar resultados no revierte una asignación nativa excesiva.

@@ -15,6 +15,10 @@ pub struct ServerConfig {
     pub max_body_bytes: usize,
     /// Deadline for reading headers and, separately, body plus handler execution.
     pub request_timeout: Duration,
+    /// Maximum time one response write may stay blocked because the client
+    /// stopped reading. The connection is then closed and its slot released.
+    /// Progress resets the deadline, so long streams keep working.
+    pub write_timeout: Duration,
     /// Maximum time to drain existing connections on shutdown.
     pub shutdown_timeout: Duration,
     /// Maximum number of concurrently accepted connections.
@@ -27,6 +31,7 @@ impl Default for ServerConfig {
             listen_addr: SocketAddr::from(([127, 0, 0, 1], 3000)),
             max_body_bytes: 1024 * 1024,
             request_timeout: Duration::from_secs(30),
+            write_timeout: Duration::from_secs(30),
             shutdown_timeout: Duration::from_secs(10),
             max_connections: 1024,
         }
@@ -44,13 +49,17 @@ impl FoxFactory {
                 "max_body_bytes must be between 1 and isize::MAX",
             ));
         }
-        if config.request_timeout.is_zero() || config.shutdown_timeout.is_zero() {
+        if config.request_timeout.is_zero()
+            || config.write_timeout.is_zero()
+            || config.shutdown_timeout.is_zero()
+        {
             return Err(ConfigError(
-                "request and shutdown timeouts must be positive",
+                "request, write and shutdown timeouts must be positive",
             ));
         }
         let now = std::time::Instant::now();
         if now.checked_add(config.request_timeout).is_none()
+            || now.checked_add(config.write_timeout).is_none()
             || now.checked_add(config.shutdown_timeout).is_none()
         {
             return Err(ConfigError("timeouts exceed the supported clock range"));
@@ -88,8 +97,9 @@ impl App {
 
     /// Register an async route. Paths are exact and never gain an `/api` prefix.
     ///
-    /// `:name` matches one nonempty segment. Literal segments take precedence
-    /// over parameters independently of registration order.
+    /// `:name` matches one nonempty segment. Among routes of the requested
+    /// method, literal segments take precedence over parameters independently
+    /// of registration order; routes of other methods never hide a match.
     pub fn route<F, Fut>(
         mut self,
         method: Method,

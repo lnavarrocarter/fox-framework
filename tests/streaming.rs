@@ -498,3 +498,54 @@ async fn sse_disconnect_and_shutdown_close_producers_and_lifetime_is_finite() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn panicking_websocket_callback_does_not_stop_the_server() {
+    let realtime = Realtime::new(StreamLimits::default()).unwrap();
+    let origins = Arc::new(WebSocketOrigins::new(vec!["https://example.test".into()]).unwrap());
+    let app = app()
+        .route(Method::GET, "/socket", move |request| {
+            let realtime = realtime.clone();
+            let origins = origins.clone();
+            async move {
+                realtime.websocket(request, &origins, |mut socket| async move {
+                    while let Some(message) = socket.receive().await? {
+                        if message == Message::text("boom") {
+                            panic!("callback bug");
+                        }
+                        if let Message::Text(_) = message {
+                            socket.send(message).await?;
+                        }
+                    }
+                    Ok(())
+                })
+            }
+        })
+        .unwrap();
+    let (address, stop, task) = run(app).await;
+    let (mut doomed, _) = connect(address, Some("https://example.test"))
+        .await
+        .unwrap();
+    doomed.send(Message::text("boom")).await.unwrap();
+    let _ = timeout(Duration::from_secs(3), doomed.next()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!task.is_finished(), "a callback panic stopped the server");
+    let (mut socket, _) = connect(address, Some("https://example.test"))
+        .await
+        .unwrap();
+    socket.send(Message::text("alive")).await.unwrap();
+    assert_eq!(
+        socket.next().await.unwrap().unwrap(),
+        Message::text("alive")
+    );
+    drop(socket);
+    stop.send(()).unwrap();
+    let result = timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        result.is_err(),
+        "the callback panic is reported after shutdown"
+    );
+}

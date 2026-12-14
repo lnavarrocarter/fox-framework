@@ -914,3 +914,144 @@ fn reused_plan_enforces_exact_utf8_input_and_encoded_output_limits() {
         assert_eq!(template.render(&data, &bindings).unwrap(), expected);
     }
 }
+
+#[test]
+fn data_references_charge_only_the_selected_value() {
+    // A large data root read through several small accesses must not be cloned
+    // or charged once per reference (issue #92).
+    let engine = engine();
+    let template = engine
+        .compile(
+            r#"
+Input::a: string = () => data.title;
+Input::b: string = () => data.url;
+Input::c: string = () => data.tags[0] ?? "none";
+Input::d: string = () => data.labels["hello"] ?? "none";
+<p>$a $b $c $d</p>"#,
+        )
+        .unwrap();
+    let mut big = data();
+    big["tags"] = Value::Array(
+        std::iter::once(Value::String("Fast".into()))
+            .chain((0..1500).map(|i| Value::String(format!("{i:0>180}"))))
+            .collect(),
+    );
+    // About 300 KB of data: each whole-root copy would cost more than 300K work.
+    let html = template.render(&big, &json!({})).unwrap();
+    assert!(html.contains("Fox &amp; Rust"));
+    assert!(html.contains("Fast"));
+    // Computed bases are still accessible.
+    let computed = engine
+        .compile(r#"Input::x: string = () => ["a", "b"][1] ?? "z"; <p>$x</p>"#)
+        .unwrap();
+    assert!(
+        computed
+            .render(&data(), &json!({}))
+            .unwrap()
+            .contains(">b<")
+    );
+}
+
+#[test]
+fn value_depth_is_independent_of_expression_nesting() {
+    // Data at the depth ceiling stays renderable when read through nested
+    // expressions: expression depth must not be added to value depth (#92).
+    let mut deep_type = Type::String;
+    let mut deep_value = Value::String("leaf".into());
+    for _ in 0..63 {
+        deep_type = Type::Array(Box::new(deep_type));
+        deep_value = Value::Array(vec![deep_value]);
+    }
+    let engine = Arc::new(
+        EngineBuilder::new("Deep")
+            .record(
+                "Deep",
+                Record::new([
+                    ("a", Field::required(Type::String)),
+                    ("deep", Field::required(deep_type)),
+                ])
+                .unwrap(),
+            )
+            .unwrap()
+            .build()
+            .unwrap(),
+    );
+    let brackets = "[]".repeat(63);
+    let template = engine
+        .compile(&format!(
+            "Input::a: string = () => data.a;\nInput::d: string{brackets} = () => data.deep ?? [];\n<p>$a</p>"
+        ))
+        .unwrap();
+    let html = template
+        .render(&json!({"a": "ok", "deep": deep_value}), &json!({}))
+        .unwrap();
+    assert!(html.contains("ok"));
+}
+
+#[test]
+fn collection_types_are_covariant_but_not_contravariant() {
+    let engine = Arc::new(
+        builder()
+            .helper(Helper::new(
+                "list.count",
+                "1",
+                vec![Type::parse("(string | null)[]").unwrap()],
+                Type::Number,
+                |args, _| Ok(json!(args[0].as_array().unwrap().len())),
+            ))
+            .unwrap()
+            .build()
+            .unwrap(),
+    );
+    // string[] and map<string> fit their nullable-element counterparts (#92).
+    let template = engine
+        .compile(
+            r#"
+Input::tags: (string | null)[] = () => data.tags;
+Input::labels: map<string | null> = () => data.labels;
+Input::count: number = () => helpers.list.count(data.tags);
+<p>$count</p>"#,
+        )
+        .unwrap();
+    assert!(
+        template
+            .render(&data(), &json!({}))
+            .unwrap()
+            .contains(">1<")
+    );
+    // The reverse direction stays rejected.
+    let error = engine
+        .compile(
+            r#"
+Input::loose: (string | null)[] = [null];
+Input::strict: string[] = () => inputs.loose;
+<p></p>"#,
+        )
+        .err()
+        .expect("nullable elements must not fit string[]");
+    assert_eq!(error.code, "result_type_mismatch");
+}
+
+#[test]
+fn compile_memory_is_bounded_by_source_not_by_data_limits() {
+    // About 170 KB of markup (34k DOM nodes, several MiB of arena) is within
+    // the default source_bytes and must compile with default limits: arena
+    // memory no longer counts against input_bytes (#92). Dense markup costs
+    // roughly 5-6 work units per source byte, so `work` stays the bound.
+    let source = format!("<ul>{}</ul>", "<li>x</li>".repeat(17_000));
+    assert!(source.len() < Limits::default().source_bytes);
+    let template = engine().compile(&source).unwrap();
+    assert!(template.render(&data(), &json!({})).is_ok());
+    // A small data limit must not stop a larger template from compiling.
+    let strict = Arc::new(
+        builder()
+            .limits(Limits {
+                input_bytes: 1024,
+                ..Limits::default()
+            })
+            .build()
+            .unwrap(),
+    );
+    let source = format!("<ul>{}</ul>", "<li>x</li>".repeat(1_000));
+    assert!(strict.compile(&source).is_ok());
+}

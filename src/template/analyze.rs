@@ -90,9 +90,20 @@ fn fits(
             true
         }
         (Shape::Missing, _) => false,
+        (Shape::Known(actual), expected) if actual == expected => true,
+        // A known nullable type is the union of its inner type and null.
+        (Shape::Known(actual @ Type::Nullable(_)), _) => {
+            return fits(&declared(actual, false), ty, engine, budget);
+        }
         (Shape::Null, Type::Nullable(_)) => true,
         (_, Type::Nullable(inner)) => return fits(shape, inner, engine, budget),
-        (Shape::Known(actual), expected) => actual == expected,
+        // Collections are covariant: every element/value of `actual` is checked
+        // against the expected element type, so `string[]` fits `(string|null)[]`.
+        (Shape::Known(Type::Array(actual)), Type::Array(expected))
+        | (Shape::Known(Type::Map(actual)), Type::Map(expected)) => {
+            return fits(&declared(actual, false), expected, engine, budget);
+        }
+        (Shape::Known(_), _) => false,
         (Shape::Array(items), Type::Array(inner)) => {
             for item in items {
                 if !fits(item, inner, engine, budget)? {

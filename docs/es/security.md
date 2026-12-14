@@ -10,7 +10,8 @@ certificación ni afirmación de que el motor sea seguro**. La primera
 HTML. Seguimiento en
 [#48](https://github.com/lnavarrocarter/fox-framework/issues/48).
 
-HTTP ya dispone de límites de cuerpos/conexiones, plazos, apagado acotado,
+HTTP ya dispone de límites de cuerpos/conexiones, plazos de lectura, handler y
+escritura (clientes que no leen liberan su conexión), apagado acotado,
 errores internos sanitizados y headers opcionales. Eso no aporta autenticación,
 CSRF, CORS, TLS ni evaluación segura de plantillas. Los errores de parsing,
 cuerpo y plazo ocurren fuera del middleware de aplicación.
@@ -35,6 +36,11 @@ un helper que incumpla su contrato.
 - Parsear una gramática restringida; rechazar ejecución del host y llamadas desconocidas.
 - Codificar por contexto HTML. Validar esquemas URL, también después de decodificar;
   rechazar contextos script/style/eventos no admitidos en vez de escapar genéricamente.
+- URLs dinámicas solo donde se revisaron: `href` en `a`/`area`, `src` en
+  `img`/`source`/`audio`/`video`/`track`, y `href` en `link` con `rel` estático.
+  Los links de stylesheet/icon/preload/manifest solo aceptan referencias
+  relativas del mismo origen. `base`, `embed`, `object`, `script`, acciones de
+  formularios y cualquier otro elemento nunca reciben una URL dinámica.
 - Sin bypass de HTML crudo no revisado ni interpolación de secretos por defecto.
 - Acotar fuente, inputs, salida, profundidad de expresiones/dependencias, pasos
   y trabajo de helpers; detectar ciclos antes de generar salida parcial.

@@ -30,7 +30,9 @@ Without required inputs it prints `pending`, exits3, and never declares success.
 It requires:
 
 - Exact source commit and independently obtained source SHA256 from the trusted
-  CI provenance, not a digest copied from an untrusted browser report.
+  CI provenance, not a digest copied from an untrusted browser report. On pull
+  requests the mobile job checks out the PR head commit, not GitHub's synthetic
+  merge commit, so its provenance matches the run's `head_sha`.
 - Both physical mobile reports, matching clean artifact/source/assets, separate
   touch/keyboard/orientation attestations and reviewed original report hashes.
 - Explicit owner review records for compatibility, security, support policy

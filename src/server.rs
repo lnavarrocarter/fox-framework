@@ -7,13 +7,28 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
-use std::{convert::Infallible, future::Future, io, net::SocketAddr, pin::Pin, sync::Arc};
+use std::{
+    convert::Infallible,
+    future::Future,
+    io,
+    net::SocketAddr,
+    panic::AssertUnwindSafe,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll},
+    time::Duration,
+};
 use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::TcpListener,
     sync::{Semaphore, mpsc, watch},
-    task::JoinSet,
-    time::timeout,
+    task::{JoinError, JoinSet},
+    time::{Instant, Sleep, sleep, timeout},
 };
+
+/// Pause before retrying `accept` after a resource error such as EMFILE, so a
+/// saturated process does not spin while descriptors are exhausted.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 pub(crate) type UpgradeTask = Pin<Box<dyn Future<Output = ()> + Send>>;
 
@@ -43,32 +58,48 @@ impl Server {
     /// Accept HTTP/1.1 connections until `shutdown` resolves, then stop accepting,
     /// gracefully drain connections and enforce the configured shutdown deadline.
     ///
-    /// Accept errors, connection-task panics and drain timeouts are returned.
-    /// Malformed/disconnected individual clients are logged without stopping
-    /// other connections.
+    /// Accept errors (aborted handshakes, descriptor or buffer exhaustion) are
+    /// logged and retried after a short backoff; they never stop the server.
+    /// Handler panics become `500` responses and panicking connection or
+    /// upgrade tasks are logged without stopping other connections. Every task
+    /// is drained until the shutdown deadline; the first task failure is then
+    /// returned, and an exceeded deadline returns `TimedOut`.
     pub async fn serve_until<F: Future<Output = ()>>(self, shutdown: F) -> io::Result<()> {
         let slots = Arc::new(Semaphore::new(self.app.config.max_connections));
         let (stop, _) = watch::channel(false);
         let (_upgrades, mut upgrades) =
             mpsc::channel::<UpgradeTask>(self.app.config.max_connections);
         let mut tasks = JoinSet::new();
-        tokio::pin!(shutdown);
-        let result = loop {
+        let mut first_failure: Option<io::Error> = None;
+        let backoff = sleep(Duration::ZERO);
+        let mut paused = false;
+        tokio::pin!(shutdown, backoff);
+        loop {
             tokio::select! {
                 biased;
-                _ = &mut shutdown => break Ok(()),
+                _ = &mut shutdown => break,
                 result = tasks.join_next(), if !tasks.is_empty() => {
                     if let Some(Err(error)) = result {
-                        break Err(io::Error::other(error));
+                        record_task_failure(&self.app, error, &mut first_failure);
                     }
                 }
                 Some(upgrade) = upgrades.recv() => {
                     tasks.spawn(upgrade);
                 }
-                accepted = self.listener.accept() => {
+                _ = &mut backoff, if paused => paused = false,
+                accepted = self.listener.accept(), if !paused => {
                     let (stream, peer) = match accepted {
                         Ok(accepted) => accepted,
-                        Err(error) => break Err(error),
+                        Err(error) => {
+                            if transient_accept_error(&error) {
+                                tracing::debug!(%error, "client aborted before accept");
+                            } else {
+                                tracing::warn!(%error, "accept failed; backing off");
+                                backoff.as_mut().reset(Instant::now() + ACCEPT_BACKOFF);
+                                paused = true;
+                            }
+                            continue;
+                        }
                     };
                     let Ok(slot) = slots.clone().try_acquire_owned() else {
                         if let Some(observer) = &self.app.observability {
@@ -96,7 +127,9 @@ impl Server {
                         let mut builder = http1::Builder::new();
                         builder.timer(TokioTimer::new()).header_read_timeout(app.config.request_timeout);
                         let observer = app.observability.clone();
+                        let write_timeout = app.config.write_timeout;
                         let service = service_fn(move |request| handle(app.clone(), request, peer, transport.clone()));
+                        let stream = WriteDeadline::new(stream, write_timeout);
                         let connection = builder.serve_connection(TokioIo::new(stream), service);
                         #[cfg(feature = "streaming")]
                         let connection = connection.with_upgrades();
@@ -131,34 +164,162 @@ impl Server {
                     });
                 }
             }
-        };
+        }
         drop(self.listener);
         stop.send_replace(true);
         upgrades.close();
         while let Ok(upgrade) = upgrades.try_recv() {
             tasks.spawn(upgrade);
         }
-        let drained = timeout(self.app.config.shutdown_timeout, async {
-            while let Some(result) = tasks.join_next().await {
-                result.map_err(io::Error::other)?;
+        drain(
+            &self.app,
+            &mut tasks,
+            self.app.config.shutdown_timeout,
+            first_failure,
+        )
+        .await
+    }
+}
+
+/// Wait for every task until `deadline`, recording failures without
+/// abandoning the remaining in-flight connections. Returns the first failure
+/// once all tasks finished, or `TimedOut` after aborting the stragglers.
+async fn drain(
+    app: &App,
+    tasks: &mut JoinSet<()>,
+    deadline: Duration,
+    mut first_failure: Option<io::Error>,
+) -> io::Result<()> {
+    let drained = timeout(deadline, async {
+        while let Some(result) = tasks.join_next().await {
+            if let Err(error) = result {
+                record_task_failure(app, error, &mut first_failure);
             }
-            Ok::<_, io::Error>(())
-        })
-        .await;
-        match drained {
-            Ok(drain_result) => {
-                result?;
-                drain_result
-            }
-            Err(_) => {
-                tasks.abort_all();
-                while tasks.join_next().await.is_some() {}
-                result?;
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "connection drain deadline exceeded",
-                ))
-            }
+        }
+    })
+    .await;
+    if drained.is_err() {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "connection drain deadline exceeded",
+        ));
+    }
+    first_failure.map_or(Ok(()), Err)
+}
+
+fn record_task_failure(app: &App, error: JoinError, first_failure: &mut Option<io::Error>) {
+    if let Some(observer) = &app.observability {
+        observer.transport_error();
+    }
+    tracing::error!(%error, "connection task failed; continuing to serve");
+    first_failure.get_or_insert_with(|| io::Error::other(error.to_string()));
+}
+
+/// Errors that concern one aborted client rather than the listener.
+fn transient_accept_error(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::WouldBlock
+    )
+}
+
+/// Bounds how long a single write may stay blocked. A client that stops
+/// reading its response (zero receive window) fails the connection after
+/// `limit` instead of holding a connection slot forever. Progress resets it.
+struct WriteDeadline<T> {
+    inner: T,
+    limit: Duration,
+    stalled: Option<Pin<Box<Sleep>>>,
+}
+
+impl<T> WriteDeadline<T> {
+    fn new(inner: T, limit: Duration) -> Self {
+        Self {
+            inner,
+            limit,
+            stalled: None,
+        }
+    }
+
+    fn guard<R>(&mut self, cx: &mut Context<'_>, poll: Poll<io::Result<R>>) -> Poll<io::Result<R>> {
+        if poll.is_ready() {
+            self.stalled = None;
+            return poll;
+        }
+        let limit = self.limit;
+        let stalled = self.stalled.get_or_insert_with(|| Box::pin(sleep(limit)));
+        if stalled.as_mut().poll(cx).is_ready() {
+            self.stalled = None;
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "response write deadline exceeded",
+            )));
+        }
+        Poll::Pending
+    }
+}
+
+impl<T: AsyncRead + Unpin> AsyncRead for WriteDeadline<T> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<T: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<T> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let poll = Pin::new(&mut self.inner).poll_write(cx, buf);
+        self.guard(cx, poll)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let poll = Pin::new(&mut self.inner).poll_write_vectored(cx, bufs);
+        self.guard(cx, poll)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let poll = Pin::new(&mut self.inner).poll_flush(cx);
+        self.guard(cx, poll)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let poll = Pin::new(&mut self.inner).poll_shutdown(cx);
+        self.guard(cx, poll)
+    }
+}
+
+/// Converts a panic while polling the wrapped future into `Err(())`.
+struct CatchPanic<F>(Pin<Box<F>>);
+
+impl<F: Future> Future for CatchPanic<F> {
+    type Output = Result<F::Output, ()>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let future = self.0.as_mut();
+        match std::panic::catch_unwind(AssertUnwindSafe(|| future.poll(cx))) {
+            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
+            Ok(Poll::Pending) => Poll::Pending,
+            Err(_) => Poll::Ready(Err(())),
         }
     }
 }
@@ -185,8 +346,13 @@ async fn handle(
     } else {
         None
     };
-    let response = match timeout(app.config.request_timeout, process(&app, request, peer)).await {
-        Ok(response) => response,
+    let processing = CatchPanic(Box::pin(process(&app, request, peer)));
+    let response = match timeout(app.config.request_timeout, processing).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(())) => {
+            tracing::error!(%peer, "request handler panicked");
+            closing_response(StatusCode::INTERNAL_SERVER_ERROR)
+        }
         Err(_) => {
             tracing::warn!(%peer, "request deadline exceeded");
             closing_response(StatusCode::REQUEST_TIMEOUT)
@@ -270,4 +436,39 @@ fn closing_response(status: StatusCode) -> Response {
         .headers_mut()
         .insert(header::CONNECTION, HeaderValue::from_static("close"));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{FoxFactory, ServerConfig};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn drain_waits_for_every_task_after_a_panic() {
+        let app = FoxFactory::create(ServerConfig::default()).unwrap();
+        let finished = Arc::new(AtomicBool::new(false));
+        let mut tasks = JoinSet::new();
+        tasks.spawn(async { panic!("connection bug") });
+        let flag = finished.clone();
+        tasks.spawn(async move {
+            sleep(Duration::from_millis(200)).await;
+            flag.store(true, Ordering::SeqCst);
+        });
+        let result = drain(&app, &mut tasks, Duration::from_secs(5), None).await;
+        assert!(result.is_err(), "the panic is still reported");
+        assert!(
+            finished.load(Ordering::SeqCst),
+            "in-flight task was aborted"
+        );
+    }
+
+    #[test]
+    fn only_per_client_accept_errors_skip_the_backoff() {
+        assert!(transient_accept_error(
+            &io::ErrorKind::ConnectionAborted.into()
+        ));
+        // EMFILE: descriptor exhaustion backs off instead of spinning.
+        assert!(!transient_accept_error(&io::Error::from_raw_os_error(24)));
+    }
 }

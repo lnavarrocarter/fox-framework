@@ -14,6 +14,20 @@ TcpListener -> Hyper HTTP/1.1 -> límites de cuerpo/plazo -> router Fox
 Los closures capturan el estado; no existe singleton global. `Next` es una
 continuación de middleware de un solo uso. Ver [código actual](../../src/lib.rs).
 
+El router clasifica solo entre rutas del método pedido: un literal de otro
+método no oculta un parámetro coincidente (`GET /users/new` llega a
+`GET /users/:id` aunque exista `POST /users/new`). `HEAD` recurre a `GET`, y
+solo si ningún método coincide se responde 405 con `Allow` de todas las rutas
+de esa ruta.
+
+Un pánico en un handler produce un 500 que cierra la conexión, sin filtrar el
+mensaje. Un pánico en una tarea de conexión o callback upgrade se registra sin
+detener el servidor; el primero se devuelve tras el drenado. Los errores de
+`accept` no detienen el servidor: los de un cliente se ignoran y el agotamiento
+de descriptores/buffers espera 100 ms antes de reintentar. `write_timeout`
+(30 s por defecto) cierra conexiones cuya escritura queda bloqueada porque el
+cliente dejó de leer; el progreso reinicia el plazo.
+
 La alpha por defecto almacena cuerpos/respuestas completos. La feature nativa
 opcional `streaming` agrega SSE/WebSockets conservando Response público.
 HTTP/2 y TLS siguen fuera del servidor. H2 mantiene compilación/renderizado

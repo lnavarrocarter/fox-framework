@@ -807,3 +807,131 @@ fn standalone_data_schema_matches_the_registered_validation_root() {
         );
     }
 }
+
+#[test]
+fn transparent_elements_inherit_the_phrasing_requirement() {
+    // <a><div> is flow content even though <a> itself is phrasing (#92).
+    error(
+        &[
+            ("page.fox", r#"Use::child = "child.fox";<p>x</p>"#),
+            (
+                "child.fox",
+                r#"Fragment::phrasing;<a href="/x"><div>card</div></a>"#,
+            ),
+        ],
+        "fragment_category_mismatch",
+    );
+    let child = r#"Fragment::flow;<a href="/x"><div>card</div></a>"#;
+    error(
+        &[
+            (
+                "page.fox",
+                r#"Use::child = "child.fox";<p>Intro <fox:component name="child" props='{}'></fox:component></p>"#,
+            ),
+            ("child.fox", child),
+        ],
+        "fragment_category_mismatch",
+    );
+    // The same flow fragment is fine in a flow container.
+    let bundle = compile(&[
+        (
+            "page.fox",
+            r#"Use::child = "child.fox";<main><fox:component name="child" props='{}'></fox:component></main>"#,
+        ),
+        ("child.fox", child),
+    ])
+    .unwrap();
+    assert!(
+        bundle
+            .render(&data(), &json!({}))
+            .unwrap()
+            .contains(r#"<a href="/x"><div>card</div></a>"#)
+    );
+    // Phrasing inside a transparent element inside <p> is still accepted.
+    compile(&[
+        (
+            "page.fox",
+            r#"Use::child = "child.fox";<p><fox:component name="child" props='{}'></fox:component></p>"#,
+        ),
+        (
+            "child.fox",
+            r#"Fragment::phrasing;<a href="/x"><em>ok</em></a>"#,
+        ),
+    ])
+    .unwrap();
+}
+
+#[test]
+fn composition_never_nests_links_buttons_or_forms_across_boundaries() {
+    // A slot inside a link (directly or through a control) cannot receive a
+    // fill that contains a link or button; the browser would close the outer
+    // anchor and the DOM would differ from the checked tree (#92).
+    let linked = r#"Fragment::phrasing; Slot::label: phrasing;
+<a href="/"><fox:slot name="label"></fox:slot></a>"#;
+    let through_if = r#"Fragment::phrasing; Slot::label: phrasing;
+<a href="/"><fox:if test="true"><fox:slot name="label"></fox:slot></fox:if></a>"#;
+    let page = |fill: &str| {
+        format!(
+            r#"Use::link = "link.fox";<main><fox:component name="link" props='{{}}'><fox:fill name="label">{fill}</fox:fill></fox:component></main>"#
+        )
+    };
+    for layout in [linked, through_if] {
+        for fill in [r#"<a href="/x">x</a>"#, "<button>x</button>"] {
+            error(
+                &[("page.fox", &page(fill)), ("link.fox", layout)],
+                "nested_interactive_content",
+            );
+        }
+        compile(&[("page.fox", &page("<em>ok</em>")), ("link.fox", layout)]).unwrap();
+    }
+    // A component whose markup contains a link cannot sit inside a link.
+    error(
+        &[
+            (
+                "page.fox",
+                r#"Use::child = "child.fox";<main><a href="/"><fox:component name="child" props='{}'></fox:component></a></main>"#,
+            ),
+            ("child.fox", r#"Fragment::phrasing;<a href="/x">x</a>"#),
+        ],
+        "nested_interactive_content",
+    );
+    // Forms never nest, including through a component and a loop.
+    error(
+        &[
+            (
+                "page.fox",
+                r#"Use::child = "child.fox";<main><form action="/a"><fox:each items="data.cards" as="card"><fox:component name="child" props='{}'></fox:component></fox:each></form></main>"#,
+            ),
+            (
+                "child.fox",
+                r#"Fragment::flow;<form action="/b"><p>x</p></form>"#,
+            ),
+        ],
+        "nested_interactive_content",
+    );
+    // A slot passed through another component keeps the outer context.
+    error(
+        &[
+            (
+                "page.fox",
+                r#"Use::outer = "outer.fox";<main><fox:component name="outer" props='{}'><fox:fill name="inner"><a href="/x">x</a></fox:fill></fox:component></main>"#,
+            ),
+            (
+                "outer.fox",
+                r#"Fragment::phrasing; Slot::inner: phrasing; Use::link = "link.fox";
+<fox:component name="link" props='{}'><fox:fill name="label"><fox:slot name="inner"></fox:slot></fox:fill></fox:component>"#,
+            ),
+            ("link.fox", linked),
+        ],
+        "nested_interactive_content",
+    );
+    // Links and forms side by side are fine.
+    compile(&[
+        (
+            "page.fox",
+            r#"Use::child = "child.fox";<main><form action="/a"><p>x</p></form><fox:component name="child" props='{}'></fox:component></main>"#,
+        ),
+        ("child.fox", r#"Fragment::flow;<form action="/b"><a href="/x">x</a></form>"#),
+    ])
+    .unwrap();
+}

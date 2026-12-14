@@ -171,6 +171,10 @@ contexts fail rather than receive generic escaping. Full script/style,
 SVG/MathML elements are rejected in this first slice. Use external CSS links.
 Dynamic href/src validate the assembled value: relative/fragment/http/https,
 plus mailto/tel only for href; controls and other schemes fail.
+Dynamic href is allowed on `a`/`area`, and on `link` only with a static
+reviewed `rel`; dynamic src only on `img`/`source`/`audio`/`video`/`track`.
+Stylesheet/icon/preload/manifest links must resolve same-origin (relative).
+`base`, `embed`, `object` and other elements reject dynamic URLs.
 Dynamic attributes are limited to id/class/title/alt/role/placeholder/value,
 aria-label/aria-description and href/src. This slice also rejects template,
 noscript, iframe, xmp, noembed, noframes and plaintext elements because their
@@ -193,6 +197,14 @@ time. Logical value sizes count string/key UTF-8 bytes, collection entries and
 eight bytes per scalar. Incoming data and bindings share the input allowance;
 materialized values and helper arguments/results are checked as well.
 The accounting is conservative logical work, not an allocator/heap meter.
+Compiler working memory (expanded source, DOM arena, attributes) is bounded by
+a ceiling derived from `source_bytes` (256 bytes per source byte plus 64 KiB)
+and reported as `source_bytes`; it never consumes `input_bytes`, which only
+bounds render data, bindings and helper values. Dense markup costs roughly
+5-6 work units per source byte, so `work` remains the practical compile bound.
+`data.a.b[0]` chains are resolved by reference: only the selected value is
+copied and charged, not the whole data root. Value depth is measured from the
+value's own root, independently of the expression or markup that reaches it.
 Compiled source/depth ceilings are checked again against render overrides.
 Cancellation is cooperative. Native helpers must charge before additional
 work/allocation; result validation cannot undo an excessive native allocation.

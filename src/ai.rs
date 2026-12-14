@@ -359,9 +359,9 @@ impl DataClient {
         if choices.next().is_some()
             || choice.finish_reason != "stop"
             || choice.message.role != "assistant"
-            || choice.message.refusal.is_some()
-            || choice.message.tool_calls.is_some()
-            || choice.message.function_call.is_some()
+            || present(choice.message.refusal.as_ref())
+            || present(choice.message.tool_calls.as_ref())
+            || present(choice.message.function_call.as_ref())
         {
             return Err(Error::InvalidResponse);
         }
@@ -372,6 +372,19 @@ impl DataClient {
             .validate_data(&data)
             .map_err(|_| Error::InvalidData)?;
         Ok(data)
+    }
+}
+
+/// OpenAI-compatible servers differ in how they spell "no tool call" or
+/// "no refusal": the field may be omitted, `null`, an empty array, an empty
+/// object or an empty string. Only a non-empty value counts as present.
+fn present(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Object(fields)) => !fields.is_empty(),
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(_) => true,
     }
 }
 

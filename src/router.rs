@@ -120,37 +120,36 @@ pub(crate) fn register(routes: &mut Vec<Route>, route: Route) -> Result<(), Rout
     Ok(())
 }
 
-fn matching_routes<'a>(routes: &'a [Route], path: &str) -> Vec<&'a Route> {
-    let candidates: Vec<_> = routes
+/// Routes whose pattern matches `path`, in any method and at any rank.
+fn path_matches<'a>(routes: &'a [Route], path: &str) -> Vec<(&'a Route, Vec<bool>)> {
+    routes
         .iter()
         .filter_map(|route| route.matches(path).map(|rank| (route, rank)))
-        .collect();
-    let Some(best) = candidates.iter().map(|(_, rank)| rank).max() else {
-        return Vec::new();
-    };
-    candidates
-        .iter()
-        .filter(|(_, rank)| rank == best)
-        .map(|(route, _)| *route)
         .collect()
 }
 
-fn select<'a>(matching: &[&'a Route], method: &Method) -> Option<&'a Route> {
-    matching
-        .iter()
-        .find(|route| route.method == *method)
-        .or_else(|| {
-            if *method == Method::HEAD {
-                matching.iter().find(|route| route.method == Method::GET)
-            } else {
-                None
-            }
-        })
-        .copied()
+/// The best-ranked route for `method`, ranking only routes of that method so a
+/// more literal route of another method cannot hide a matching one. `HEAD`
+/// falls back to `GET` when no explicit `HEAD` route matches.
+fn select<'a>(matching: &[(&'a Route, Vec<bool>)], method: &Method) -> Option<&'a Route> {
+    let best = |wanted: &Method| {
+        matching
+            .iter()
+            .filter(|(route, _)| route.method == *wanted)
+            .max_by(|(_, left), (_, right)| left.cmp(right))
+            .map(|(route, _)| *route)
+    };
+    best(method).or_else(|| {
+        if *method == Method::HEAD {
+            best(&Method::GET)
+        } else {
+            None
+        }
+    })
 }
 
 pub(crate) fn pattern<'a>(routes: &'a [Route], method: &Method, path: &str) -> Option<&'a str> {
-    select(&matching_routes(routes, path), method).map(|route| route.path.as_str())
+    select(&path_matches(routes, path), method).map(|route| route.path.as_str())
 }
 
 pub(crate) fn resolve(
@@ -158,7 +157,7 @@ pub(crate) fn resolve(
     method: &Method,
     path: &str,
 ) -> Result<(Handler, HashMap<String, String>), HttpError> {
-    let matching = matching_routes(routes, path);
+    let matching = path_matches(routes, path);
     if matching.is_empty() {
         return Ok((
             Arc::new(|_| Box::pin(async { Err(HttpError::not_found("route not found")) })),
@@ -168,7 +167,10 @@ pub(crate) fn resolve(
     if let Some(route) = select(&matching, method) {
         return Ok((route.handler.clone(), route.params(path)?));
     }
-    let mut allowed: Vec<_> = matching.iter().map(|route| route.method.as_str()).collect();
+    let mut allowed: Vec<_> = matching
+        .iter()
+        .map(|(route, _)| route.method.as_str())
+        .collect();
     if allowed.contains(&"GET") {
         allowed.push("HEAD");
     }

@@ -421,6 +421,31 @@ impl StaticAssets {
         Ok(Self { entries: validated })
     }
 
+    /// Accept entries whose paths an earlier publication step already
+    /// validated (see `site::Publication::assets`). Only collisions and MIME
+    /// types are checked here; the router still rejects unmountable paths.
+    pub(crate) fn published(
+        entries: impl IntoIterator<Item = StaticAsset>,
+    ) -> Result<Self, ConfigError> {
+        let mut paths = HashSet::new();
+        let mut validated = Vec::new();
+        for entry in entries {
+            if !entry.path.starts_with('/') {
+                return Err(ConfigError("invalid static publication path"));
+            }
+            if !paths.insert(entry.path.to_ascii_lowercase()) {
+                return Err(ConfigError("static publication paths collide"));
+            }
+            if !valid_mime(&entry.content_type) {
+                return Err(ConfigError("invalid static MIME type"));
+            }
+            let mime = HeaderValue::from_str(&entry.content_type)
+                .map_err(|_| ConfigError("invalid static MIME header"))?;
+            validated.push((entry.path, entry.bytes, mime));
+        }
+        Ok(Self { entries: validated })
+    }
+
     /// Mount exact GET routes, using the existing router's HEAD fallback,
     /// 404/405 behavior and route-conflict checks. No directory listing exists.
     /// Existing application routes retain the router's normal precedence rules.

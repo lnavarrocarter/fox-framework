@@ -60,8 +60,10 @@ Use one owned, cloneable `Auth` per application. Its default absolute session
 lifetime is eight hours (no sliding renewal), configurable from one second to
 30 days through `AuthLimits`. Anonymous challenges have a fixed five-minute
 lifetime. Expired sessions are rejected immediately and cleaned up when new
-challenges are issued. The database holds at most 10,000 live session/challenge
-records; admission then fails rather than growing without a bound.
+challenges are issued. Pending anonymous challenges are bounded by
+`AuthLimits::pending_challenges` (default 10,000): when full, the oldest pending
+challenge is evicted, so a challenge flood cannot block new logins and never
+removes authenticated sessions.
 
 Passwords are 12–1,024 UTF-8 bytes when creating accounts; login inputs are
 bounded to 1,024 bytes. Login names are 1–64 ASCII alphanumeric/`-_.` bytes and
@@ -74,7 +76,10 @@ use a constant-time comparison. Secrets/configuration/capabilities do not
 implement Debug, and sanitized typed errors carry no private database details.
 
 `AuthLimits::max_work` defaults to four admitted native closures, including
-closures waiting for the owned SQLite connection. Argon2id and SQLite run on
+closures waiting for the owned SQLite connection. Argon2id hashing and
+verification run between short database steps, never while holding the
+connection or a write transaction; the following step re-checks the challenge,
+account and stored hash before writing. Argon2id and SQLite run on
 `spawn_blocking`, never on async workers. Excess admission returns `Busy`
 immediately. A canceled async waiter cannot release capacity before its native
 closure ends. One connection serializes this adapter's native work; SQLite
@@ -104,6 +109,8 @@ transactions, not just at HTTP/UI boundaries. Titles are nonblank and at most
 automatically published or executed as Fox/HTML/SQL. Updates and publication
 require the expected revision; conflicting writes fail atomically with
 `Conflict`. Published posts must be explicitly unpublished before editing.
+Updating a draft the caller cannot see (another editor's draft) returns
+`NotFound`, the same as a missing identifier.
 `posts(principal, after_id)` returns at most 50 visible posts in ascending ID
 order; `users(principal, after_id)` returns at most 200 users. Continue after the
 last returned ID. Use the engine's escaping when rendering these values.

@@ -14,6 +14,20 @@ actually bound `Server`, which accepts and drains connections. Closures capture
 application state; there is no global singleton. `Next` is a one-use middleware
 continuation. See [current source](../../src/lib.rs).
 
+The router ranks only among routes of the requested method: a literal route of
+another method never hides a matching parameter route (`GET /users/new` reaches
+`GET /users/:id` even when `POST /users/new` exists). `HEAD` falls back to
+`GET`, and only when no method matches does it answer 405 with an `Allow` list
+of every route for that path.
+
+A handler panic becomes a connection-closing 500 without leaking its message.
+A panicking connection task or upgrade callback is logged without stopping the
+server; the first one is returned after draining. `accept` errors never stop
+the server: per-client errors are skipped and descriptor/buffer exhaustion backs
+off for 100 ms before retrying. `write_timeout` (30 s by default) closes
+connections whose writes stay blocked because the client stopped reading;
+progress resets the deadline.
+
 The default alpha buffers bodies and responses. Optional native `streaming`
 adds SSE and WebSockets while preserving the public buffered Response type.
 HTTP/2 and TLS remain outside the server. H2 template compilation/rendering is

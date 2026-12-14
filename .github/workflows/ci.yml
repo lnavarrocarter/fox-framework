@@ -78,7 +78,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      # The mobile attestation below records HEAD as sourceCommit, and
+      # release_gate.py requires it to equal the run's head_sha. On
+      # pull_request events the default checkout is GitHub's synthetic merge
+      # commit, so check out the PR head instead; push and workflow_dispatch
+      # keep github.sha.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Install pinned WASM target
         run: rustup target add wasm32-unknown-unknown
       - uses: actions/setup-node@v4

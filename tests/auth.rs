@@ -498,11 +498,23 @@ async fn transactional_permissions_cross_user_concurrent_revision_revocation_and
         403
     );
     let update = value!({"id":id, "revision":1, "title":"updated", "body":"still private"});
+    // Another editor's draft is invisible: same answer as a missing post.
     assert_eq!(
         call(&server, "update", update.clone(), Some(&beta))
             .await
             .status,
-        403
+        404
+    );
+    assert_eq!(
+        call(
+            &server,
+            "update",
+            value!({"id":id + 1000, "revision":1, "title":"x", "body":"x"}),
+            Some(&beta)
+        )
+        .await
+        .status,
+        404
     );
     assert_eq!(
         call(
