@@ -1,0 +1,17 @@
+[package]
+name = "fox-ollama"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Ollama local /api/chat as a Fox chat model"
+readme = "README.md"
+
+[dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1", features = ["ai"] }
+serde_json = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }

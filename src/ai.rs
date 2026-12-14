@@ -1,7 +1,15 @@
-//! Opt-in, bounded OpenAI-compatible generation of untrusted typed JSON data.
+//! Opt-in, bounded OpenAI-compatible generation of untrusted typed JSON data,
+//! plus the OpenAI-compatible [`ChatClient`] implementing
+//! [`crate::models::ChatModel`] and the shared [`transport`] used by provider
+//! crates.
 //!
-//! This native adapter never compiles or renders generated source. It validates
+//! [`DataClient`] never compiles or renders generated source. It validates
 //! the final data with the trusted engine supplied at construction.
+
+pub mod chat;
+pub mod transport;
+
+pub use chat::{ChatClient, ChatConfig};
 
 use crate::{StatusCode, template::Engine};
 use reqwest::{Client, Url, header};

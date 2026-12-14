@@ -1,0 +1,16 @@
+[package]
+name = "fox-github-models"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "GitHub Models (the Copilot option) as a Fox chat model"
+readme = "README.md"
+
+[dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1", features = ["ai"] }
+
+[dev-dependencies]
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
