@@ -172,6 +172,10 @@ no reciben escape genérico. Se rechazan elementos script/style y SVG/MathML
 completos en esta entrega. Usar enlaces a CSS externo.
 href/src dinámicos validan el valor completo: relativo/fragmento/http/https,
 más mailto/tel solo en href; rechazar controles y otros esquemas.
+href dinámico solo en `a`/`area`, y en `link` solo con `rel` estático revisado;
+src dinámico solo en `img`/`source`/`audio`/`video`/`track`. Los links de
+stylesheet/icon/preload/manifest deben resolver al mismo origen (relativos).
+`base`, `embed`, `object` y otros elementos rechazan URLs dinámicas.
 Atributos dinámicos limitados a id/class/title/alt/role/placeholder/value,
 aria-label/aria-description y href/src. También se rechazan elementos template,
 noscript, iframe, xmp, noembed, noframes y plaintext por sus contextos especiales

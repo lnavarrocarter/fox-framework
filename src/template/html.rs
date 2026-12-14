@@ -222,8 +222,13 @@ enum Part {
 
 #[derive(Clone, Copy)]
 enum UrlKind {
+    /// Navigation link (`a`/`area`): relative, http(s), mailto or tel.
     Href,
+    /// Embedded media or a metadata link: relative or http(s).
     Src,
+    /// Resource that changes how the page itself renders (stylesheets, icons,
+    /// preloads): only a relative, same-origin reference.
+    SameOrigin,
 }
 
 struct Slot {
@@ -487,11 +492,7 @@ impl HtmlPlan {
                         instructions.push(Instruction::Attribute {
                             parts: parts(&attr.value, &slots, &mut seen, state.budget)?,
                             url: if dynamic {
-                                match attr_name {
-                                    "href" => Some(UrlKind::Href),
-                                    "src" => Some(UrlKind::Src),
-                                    _ => None,
-                                }
+                                url_kind(name.local.as_ref(), attrs, attr_name)
                             } else {
                                 None
                             },
@@ -900,6 +901,11 @@ fn validate_url(value: &str, kind: UrlKind, budget: &mut Budget) -> Result<(), D
     {
         return Err(Diagnostic::new("invalid_dynamic_url", None));
     }
+    // A relative reference resolves against the placeholder base; anything
+    // naming its own scheme or host (including `//host`) is cross-origin.
+    if matches!(kind, UrlKind::SameOrigin) && parsed.host_str() != base.host_str() {
+        return Err(Diagnostic::new("invalid_dynamic_url", None));
+    }
     Ok(())
 }
 
@@ -919,8 +925,44 @@ fn dynamic_attribute(name: &str) -> bool {
     )
 }
 
+/// Which dynamic URL policy applies to `name` on `tag`, or `None` when a
+/// dynamic URL is not allowed there at all. `<base>`, `<embed>`, `<object>`,
+/// `<script>`, `<form>` and other URL-bearing elements never take dynamic URLs.
+fn url_kind(tag: &str, attrs: &[Attribute], name: &str) -> Option<UrlKind> {
+    match (tag, name) {
+        ("a" | "area", "href") => Some(UrlKind::Href),
+        ("img" | "source" | "audio" | "video" | "track", "src") => Some(UrlKind::Src),
+        ("link", "href") => link_url_kind(attrs),
+        _ => None,
+    }
+}
+
+/// `<link>` takes a dynamic href only with a static, reviewed `rel`.
+fn link_url_kind(attrs: &[Attribute]) -> Option<UrlKind> {
+    let rel = attrs
+        .iter()
+        .find(|attr| attr.name.ns.is_empty() && attr.name.local.as_ref() == "rel")?;
+    if rel.value.contains(MARKER) {
+        return None;
+    }
+    let mut kind = None;
+    for token in rel.value.split_ascii_whitespace() {
+        let token = token.to_ascii_lowercase();
+        kind = match token.as_str() {
+            "alternate" | "canonical" | "prev" | "next" | "author" | "license" => {
+                kind.or(Some(UrlKind::Src))
+            }
+            "stylesheet" | "icon" | "apple-touch-icon" | "preload" | "modulepreload"
+            | "manifest" => Some(UrlKind::SameOrigin),
+            _ => return None,
+        };
+    }
+    kind
+}
+
 fn dynamic_attribute_context(tag: &str, attrs: &[Attribute], name: &str, composed: bool) -> bool {
-    dynamic_attribute(name)
+    (matches!(name, "href" | "src") && url_kind(tag, attrs, name).is_some())
+        || (!matches!(name, "href" | "src") && dynamic_attribute(name))
         || composed
             && match (tag, name) {
                 ("html" | "a", "lang") | ("a" | "link", "hreflang") => true,
@@ -1558,6 +1600,57 @@ mod tests {
         );
         assert_eq!(arena.nodes.borrow().len(), 1);
         let _ = node_bytes;
+    }
+
+    #[test]
+    fn dynamic_urls_are_limited_to_reviewed_elements() {
+        // Navigation and media keep dynamic URLs (#92).
+        for source in [
+            "<a href='$x'>a</a>",
+            "<img src='$x' alt=''>",
+            "<video src='$x'></video>",
+            "<link rel='alternate' href='$x'>",
+        ] {
+            assert!(
+                render(source, Some(json!("https://example.com/x")), None).is_ok(),
+                "{source}"
+            );
+        }
+        // Elements that rebase the document, load code or plugins never do.
+        for source in [
+            "<base href='$x'>",
+            "<link href='$x'>",
+            "<link rel='$y' href='$x'>",
+            "<link rel='dns-prefetch' href='$x'>",
+            "<embed src='$x'>",
+            "<object data='$x'></object>",
+            "<input type='image' src='$x'>",
+            "<div href='$x'></div>",
+            "<form action='$x'></form>",
+        ] {
+            assert_eq!(
+                compile(source).err().map(|error| error.code),
+                Some("unsupported_interpolation_context"),
+                "{source}"
+            );
+        }
+        // Stylesheets and icons only accept same-origin relative references.
+        let stylesheet = "<link rel='stylesheet' href='$x'>";
+        assert!(render(stylesheet, Some(json!("../site.css")), None).is_ok());
+        assert!(render(stylesheet, Some(json!("/assets/site.css")), None).is_ok());
+        for value in [
+            "https://attacker.example/x.css",
+            "//attacker.example/x.css",
+            "http://fox.invalid.attacker.example/x.css",
+        ] {
+            assert_eq!(
+                render(stylesheet, Some(json!(value)), None)
+                    .err()
+                    .map(|error| error.code),
+                Some("invalid_dynamic_url"),
+                "{value}"
+            );
+        }
     }
 
     #[test]

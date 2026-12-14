@@ -171,6 +171,10 @@ contexts fail rather than receive generic escaping. Full script/style,
 SVG/MathML elements are rejected in this first slice. Use external CSS links.
 Dynamic href/src validate the assembled value: relative/fragment/http/https,
 plus mailto/tel only for href; controls and other schemes fail.
+Dynamic href is allowed on `a`/`area`, and on `link` only with a static
+reviewed `rel`; dynamic src only on `img`/`source`/`audio`/`video`/`track`.
+Stylesheet/icon/preload/manifest links must resolve same-origin (relative).
+`base`, `embed`, `object` and other elements reject dynamic URLs.
 Dynamic attributes are limited to id/class/title/alt/role/placeholder/value,
 aria-label/aria-description and href/src. This slice also rejects template,
 noscript, iframe, xmp, noembed, noframes and plaintext elements because their
