@@ -20,8 +20,8 @@ fn config() -> Option<SqlConfig> {
     Some(SqlConfig::new(url))
 }
 
-/// `sqlx`'s migration lock does not serialize concurrent first runs on
-/// MariaDB, so the tests in this binary migrate one at a time (see the
+/// `sqlx`'s migration lock does nothing on MariaDB (its `GET_LOCK` rejects
+/// the infinite wait), so the tests in this binary migrate one at a time (see the
 /// "Migrations" section of the guide).
 static MIGRATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -227,4 +227,135 @@ async fn health_check_reflects_the_pool() {
         matches!(result, Err(SqlError::Unavailable { .. })),
         "{result:?}"
     );
+}
+
+/// A migrations directory of its own, tracked in its own table so it never
+/// touches the shared `_sqlx_migrations`.
+struct Scratch {
+    dir: std::path::PathBuf,
+    tag: u128,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        let tag = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("fox-sql-mysql-{tag}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self { dir, tag }
+    }
+
+    fn write(&self, file: &str, sql: &str) {
+        let sql = sql.replace("{tag}", &self.tag.to_string());
+        std::fs::write(self.dir.join(file), sql).unwrap();
+    }
+
+    async fn migrator(&self) -> sqlx::migrate::Migrator {
+        let mut migrator = sqlx::migrate::Migrator::new(self.dir.as_path())
+            .await
+            .unwrap();
+        migrator.dangerous_set_table_name(format!("_fox_sql_migrations_{}", self.tag));
+        migrator
+    }
+
+    async fn execute(&self, db: &Database<MySql>, sql: &str) {
+        let sql = sql.replace("{tag}", &self.tag.to_string());
+        db.run("scratch", move |pool| {
+            let sql = sql.clone();
+            async move {
+                sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .execute(&pool)
+                    .await
+                    .map(drop)
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    async fn drop_tables(&self, db: &Database<MySql>) {
+        self.execute(
+            db,
+            "DROP TABLE IF EXISTS fox_sql_mig_{tag}, _fox_sql_migrations_{tag}",
+        )
+        .await;
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+#[tokio::test]
+async fn a_failed_migration_releases_the_migration_lock() {
+    let Some(config) = config() else { return };
+    let _serial = MIGRATE.lock().await;
+    let scratch = Scratch::new();
+    scratch.write(
+        "1_create.sql",
+        "CREATE TABLE fox_sql_mig_{tag} (id BIGINT); SELECT * FROM fox_sql_missing_{tag};",
+    );
+    // `first` stays alive: no connection of its pool may keep the `GET_LOCK`
+    // that every later migration (here, another replica's) waits for.
+    let first = Database::<MySql>::connect(config.clone()).await.unwrap();
+    let failed = first.migrate(&scratch.migrator().await).await;
+    assert!(matches!(failed, Err(SqlError::Migration(_))), "{failed:?}");
+
+    // MySQL cannot roll back DDL, so the version stays dirty: the next run
+    // must report that promptly instead of waiting for the lock.
+    scratch.write(
+        "1_create.sql",
+        "CREATE TABLE IF NOT EXISTS fox_sql_mig_{tag} (id BIGINT);",
+    );
+    let second = Database::<MySql>::connect(config).await.unwrap();
+    let dirty = tokio::time::timeout(
+        Duration::from_secs(10),
+        second.migrate(&scratch.migrator().await),
+    )
+    .await
+    .expect("the migration lock was released");
+    assert!(matches!(dirty, Err(SqlError::Migration(_))), "{dirty:?}");
+
+    // After the operator clears the dirty version, the fixed migration runs.
+    scratch
+        .execute(
+            &second,
+            "DELETE FROM _fox_sql_migrations_{tag} WHERE version = 1",
+        )
+        .await;
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        second.migrate(&scratch.migrator().await),
+    )
+    .await
+    .expect("the migration lock was released")
+    .unwrap();
+    first.migrate(&scratch.migrator().await).await.unwrap();
+    scratch.drop_tables(&second).await;
+}
+
+#[tokio::test]
+async fn migrations_ignore_query_and_statement_timeouts() {
+    let Some(mut config) = config() else { return };
+    let defaults = config.clone();
+    let _serial = MIGRATE.lock().await;
+    config.statement_timeout = Some(Duration::from_millis(100));
+    config.query_timeout = Duration::from_millis(200);
+    let scratch = Scratch::new();
+    scratch.write(
+        "1_slow.sql",
+        "CREATE TABLE fox_sql_mig_{tag} (id BIGINT); SELECT SLEEP(0.5);",
+    );
+    let db = Database::<MySql>::connect(config.clone()).await.unwrap();
+    db.migrate(&scratch.migrator().await).await.unwrap();
+
+    // Only `migration_timeout` bounds a migration run.
+    scratch.write("2_slower.sql", "SELECT SLEEP(2);");
+    config.migration_timeout = Some(Duration::from_millis(300));
+    let bounded = Database::<MySql>::connect(config).await.unwrap();
+    let result = bounded.migrate(&scratch.migrator().await).await;
+    assert!(matches!(result, Err(SqlError::Timeout)), "{result:?}");
+    // The cancelled statement may still run on the server; clean up without
+    // the short test deadlines.
+    let cleanup = Database::<MySql>::connect(defaults).await.unwrap();
+    scratch.drop_tables(&cleanup).await;
 }

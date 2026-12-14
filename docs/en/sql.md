@@ -45,6 +45,7 @@ URL from your own secret source.
 | `acquire_timeout` | 5 s | greater than zero, at most 5 min |
 | `query_timeout` | 30 s | client deadline per attempt, at most one day |
 | `statement_timeout` | none | server deadline, at least 1 ms, at most one day |
+| `migration_timeout` | none | client deadline for a whole migration run, at most one day |
 | `idle_timeout` | 10 min | at most one day |
 | `max_lifetime` | 30 min | at most one day |
 | `health_check_name` | driver name | core health-check naming rules |
@@ -101,10 +102,16 @@ after the driver:
   `Contention`, `Unavailable`) with the default retry policy: three attempts,
   jittered exponential backoff from 100 ms. Not-found, conflicts and other
   errors are returned at once.
-- **`transaction`**, `migrate` and `ping` make one attempt.
+- **`transaction`** and `ping` make one attempt.
 
 Replace the defaults with `db.with_resilience(policy)`, for example to add a
-circuit breaker or a bulkhead shared by every clone of the handle.
+circuit breaker or a bulkhead shared by every clone of the handle. Only
+infrastructure failures (`Timeout`, `Contention`, `Unavailable`) count against
+a circuit breaker; `NotFound`, `Conflict`, `Invalid` and other errors about the
+request itself are returned to the caller but count as completed calls, so a
+burst of missing rows never opens the circuit.
+
+Migrations do not use these policies (see [Migrations](#migrations)).
 
 ## Transactions
 
@@ -140,9 +147,25 @@ Migrations never run on their own. Call one of:
   embedded with `sqlx::migrate!` (enable `sqlx`'s `macros` feature in your
   crate for that).
 
-Applied versions are recorded in `_sqlx_migrations`. Run migrations from a
-single process (a release step or one replica): on MariaDB `sqlx`'s migration
-lock does not serialize concurrent first runs.
+Applied versions are recorded in `_sqlx_migrations`. Each run:
+
+- makes one attempt, outside the resilience policies;
+- uses a connection of its own, closed afterwards, so the migration lock
+  (`pg_advisory_lock`, `GET_LOCK`) is released even when a migration fails;
+- ignores `query_timeout` and `statement_timeout`, because cancelling DDL
+  midway can leave a half-applied schema. The only deadline is
+  `migration_timeout` (none by default). When it expires the client drops the
+  connection, but the server may finish the running statement first.
+
+PostgreSQL applies each migration in a transaction, so a failed migration
+leaves nothing behind: fix it and run again. MySQL and MariaDB cannot roll
+back DDL, so the failed version stays marked as dirty and the next run fails
+with `SqlError::Migration` until you repair the schema and delete that row
+from `_sqlx_migrations`.
+
+Run migrations from a single process (a release step or one replica). On
+MariaDB `sqlx`'s lock does nothing (MariaDB's `GET_LOCK` rejects the infinite
+wait `sqlx` asks for), so concurrent runs are not serialized.
 
 ## Errors
 

@@ -2,7 +2,10 @@
 //! server, retries, health checks and span conventions.
 #![cfg(feature = "postgres")]
 
-use fox_framework::health::HealthCheck;
+use fox_framework::{
+    health::HealthCheck,
+    resilience::{BreakerState, CircuitBreaker, CircuitBreakerConfig, Resilience, TripCondition},
+};
 use fox_sql::{Database, SqlConfig, SqlError, TARGET, sqlx, sqlx::Postgres};
 use std::{
     collections::BTreeMap,
@@ -138,6 +141,45 @@ async fn non_transient_failures_are_not_retried() {
 }
 
 #[tokio::test]
+async fn only_infrastructure_failures_open_the_circuit_breaker() {
+    let breaker = CircuitBreaker::new(
+        "postgresql",
+        CircuitBreakerConfig {
+            trip: TripCondition::ConsecutiveFailures(2),
+            ..CircuitBreakerConfig::default()
+        },
+    )
+    .unwrap();
+    let db = Database::<Postgres>::connect_lazy(unreachable())
+        .unwrap()
+        .with_resilience(Resilience::new("postgresql").circuit_breaker(breaker.clone()));
+
+    // Errors about the request say nothing about the database's health.
+    for _ in 0..5 {
+        let missing: Result<(), SqlError> = db
+            .run("find_user", |_pool| async { Err(sqlx::Error::RowNotFound) })
+            .await;
+        assert!(matches!(missing, Err(SqlError::NotFound)), "{missing:?}");
+        let idempotent: Result<(), SqlError> = db
+            .run_idempotent("find_user", |_pool| async { Err(sqlx::Error::RowNotFound) })
+            .await;
+        assert!(matches!(idempotent, Err(SqlError::NotFound)));
+        let rolled_back: Result<(), SqlError> = db
+            .transaction("noop", |_tx| Box::pin(async { Err(SqlError::NotFound) }))
+            .await;
+        assert!(rolled_back.is_err());
+    }
+    assert_eq!(breaker.snapshot().state, BreakerState::Closed);
+    assert_eq!(breaker.snapshot().window_failures, 0);
+
+    // An unreachable server does.
+    for _ in 0..2 {
+        assert!(db.ping().await.unwrap_err().is_transient());
+    }
+    assert_eq!(breaker.snapshot().state, BreakerState::Open);
+}
+
+#[tokio::test]
 async fn the_query_timeout_bounds_each_attempt() {
     let mut config = unreachable();
     config.query_timeout = Duration::from_millis(50);
@@ -190,10 +232,15 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for Spans {
 
 #[tokio::test]
 async fn spans_follow_the_conventions_without_sql_or_secrets() {
+    // Global, not `set_default`: a thread-local subscriber races with tests
+    // running the same callsites on other threads (the callsite interest is
+    // cached process-wide), which drops spans at random. Spans of other tests
+    // are filtered out by their operation name below.
     let spans = Spans::default();
-    let _guard = tracing_subscriber::registry()
+    tracing_subscriber::registry()
         .with(spans.clone())
-        .set_default();
+        .try_init()
+        .unwrap();
     let db = Database::<Postgres>::connect_lazy(unreachable()).unwrap();
     let _ = db
         .run("insert_user", |pool| async move {
@@ -204,7 +251,14 @@ async fn spans_follow_the_conventions_without_sql_or_secrets() {
         })
         .await;
 
-    let spans = spans.0.lock().unwrap();
+    let spans: Vec<_> = spans
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|span| span.get("db.operation.name").map(String::as_str) == Some("insert_user"))
+        .cloned()
+        .collect();
     assert_eq!(spans.len(), 1);
     let span = &spans[0];
     assert_eq!(span["name"], "db.operation");

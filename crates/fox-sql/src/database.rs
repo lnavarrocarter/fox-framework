@@ -1,12 +1,12 @@
 //! The pooled database handle.
 
-use crate::{Driver, SqlConfig, SqlError};
+use crate::{ConnectOptions, Driver, SqlConfig, SqlError};
 use fox_framework::{
     health::{CheckError, CheckFuture, DEFAULT_CHECK_TIMEOUT, HealthCheck},
-    resilience::{Failure, Resilience, Retry, RetryConfig},
+    resilience::{Failure, Resilience, ResilienceError, Retry, RetryConfig},
 };
 use futures_core::future::BoxFuture;
-use sqlx::{Pool, Transaction, migrate::Migrator};
+use sqlx::{Pool, Transaction, migrate::Migrator, pool::PoolOptions};
 use std::{fmt, future::Future, path::Path, time::Duration};
 use tracing::{Instrument, Span, field::Empty};
 
@@ -21,7 +21,25 @@ pub const TARGET: &str = "fox::db";
 pub struct Database<D: Driver> {
     pool: Pool<D>,
     policy: Resilience,
+    migration: Migration<D>,
     health_name: String,
+}
+
+/// What [`Database::migrate`] needs to open its own connection.
+struct Migration<D: Driver> {
+    connect: ConnectOptions<D>,
+    acquire_timeout: Duration,
+    timeout: Option<Duration>,
+}
+
+impl<D: Driver> Clone for Migration<D> {
+    fn clone(&self) -> Self {
+        Self {
+            connect: self.connect.clone(),
+            acquire_timeout: self.acquire_timeout,
+            timeout: self.timeout,
+        }
+    }
 }
 
 impl<D: Driver> Clone for Database<D> {
@@ -29,6 +47,7 @@ impl<D: Driver> Clone for Database<D> {
         Self {
             pool: self.pool.clone(),
             policy: self.policy.clone(),
+            migration: self.migration.clone(),
             health_name: self.health_name.clone(),
         }
     }
@@ -68,9 +87,15 @@ impl<D: Driver> Database<D> {
             .timeout(config.query_timeout)
             .and_then(|policy| Ok(policy.retry(Retry::new(RetryConfig::default())?)))
             .map_err(|error| SqlError::invalid(error.field, error.reason))?;
+        let migration = Migration {
+            connect: D::migration_options(&config)?,
+            acquire_timeout: config.acquire_timeout,
+            timeout: config.migration_timeout,
+        };
         Ok(Self {
             pool,
             policy,
+            migration,
             health_name: config
                 .health_check_name
                 .unwrap_or_else(|| D::SYSTEM.to_owned()),
@@ -81,6 +106,12 @@ impl<D: Driver> Database<D> {
     /// `query_timeout` and, for idempotent operations only, three attempts
     /// with jittered exponential backoff. Use this to add a circuit breaker or
     /// a bulkhead.
+    ///
+    /// Only infrastructure failures ([transient](SqlError::is_transient)
+    /// errors and timeouts) count against a circuit breaker; `NotFound`,
+    /// `Conflict`, `Invalid` and other errors about the request itself pass
+    /// through the policies as completed calls. Migrations do not use these
+    /// policies (see [`Database::migrate`]).
     pub fn with_resilience(mut self, policy: Resilience) -> Self {
         self.policy = policy;
         self
@@ -126,11 +157,11 @@ impl<D: Driver> Database<D> {
             .policy
             .call(|| {
                 let attempt = query(self.pool.clone());
-                async move { attempt.await.map_err(SqlError::from) }
+                async move { infrastructure(attempt.await.map_err(SqlError::from)) }
             })
             .instrument(span.clone())
-            .await
-            .map_err(SqlError::from);
+            .await;
+        let result = settle(result);
         record(&span, &result);
         result
     }
@@ -169,11 +200,11 @@ impl<D: Driver> Database<D> {
             .policy
             .call_classified(retryable, || {
                 let attempt = query(self.pool.clone());
-                async move { attempt.await.map_err(SqlError::from) }
+                async move { infrastructure(attempt.await.map_err(SqlError::from)) }
             })
             .instrument(span.clone())
-            .await
-            .map_err(SqlError::from);
+            .await;
+        let result = settle(result);
         record(&span, &result);
         result
     }
@@ -184,7 +215,8 @@ impl<D: Driver> Database<D> {
     /// The whole transaction runs once, under the per-attempt timeout; it is
     /// never retried automatically. Begin and commit failures are converted
     /// into `E` through `From<SqlError>`. Errors returned by `body` pass
-    /// through unchanged and do not count against a circuit breaker.
+    /// through unchanged and, like non-transient begin or commit errors, do
+    /// not count against a circuit breaker.
     ///
     /// ```no_run
     /// # #[cfg(feature = "postgres")]
@@ -218,14 +250,20 @@ impl<D: Driver> Database<D> {
                 async move {
                     let Some(body) = body else {
                         // `call` never retries, so the body is always present.
-                        return Err(SqlError::invalid("transaction", "body already consumed"));
+                        return Ok(TxOutcome::Failed(SqlError::invalid(
+                            "transaction",
+                            "body already consumed",
+                        )));
                     };
-                    let mut transaction = pool.begin().await?;
+                    let mut transaction = match pool.begin().await {
+                        Ok(transaction) => transaction,
+                        Err(error) => return failed(error),
+                    };
                     match body(&mut transaction).await {
-                        Ok(value) => {
-                            transaction.commit().await?;
-                            Ok(Ok(value))
-                        }
+                        Ok(value) => match transaction.commit().await {
+                            Ok(()) => Ok(TxOutcome::Committed(value)),
+                            Err(error) => failed(error),
+                        },
                         Err(error) => {
                             if let Err(rollback) = transaction.rollback().await {
                                 let kind = SqlError::from(rollback).kind();
@@ -235,7 +273,7 @@ impl<D: Driver> Database<D> {
                                     "rollback failed; the connection discards the transaction"
                                 );
                             }
-                            Ok(Err(error))
+                            Ok(TxOutcome::RolledBack(error))
                         }
                     }
                 }
@@ -244,12 +282,12 @@ impl<D: Driver> Database<D> {
             .await
             .map_err(SqlError::from);
         match outcome {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(error)) => {
+            Ok(TxOutcome::Committed(value)) => Ok(value),
+            Ok(TxOutcome::RolledBack(error)) => {
                 span.record("error.type", "rolled_back");
                 Err(error)
             }
-            Err(error) => {
+            Ok(TxOutcome::Failed(error)) | Err(error) => {
                 record::<()>(&span, &Err(error.clone_kind()));
                 Err(E::from(error))
             }
@@ -258,21 +296,58 @@ impl<D: Driver> Database<D> {
 
     /// Apply pending migrations from `migrator` (for example one built with
     /// `sqlx::migrate!` in your crate, or [`Database::migrate_dir`]). Never
-    /// runs automatically. Runs under the per-attempt timeout, without
-    /// retries.
+    /// runs automatically.
+    ///
+    /// Migrations run once, outside the resilience policies and the
+    /// server-side statement timeout, on a connection of their own that is
+    /// closed afterwards, so the migration lock is released even when a
+    /// migration fails. The only deadline is
+    /// [`SqlConfig::migration_timeout`] (none by default). When it expires
+    /// the client drops the connection, but the server may finish the
+    /// running statement (keeping the migration lock until then), and on
+    /// MySQL and MariaDB the schema may be left half-applied.
     pub async fn migrate(&self, migrator: &Migrator) -> Result<(), SqlError> {
         let span = self.span("migrate");
-        let result = self
-            .policy
-            .call(|| async {
-                D::migrate(&self.pool, migrator)
-                    .await
-                    .map_err(SqlError::from)
-            })
-            .instrument(span.clone())
-            .await
-            .map_err(SqlError::from);
+        let result = self.migrate_once(migrator).instrument(span.clone()).await;
         record(&span, &result);
+        result
+    }
+
+    async fn migrate_once(&self, migrator: &Migrator) -> Result<(), SqlError> {
+        if self.pool.is_closed() {
+            return Err(SqlError::unavailable("the pool is closed"));
+        }
+        // `sqlx` holds a session-level lock (`pg_advisory_lock`, `GET_LOCK`)
+        // while migrating and skips the unlock when a migration fails. This
+        // one-connection pool is closed below on every path, which ends the
+        // session and releases the lock; a pooled connection would keep it.
+        let pool = PoolOptions::<D>::new()
+            .max_connections(1)
+            .acquire_timeout(self.migration.acquire_timeout)
+            .connect_lazy_with(self.migration.connect.clone());
+        let result = match self.migration.timeout {
+            None => D::migrate(&pool, migrator).await.map_err(SqlError::from),
+            Some(timeout) => {
+                let mut run = Some(D::migrate(&pool, migrator));
+                match Resilience::new(D::SYSTEM).timeout(timeout) {
+                    Err(error) => Err(SqlError::invalid(error.field, error.reason)),
+                    Ok(policy) => policy
+                        .call(|| {
+                            let run = run.take();
+                            async move {
+                                match run {
+                                    Some(run) => run.await.map_err(SqlError::from),
+                                    // `call` never retries, so this is unreachable.
+                                    None => Err(SqlError::invalid("migrate", "already run")),
+                                }
+                            }
+                        })
+                        .await
+                        .map_err(SqlError::from),
+                }
+            }
+        };
+        pool.close().await;
         result
     }
 
@@ -288,10 +363,10 @@ impl<D: Driver> Database<D> {
         let span = self.span("ping");
         let result = self
             .policy
-            .call(|| async { D::ping(&self.pool).await.map_err(SqlError::from) })
+            .call(|| async { infrastructure(D::ping(&self.pool).await.map_err(SqlError::from)) })
             .instrument(span.clone())
-            .await
-            .map_err(SqlError::from);
+            .await;
+        let result = settle(result);
         record(&span, &result);
         result
     }
@@ -327,6 +402,40 @@ impl<D: Driver> Database<D> {
             error.type = Empty,
             otel.status_code = Empty,
         )
+    }
+}
+
+/// Split a result for the policies: infrastructure failures stay errors (so
+/// they are retried and counted by a circuit breaker); every other outcome,
+/// including errors about the request itself, is a completed call.
+fn infrastructure<T>(result: Result<T, SqlError>) -> Result<Result<T, SqlError>, SqlError> {
+    match result {
+        Err(error) if error.is_transient() => Err(error),
+        other => Ok(other),
+    }
+}
+
+/// Undo [`infrastructure`] after the policies ran.
+fn settle<T>(
+    outcome: Result<Result<T, SqlError>, ResilienceError<SqlError>>,
+) -> Result<T, SqlError> {
+    outcome.map_err(SqlError::from).and_then(|result| result)
+}
+
+/// How a transaction attempt ended, as seen by the policies.
+enum TxOutcome<T, E> {
+    Committed(T),
+    RolledBack(E),
+    /// A begin or commit error that says nothing about the database's health.
+    Failed(SqlError),
+}
+
+fn failed<T, E>(error: sqlx::Error) -> Result<TxOutcome<T, E>, SqlError> {
+    let error = SqlError::from(error);
+    if error.is_transient() {
+        Err(error)
+    } else {
+        Ok(TxOutcome::Failed(error))
     }
 }
 

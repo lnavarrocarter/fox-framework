@@ -46,6 +46,7 @@ entorno: carga la URL desde tu propia fuente de secretos.
 | `acquire_timeout` | 5 s | mayor que cero, hasta 5 min |
 | `query_timeout` | 30 s | plazo del cliente por intento, hasta un día |
 | `statement_timeout` | ninguno | plazo del servidor, al menos 1 ms, hasta un día |
+| `migration_timeout` | ninguno | plazo del cliente para una ejecución completa de migraciones, hasta un día |
 | `idle_timeout` | 10 min | hasta un día |
 | `max_lifetime` | 30 min | hasta un día |
 | `health_check_name` | nombre del driver | reglas de nombres de los health checks del núcleo |
@@ -102,11 +103,17 @@ con el nombre del driver:
   `Contention`, `Unavailable`) con la política de reintentos por defecto: tres
   intentos con backoff exponencial y jitter desde 100 ms. Not found, conflictos
   y el resto de errores se devuelven al momento.
-- **`transaction`**, `migrate` y `ping` hacen un intento.
+- **`transaction`** y `ping` hacen un intento.
 
 Sustituye los valores por defecto con `db.with_resilience(policy)`, por
 ejemplo para añadir un circuit breaker o un bulkhead compartido por todos los
-clones del handle.
+clones del handle. Solo los fallos de infraestructura (`Timeout`,
+`Contention`, `Unavailable`) cuentan para el circuit breaker; `NotFound`,
+`Conflict`, `Invalid` y el resto de errores sobre la propia petición se
+devuelven al llamador pero cuentan como llamadas completadas, así que una
+racha de filas inexistentes nunca abre el circuito.
+
+Las migraciones no usan estas políticas (ver [Migraciones](#migraciones)).
 
 ## Transacciones
 
@@ -142,9 +149,27 @@ Las migraciones nunca corren solas. Llama a una de:
   embebido con `sqlx::migrate!` (para eso activa la feature `macros` de `sqlx`
   en tu crate).
 
-Las versiones aplicadas quedan en `_sqlx_migrations`. Ejecuta las migraciones
-desde un solo proceso (un paso de release o una réplica): en MariaDB el lock de
-migraciones de `sqlx` no serializa primeras ejecuciones concurrentes.
+Las versiones aplicadas quedan en `_sqlx_migrations`. Cada ejecución:
+
+- hace un intento, fuera de las políticas de resiliencia;
+- usa una conexión propia que se cierra al terminar, así que el lock de
+  migraciones (`pg_advisory_lock`, `GET_LOCK`) se libera aunque falle una
+  migración;
+- ignora `query_timeout` y `statement_timeout`, porque cancelar DDL a medias
+  puede dejar el esquema aplicado a medias. El único plazo es
+  `migration_timeout` (ninguno por defecto). Cuando vence, el cliente suelta la
+  conexión, pero el servidor puede terminar antes la sentencia en curso.
+
+PostgreSQL aplica cada migración en una transacción, así que una migración
+fallida no deja rastro: corrígela y vuelve a ejecutar. MySQL y MariaDB no
+pueden deshacer DDL, así que la versión fallida queda marcada como sucia y la
+siguiente ejecución falla con `SqlError::Migration` hasta que repares el
+esquema y borres esa fila de `_sqlx_migrations`.
+
+Ejecuta las migraciones desde un solo proceso (un paso de release o una
+réplica). En MariaDB el lock de `sqlx` no hace nada (el `GET_LOCK` de MariaDB
+rechaza la espera infinita que pide `sqlx`), así que las ejecuciones
+concurrentes no se serializan.
 
 ## Errores
 

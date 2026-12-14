@@ -219,4 +219,111 @@ async fn health_check_reflects_the_pool() {
         matches!(result, Err(SqlError::Unavailable { .. })),
         "{result:?}"
     );
+    let result = db.migrate_dir(MIGRATIONS).await;
+    assert!(
+        matches!(result, Err(SqlError::Unavailable { .. })),
+        "{result:?}"
+    );
+}
+
+/// A migrations directory of its own, tracked in its own table so it never
+/// touches the shared `_sqlx_migrations`.
+struct Scratch {
+    dir: std::path::PathBuf,
+    tag: u128,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        let tag = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("fox-sql-pg-{tag}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self { dir, tag }
+    }
+
+    fn write(&self, file: &str, sql: &str) {
+        let sql = sql.replace("{tag}", &self.tag.to_string());
+        std::fs::write(self.dir.join(file), sql).unwrap();
+    }
+
+    async fn migrator(&self) -> sqlx::migrate::Migrator {
+        let mut migrator = sqlx::migrate::Migrator::new(self.dir.as_path())
+            .await
+            .unwrap();
+        migrator.dangerous_set_table_name(format!("_fox_sql_migrations_{}", self.tag));
+        migrator
+    }
+
+    async fn drop_tables(&self, db: &Database<Postgres>) {
+        let tag = self.tag;
+        db.run("cleanup", move |pool| async move {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "DROP TABLE IF EXISTS fox_sql_mig_{tag}, _fox_sql_migrations_{tag}"
+            )))
+            .execute(&pool)
+            .await
+        })
+        .await
+        .unwrap();
+        std::fs::remove_dir_all(&self.dir).ok();
+    }
+}
+
+#[tokio::test]
+async fn a_failed_migration_releases_the_migration_lock() {
+    let Some(config) = config() else { return };
+    let scratch = Scratch::new();
+    scratch.write(
+        "1_create.sql",
+        "CREATE TABLE fox_sql_mig_{tag} (id BIGINT); SELECT * FROM fox_sql_missing_{tag};",
+    );
+    // `first` stays alive: no connection of its pool may keep the lock that
+    // every later migration (here, another replica's) waits for.
+    let first = Database::<Postgres>::connect(config.clone()).await.unwrap();
+    let failed = first.migrate(&scratch.migrator().await).await;
+    assert!(matches!(failed, Err(SqlError::Migration(_))), "{failed:?}");
+
+    scratch.write(
+        "1_create.sql",
+        "CREATE TABLE fox_sql_mig_{tag} (id BIGINT);",
+    );
+    let second = Database::<Postgres>::connect(config).await.unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        second.migrate(&scratch.migrator().await),
+    )
+    .await
+    .expect("the migration lock was released")
+    .unwrap();
+    first.migrate(&scratch.migrator().await).await.unwrap();
+    scratch.drop_tables(&second).await;
+}
+
+#[tokio::test]
+async fn migrations_ignore_query_and_statement_timeouts() {
+    let Some(mut config) = config() else { return };
+    let defaults = config.clone();
+    config.statement_timeout = Some(Duration::from_millis(100));
+    config.query_timeout = Duration::from_millis(200);
+    let scratch = Scratch::new();
+    scratch.write(
+        "1_slow.sql",
+        "CREATE TABLE fox_sql_mig_{tag} (id BIGINT); SELECT pg_sleep(0.5);",
+    );
+    let db = Database::<Postgres>::connect(config.clone()).await.unwrap();
+    db.migrate(&scratch.migrator().await).await.unwrap();
+
+    // Only `migration_timeout` bounds a migration run.
+    scratch.write("2_slower.sql", "SELECT pg_sleep(2);");
+    config.migration_timeout = Some(Duration::from_millis(300));
+    let bounded = Database::<Postgres>::connect(config).await.unwrap();
+    let result = bounded.migrate(&scratch.migrator().await).await;
+    assert!(matches!(result, Err(SqlError::Timeout)), "{result:?}");
+    // The cancelled statement may still run on the server; clean up without
+    // the short test deadlines.
+    let cleanup = Database::<Postgres>::connect(defaults).await.unwrap();
+    scratch.drop_tables(&cleanup).await;
 }

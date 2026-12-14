@@ -25,6 +25,11 @@ pub trait Driver: sqlx::Database + sealed::Sealed {
     #[doc(hidden)]
     fn options(config: &SqlConfig) -> Result<(PoolOptions<Self>, ConnectOptions<Self>), SqlError>;
 
+    /// Connect options for migrations: the same server and credentials,
+    /// without the server-side statement timeout.
+    #[doc(hidden)]
+    fn migration_options(config: &SqlConfig) -> Result<ConnectOptions<Self>, SqlError>;
+
     #[doc(hidden)]
     fn ping(pool: &Pool<Self>) -> BoxFuture<'_, Result<(), sqlx::Error>>;
 
@@ -56,9 +61,7 @@ mod postgres {
         const SYSTEM: &'static str = "postgresql";
 
         fn options(config: &SqlConfig) -> Result<(PoolOptions<Self>, PgConnectOptions), SqlError> {
-            config.validate()?;
-            let mut connect = PgConnectOptions::from_str(config.url())
-                .map_err(|_| SqlError::invalid("url", "not a valid PostgreSQL connection URL"))?;
+            let mut connect = Self::migration_options(config)?;
             if let Some(timeout) = config.statement_timeout {
                 // Sent in the startup packet, so it applies to every statement
                 // on the connection without an extra round trip.
@@ -66,6 +69,12 @@ mod postgres {
                     connect.options([("statement_timeout", format!("{}ms", timeout.as_millis()))]);
             }
             Ok((pool_options(config), connect))
+        }
+
+        fn migration_options(config: &SqlConfig) -> Result<PgConnectOptions, SqlError> {
+            config.validate()?;
+            PgConnectOptions::from_str(config.url())
+                .map_err(|_| SqlError::invalid("url", "not a valid PostgreSQL connection URL"))
         }
 
         fn ping(pool: &Pool<Self>) -> BoxFuture<'_, Result<(), sqlx::Error>> {
@@ -131,9 +140,7 @@ mod mysql {
         fn options(
             config: &SqlConfig,
         ) -> Result<(PoolOptions<Self>, MySqlConnectOptions), SqlError> {
-            config.validate()?;
-            let connect = MySqlConnectOptions::from_str(config.url())
-                .map_err(|_| SqlError::invalid("url", "not a valid MySQL connection URL"))?;
+            let connect = Self::migration_options(config)?;
             let mut options = pool_options::<MySql>(config);
             if let Some(timeout) = config.statement_timeout {
                 options = options.after_connect(
@@ -143,6 +150,14 @@ mod mysql {
                 );
             }
             Ok((options, connect))
+        }
+
+        fn migration_options(config: &SqlConfig) -> Result<MySqlConnectOptions, SqlError> {
+            // The statement timeout is set in `after_connect`, which only the
+            // main pool runs, so these options carry none.
+            config.validate()?;
+            MySqlConnectOptions::from_str(config.url())
+                .map_err(|_| SqlError::invalid("url", "not a valid MySQL connection URL"))
         }
 
         fn ping(pool: &Pool<Self>) -> BoxFuture<'_, Result<(), sqlx::Error>> {

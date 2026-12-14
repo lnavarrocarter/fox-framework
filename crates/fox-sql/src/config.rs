@@ -40,6 +40,12 @@ pub struct SqlConfig {
     /// `max_statement_time` on MariaDB). `None` keeps the server default.
     /// Default `None`.
     pub statement_timeout: Option<Duration>,
+    /// Client-side deadline for a whole [`Database::migrate`](crate::Database::migrate)
+    /// run; greater than zero and at most [`MAX_DURATION`]. Migrations ignore
+    /// `query_timeout` and `statement_timeout`, because cancelling DDL midway
+    /// can leave a half-applied schema (MySQL and MariaDB do not roll back
+    /// DDL). `None` waits as long as the migrations take. Default `None`.
+    pub migration_timeout: Option<Duration>,
     /// Close connections idle for longer than this. Default 10 min.
     pub idle_timeout: Option<Duration>,
     /// Close connections older than this. Default 30 min.
@@ -61,6 +67,7 @@ impl SqlConfig {
             acquire_timeout: Duration::from_secs(5),
             query_timeout: Duration::from_secs(30),
             statement_timeout: None,
+            migration_timeout: None,
             idle_timeout: Some(Duration::from_secs(10 * 60)),
             max_lifetime: Some(Duration::from_secs(30 * 60)),
             health_check_name: None,
@@ -110,6 +117,7 @@ impl SqlConfig {
                 "must be at least one millisecond",
             ));
         }
+        duration("migration_timeout", self.migration_timeout)?;
         duration("idle_timeout", self.idle_timeout)?;
         duration("max_lifetime", self.max_lifetime)?;
         if let Some(name) = &self.health_check_name
@@ -133,6 +141,7 @@ impl fmt::Debug for SqlConfig {
             .field("acquire_timeout", &self.acquire_timeout)
             .field("query_timeout", &self.query_timeout)
             .field("statement_timeout", &self.statement_timeout)
+            .field("migration_timeout", &self.migration_timeout)
             .field("idle_timeout", &self.idle_timeout)
             .field("max_lifetime", &self.max_lifetime)
             .field("health_check_name", &self.health_check_name)
@@ -214,6 +223,10 @@ mod tests {
         assert_eq!(
             field(|c| c.statement_timeout = Some(Duration::from_micros(10))),
             "statement_timeout"
+        );
+        assert_eq!(
+            field(|c| c.migration_timeout = Some(Duration::ZERO)),
+            "migration_timeout"
         );
         assert_eq!(
             field(|c| c.idle_timeout = Some(Duration::ZERO)),
