@@ -14,7 +14,10 @@ Static, HTTP and WASM callers share typed bundle composition, lexical slots,
 ordered loops and one render budget. The unmerged H3/H4 implementation adds
 confined static sites, a preview CLI, bounded HTTP rendering, typed JSON,
 explicit OpenAPI 3.1, CORS, peer quotas and transport observations.
-It invokes no models and is not a general JavaScript runtime or production release.
+The pure evaluator invokes no models. Optional native H5/H6 adapters add a
+SQLite-backed content editor, bounded SSE/WebSockets, and configurable AI
+generation of validated JSON data outside the engine. This is not a general
+JavaScript runtime, a full legacy-adapter port, or a production release.
 
 The bilingual website now renders its landing, guides **and API reference**
 through Fox. Python's standard library prepares trusted inputs; an isolated
@@ -118,10 +121,16 @@ There is no `npx`, npm runtime, deployment command or controller generator.
   and a real Fox-rendered bilingual guide/API website.
 - Opt-in bounded SSR, registered JSON validation/OpenAPI, static snapshots,
   exact CORS, peer token buckets and bounded transport observations.
+- Opt-in `auth`: local Argon2id identities, revocable hashed sessions, Origin/CSRF
+  checks, transactional SQLite permissions and a Fox-rendered content editor.
+- Opt-in `streaming`: bounded SSE and WebSockets with explicit Origin policy
+  and upgraded connections tracked through server shutdown.
+- Opt-in `ai`: configurable OpenAI-compatible generation of data validated
+  against the same engine schema, with no automatic generated-source execution.
 
-Authentication, databases, model providers, agents, vectors, caching, events, plugins,
-cloud deployment and the Next.js website are **not ported**. TLS, HTTP/2 and
-WebSockets are also outside this alpha. Put public deployments behind an
+Other historical identity/database/provider adapters, autonomous agents, vectors,
+caching, events, plugins, cloud deployment and the Next.js website are **not
+ported**. TLS and HTTP/2 remain outside this alpha. Put public deployments behind an
 appropriately configured TLS reverse proxy. Header middleware is not an
 authentication or CSRF system. No benchmark, coverage or production-readiness
 claims are made.
@@ -130,6 +139,15 @@ The engine requires reviewed templates. Generated source needs review and an
 isolated preview; compilation is not HTML sanitization or a native-helper
 sandbox. See the implemented composition/site/HTTP guides alongside the
 [engine guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/engine.md).
+
+The H5/H6 work is on `feat/h5-h7-implementation`, stacked on the
+[owner-selected contract](https://github.com/lnavarrocarter/fox-framework/pull/87).
+See the paired [auth](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/auth.md),
+[realtime](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/realtime.md),
+[AI](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/ai.md) and
+[mobile acceptance](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/mobile-acceptance.md) guides.
+H7 remains gated by physical Safari/iPhone and Chrome/Android reports and owner
+review. A desktop smoke report is not physical-device acceptance.
 
 ## Validation and documentation
 

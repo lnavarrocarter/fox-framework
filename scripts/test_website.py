@@ -431,7 +431,7 @@ class RepositoryMetadataTests(unittest.TestCase):
     def setUpClass(cls):
         subprocess.run(
             ["cargo", "+" + website.NIGHTLY, "rustdoc", "--lib", "--locked",
-             "--features", "site", "--target-dir", "target/api-metadata", "--",
+             "--all-features", "--target-dir", "target/api-metadata", "--",
              "-Z", "unstable-options", "--output-format", "json"],
             cwd=website.ROOT, check=True, capture_output=True, text=True,
         )

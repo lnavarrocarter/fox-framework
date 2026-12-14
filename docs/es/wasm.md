@@ -32,11 +32,10 @@ Plantillas, esquemas y datos del navegador son visibles al cliente; no incluir s
 
 ## Construir y ejecutar
 
-Requisitos: toolchain Rust fijado, Git y Python 3.11+.
-Antes de fusionar los PRs apilados, usar la rama del MVP:
+Requisitos: toolchain Rust fijado y Python 3.11+, desde el checkout revisado
+de implementación apilada:
 
 ```sh
-git switch feat/wasm-mobile-mvp
 rustup target add wasm32-unknown-unknown
 ```
 
@@ -94,9 +93,13 @@ Se prueba Chromium de escritorio y viewport móvil emulado de 390px. Este últim
 comprueba el layout del host y una página de referencia nativa con bytes
 idénticos al resultado WASM, incluido texto UTF-8. **No es una prueba Android/iOS real.**
 
-Antes de declarar soporte móvil, comprobar versiones reales de Chrome/WebView
-Android y Safari/WKWebView iOS, arranque/descarga/memoria, render y errores,
-cancelación, interacción táctil/teclado y políticas de seguridad del host.
+El propietario seleccionó **Safari en iPhone físico y Chrome en Android físico**,
+no apps nativas ni WebViews. Usar el artefacto con fixtures públicos y su
+[procedimiento bilingüe de aceptación física](mobile-acceptance.md).
+Resultados automáticos y declaraciones físicas/tacto/teclado son independientes;
+ambos informes requieren revisión del propietario. El smoke de escritorio no
+completa H7.
 Todavía no existen bindings nativos, empaquetado de apps, caché offline ni
-capacidades del SO. La website Python/rustdoc sigue como prototipo documental:
-este MVP no migra el sitio completo a Fox ni autoriza publicarlo.
+capacidades del SO. La guía/API bilingüe ya se renderiza con Fox y el motor
+compartido, con tooling Python/rustdoc; ver [sitios](sites.md).
+Ni esa migración ni este MVP autorizan publicación.

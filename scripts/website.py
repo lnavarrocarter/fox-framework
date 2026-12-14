@@ -928,7 +928,7 @@ def prepare(root=ROOT, metadata=None, commit=None, project=None):
         fail("Website source links require a full built Git commit SHA")
     if metadata is None:
         subprocess.run(
-            ["cargo", "+" + NIGHTLY, "rustdoc", "--lib", "--locked", "--features", "site",
+            ["cargo", "+" + NIGHTLY, "rustdoc", "--lib", "--locked", "--all-features",
              "--target-dir", "target/api-metadata", "--",
              "-Z", "unstable-options", "--output-format", "json"],
             cwd=root, check=True,
