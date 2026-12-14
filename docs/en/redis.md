@@ -42,12 +42,20 @@ Nothing is read from the environment. `RedisConfig::validate` (also run by
 | `reconnect_retries` | 6 | ≤ 100 |
 | `max_value_bytes` | 1 MiB | 1 B – 512 MiB, for cache values and messages |
 | `retry` | 3 attempts, 50 ms – 1 s backoff, 5 s total | core `RetryConfig` |
-| `bulkhead` | 256 concurrent, no queue | core `BulkheadConfig` |
+| `bulkhead` | 256 concurrent, 4096 queued for up to 1 s | core `BulkheadConfig` |
 | `subscription_buffer` | 1024 | 1 – 1,000,000 messages |
 
-Passwords in the URL (user info or `?password=`) are replaced by `***` in
-`Debug` and in `RedisConfig::redacted_url`. Errors never contain the URL, keys
-or values.
+In `Debug` and `RedisConfig::redacted_url`, the URL password and every query
+value except `db`, `protocol` and `insecure` are replaced by `***`, so
+`?pass=` and `?user=` on unix-socket URLs are hidden too. Errors never contain
+the URL, keys or values.
+
+**Sizing the bulkhead:** commands are pipelined on one connection, so the
+bulkhead limits how many wait for Redis at once. A command that finds both the
+running slots and the queue full fails with `RedisError::Overloaded`; behind
+the shared rate limiter that is a 503 even while Redis is healthy. Set
+`max_concurrent + max_queue` to at least the peak number of concurrent
+requests the process serves.
 
 TLS uses `rustls` with the webpki root certificates, as the ADR requires.
 
@@ -93,8 +101,10 @@ let app = app.middleware(move |request, next| {
 - Each peer IP has one token bucket, `{key_prefix}q:{ip}`, with the limiter's
   capacity and refill rate.
 - Admission is one atomic Lua script that uses the Redis server clock, so all
-  processes agree on time. Idle buckets expire once they would be full again;
-  `max_keys` does not apply.
+  processes agree on time. Idle buckets expire once they would be full again,
+  capped at 30 days (`MAX_BUCKET_TTL`): with refill rates so slow that a full
+  refill takes longer, a bucket idle for 30 days restarts full. `max_keys`
+  does not apply.
 - The script is never retried, so a request consumes at most one token.
 - If Redis fails or times out, the limiter answers **503** (fail closed) and
   logs the error without details in the response.
@@ -118,8 +128,10 @@ while let Some(message) = subscription.recv().await {
   delivery belongs to the H11 event bus.
 - `publish` is never retried, so each call sends a message at most once, and it
   returns how many subscribers received it.
-- The subscription ends (`recv` returns `None`) when its connection drops or
-  the client is closed. Resubscribe to continue.
+- The subscription owns its connection, so it keeps working after the client
+  that created it is dropped. It ends (`recv` returns `None`) when its
+  connection drops or `close()` is called on that client. Resubscribe to
+  continue.
 
 ## Resilience, telemetry and health
 

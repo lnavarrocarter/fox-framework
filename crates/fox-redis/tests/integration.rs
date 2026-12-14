@@ -260,3 +260,102 @@ async fn health_check_pings_and_fails_when_unreachable() {
     unreachable.connect_timeout = Duration::from_millis(200);
     assert!(Redis::connect(unreachable).await.is_err());
 }
+
+#[tokio::test]
+async fn subscription_outlives_the_client_that_created_it() {
+    if !enabled() {
+        return;
+    }
+    let shared = config("detached");
+    let mut subscription = {
+        let temporary = Redis::connect(shared.clone()).await.unwrap();
+        temporary.subscribe(&["updates"]).await.unwrap()
+        // `temporary`, the last handle of that client, is dropped here.
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let publisher = Redis::connect(shared).await.unwrap();
+    assert_eq!(publisher.publish("updates", &42).await.unwrap(), 1);
+    let message = timeout(Duration::from_secs(5), subscription.recv())
+        .await
+        .expect("no message arrived")
+        .expect("the subscription ended when its client was dropped");
+    assert_eq!(message.json::<u32>().unwrap(), 42);
+}
+
+#[tokio::test]
+async fn glacial_refill_rates_do_not_break_admission() {
+    if !enabled() {
+        return;
+    }
+    let store = Redis::connect(config("glacial"))
+        .await
+        .unwrap()
+        .quota_store();
+    let limits = RateLimitConfig {
+        // Full refill takes ~1e17 s: an uncapped TTL in ms would overflow
+        // PEXPIRE's 64-bit range.
+        capacity: 1_000_000,
+        refill_per_second: 1e-11,
+        ..RateLimitConfig::default()
+    };
+    let peer = IpAddr::from([198, 51, 100, 1]);
+    for _ in 0..3 {
+        assert_eq!(
+            store.admit(peer, &limits).await.unwrap(),
+            QuotaDecision::Allowed
+        );
+    }
+    let tiny = RateLimitConfig {
+        capacity: 1,
+        refill_per_second: 1e-11,
+        ..RateLimitConfig::default()
+    };
+    let other = IpAddr::from([198, 51, 100, 2]);
+    assert_eq!(
+        store.admit(other, &tiny).await.unwrap(),
+        QuotaDecision::Allowed
+    );
+    assert!(matches!(
+        store.admit(other, &tiny).await.unwrap(),
+        QuotaDecision::Limited { .. }
+    ));
+}
+
+#[tokio::test]
+async fn default_bulkhead_absorbs_bursts_beyond_its_concurrency() {
+    if !enabled() {
+        return;
+    }
+    let store = Redis::connect(config("burst")).await.unwrap().quota_store();
+    let limits = RateLimitConfig {
+        capacity: 10_000,
+        refill_per_second: 100.0,
+        ..RateLimitConfig::default()
+    };
+    let calls: Vec<_> = (0..1000u32)
+        .map(|index| {
+            let store = store.clone();
+            let limits = limits.clone();
+            tokio::spawn(async move {
+                let peer = IpAddr::from([10, 0, (index / 256) as u8, (index % 256) as u8]);
+                store
+                    .admit(peer, &limits)
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+        })
+        .collect();
+    let mut failures = Vec::new();
+    for call in calls {
+        match call.await.unwrap() {
+            Ok(QuotaDecision::Allowed) => {}
+            other => failures.push(format!("{other:?}")),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} failures: {:?}",
+        failures.len(),
+        &failures[..failures.len().min(3)]
+    );
+}

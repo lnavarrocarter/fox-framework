@@ -42,12 +42,20 @@ No se lee nada del entorno. `RedisConfig::validate` (que también ejecuta
 | `reconnect_retries` | 6 | ≤ 100 |
 | `max_value_bytes` | 1 MiB | 1 B – 512 MiB, para valores de caché y mensajes |
 | `retry` | 3 intentos, backoff de 50 ms a 1 s, 5 s en total | `RetryConfig` del núcleo |
-| `bulkhead` | 256 concurrentes, sin cola | `BulkheadConfig` del núcleo |
+| `bulkhead` | 256 concurrentes, 4096 en cola hasta 1 s | `BulkheadConfig` del núcleo |
 | `subscription_buffer` | 1024 | 1 – 1.000.000 mensajes |
 
-Las contraseñas de la URL (en el usuario o en `?password=`) se sustituyen por
-`***` en `Debug` y en `RedisConfig::redacted_url`. Los errores nunca incluyen
-la URL, las claves ni los valores.
+En `Debug` y en `RedisConfig::redacted_url`, la contraseña de la URL y todos
+los valores de la query salvo `db`, `protocol` e `insecure` se sustituyen por
+`***`, así que también se ocultan `?pass=` y `?user=` de las URL de socket
+unix. Los errores nunca incluyen la URL, las claves ni los valores.
+
+**Dimensionar el bulkhead:** los comandos se encadenan en una sola conexión,
+así que el bulkhead limita cuántos esperan a Redis a la vez. Un comando que
+encuentra llenos tanto los huecos en curso como la cola falla con
+`RedisError::Overloaded`; detrás del rate limiter compartido eso es un 503
+aunque Redis esté sano. Configura `max_concurrent + max_queue` para cubrir
+como mínimo el pico de peticiones concurrentes del proceso.
 
 TLS usa `rustls` con los certificados raíz de webpki, como exige el ADR.
 
@@ -94,7 +102,9 @@ let app = app.middleware(move |request, next| {
   recarga del limitador.
 - La admisión es un único script Lua atómico que usa el reloj del servidor
   Redis, así que todos los procesos coinciden en la hora. Los buckets inactivos
-  caducan cuando volverían a estar llenos; `max_keys` no aplica.
+  caducan cuando volverían a estar llenos, con un máximo de 30 días
+  (`MAX_BUCKET_TTL`): con recargas tan lentas que llenar el bucket tarda más,
+  un bucket inactivo 30 días vuelve a empezar lleno. `max_keys` no aplica.
 - El script nunca se reintenta, así que una petición consume como mucho un
   token.
 - Si Redis falla o no responde a tiempo, el limitador responde **503** (falla
@@ -119,8 +129,10 @@ while let Some(message) = subscription.recv().await {
   entrega duradera corresponde al bus de eventos de H11.
 - `publish` nunca se reintenta, así que cada llamada envía el mensaje como
   mucho una vez, y devuelve cuántos suscriptores lo recibieron.
-- La suscripción termina (`recv` devuelve `None`) cuando se cae su conexión o
-  se cierra el cliente. Hay que volver a suscribirse para seguir.
+- La suscripción es dueña de su conexión, así que sigue funcionando aunque se
+  suelte el cliente que la creó. Termina (`recv` devuelve `None`) cuando se cae
+  su conexión o se llama a `close()` en ese cliente. Hay que volver a
+  suscribirse para seguir.
 
 ## Resiliencia, telemetría y salud
 

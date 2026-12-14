@@ -62,6 +62,25 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_SUBSCRIPTION_BUFFER: usize = 1_000_000;
 const MAX_CHANNELS: usize = 1024;
 
+/// Longest time an idle rate-limit bucket is kept: 30 days. A bucket idle for
+/// longer than it takes to refill is full anyway; with slower refill rates an
+/// expired bucket restarts full.
+pub const MAX_BUCKET_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Integer PEXPIRE for a bucket: the full-refill time plus one second, capped
+/// at [`MAX_BUCKET_TTL`].
+fn bucket_ttl_millis(config: &RateLimitConfig) -> u64 {
+    let cap = MAX_BUCKET_TTL.as_millis() as f64;
+    let refill = f64::from(config.capacity) / config.refill_per_second * 1000.0 + 1000.0;
+    // NaN and infinities cannot come from a validated limiter, but stay safe.
+    let millis = if refill.is_finite() {
+        refill.ceil().min(cap)
+    } else {
+        cap
+    };
+    millis.max(1.0) as u64
+}
+
 /// Explicit client configuration. Build it with [`RedisConfig::new`] and
 /// adjust fields; [`Redis::connect`] validates it.
 #[derive(Clone)]
@@ -86,6 +105,10 @@ pub struct RedisConfig {
     /// consumption and `PUBLISH` never retry.
     pub retry: RetryConfig,
     /// Bound on commands in flight at once over the shared connection.
+    /// Defaults to 256 running plus 4096 queued for up to 1 s. A command that
+    /// finds both full fails with [`RedisError::Overloaded`]; behind the shared
+    /// rate limiter that is a 503, so size `max_concurrent + max_queue` for the
+    /// peak number of concurrent requests.
     pub bulkhead: BulkheadConfig,
     /// Messages buffered per subscription before new ones are dropped;
     /// 1 – 1,000,000.
@@ -111,10 +134,12 @@ impl RedisConfig {
                 max_elapsed: Some(Duration::from_secs(5)),
                 seed: None,
             },
+            // Commands are pipelined on one connection, so a short queue
+            // absorbs bursts instead of failing them while Redis is healthy.
             bulkhead: BulkheadConfig {
                 max_concurrent: 256,
-                max_queue: 0,
-                max_wait: None,
+                max_queue: 4096,
+                max_wait: Some(Duration::from_secs(1)),
             },
             subscription_buffer: 1024,
         }
@@ -196,21 +221,27 @@ impl fmt::Debug for RedisConfig {
     }
 }
 
+/// URL query keys whose values are shown in `Debug`; every other value is
+/// masked.
+const SAFE_QUERY_KEYS: &[&str] = &["db", "protocol", "insecure"];
+
 fn redact(raw: &str) -> String {
     match url::Url::parse(raw) {
         Ok(mut parsed) => {
             if parsed.password().is_some() {
                 let _ = parsed.set_password(Some("***"));
             }
-            // Passwords may also travel as a query parameter (`?password=`).
-            if parsed.query_pairs().any(|(key, _)| key == "password") {
+            // Credentials may also travel as query parameters (`?pass=`,
+            // `?user=`, `?password=` on unix-socket URLs). Keep only values of
+            // keys known to be harmless and mask everything else.
+            if parsed.query().is_some() {
                 let pairs: Vec<(String, String)> = parsed
                     .query_pairs()
                     .map(|(key, value)| {
-                        let value = if key == "password" {
-                            "***".to_owned()
-                        } else {
+                        let value = if SAFE_QUERY_KEYS.contains(&key.as_ref()) {
                             value.into_owned()
+                        } else {
+                            "***".to_owned()
                         };
                         (key.into_owned(), value)
                     })
@@ -329,7 +360,7 @@ else
   retry = math.max(1, math.ceil((1 - tokens) / rate))
 end
 redis.call('HSET', KEYS[1], 'tokens', tostring(tokens), 'at', tostring(now))
-redis.call('PEXPIRE', KEYS[1], math.ceil(capacity / rate * 1000) + 1000)
+redis.call('PEXPIRE', KEYS[1], ARGV[3])
 return {allowed, retry}
 "#;
 
@@ -542,11 +573,17 @@ impl Redis {
         let limit = self.0.config.max_value_bytes;
         let task = tokio::spawn(async move {
             let mut messages = pubsub.into_on_message();
+            // The subscription owns its connection. It ends on an explicit
+            // `close()`, not when the last client handle is dropped (which
+            // only closes the watch channel).
+            let mut watching = true;
             loop {
                 tokio::select! {
-                    changed = stop.wait_for(|stopped| *stopped) => {
-                        let _ = changed;
-                        break;
+                    changed = stop.wait_for(|stopped| *stopped), if watching => {
+                        if changed.is_ok() {
+                            break;
+                        }
+                        watching = false;
                     }
                     next = messages.next() => {
                         let Some(message) = next else { break };
@@ -612,6 +649,7 @@ impl Redis {
         config: &RateLimitConfig,
     ) -> Result<QuotaDecision, RedisError> {
         let key = self.namespaced("q:", &peer.to_string())?;
+        let ttl = bucket_ttl_millis(config);
         let span = self.span("EVALSHA");
         let script = &self.0.token_bucket;
         let manager = self.0.manager.clone();
@@ -621,7 +659,8 @@ impl Redis {
             invocation
                 .key(&key)
                 .arg(config.capacity)
-                .arg(config.refill_per_second);
+                .arg(config.refill_per_second)
+                .arg(ttl);
             async move {
                 invocation
                     .invoke_async::<(u8, u64)>(&mut manager)
@@ -914,6 +953,63 @@ mod tests {
     }
 
     #[test]
+    fn unix_socket_query_credentials_are_masked() {
+        let config = RedisConfig::new(
+            "redis+unix:///run/redis.sock?db=2&user=alice&pass=s3cret&protocol=resp3",
+            "app:",
+        );
+        let shown = config.redacted_url();
+        assert!(!shown.contains("s3cret"), "{shown}");
+        assert!(!shown.contains("alice"), "{shown}");
+        assert!(shown.contains("db=2"), "{shown}");
+        assert!(shown.contains("protocol=resp3"), "{shown}");
+        assert!(
+            shown.contains("pass=***") || shown.contains("pass=%2A%2A%2A"),
+            "{shown}"
+        );
+        let debug = format!("{config:?}");
+        assert!(
+            !debug.contains("s3cret") && !debug.contains("alice"),
+            "{debug}"
+        );
+    }
+
+    #[test]
+    fn bucket_ttl_is_an_integer_capped_at_thirty_days() {
+        let normal = RateLimitConfig {
+            capacity: 100,
+            refill_per_second: 10.0,
+            ..RateLimitConfig::default()
+        };
+        assert_eq!(bucket_ttl_millis(&normal), 11_000);
+        let glacial = RateLimitConfig {
+            capacity: 1000,
+            refill_per_second: 1e-11,
+            ..RateLimitConfig::default()
+        };
+        assert_eq!(
+            bucket_ttl_millis(&glacial),
+            MAX_BUCKET_TTL.as_millis() as u64
+        );
+        let infinite = RateLimitConfig {
+            refill_per_second: 0.0,
+            ..RateLimitConfig::default()
+        };
+        assert_eq!(
+            bucket_ttl_millis(&infinite),
+            MAX_BUCKET_TTL.as_millis() as u64
+        );
+    }
+
+    #[test]
+    fn default_bulkhead_queues_bursts() {
+        let config = RedisConfig::new("redis://127.0.0.1:6379", "app:");
+        assert!(config.bulkhead.max_queue > 0);
+        assert!(config.bulkhead.max_wait.is_some());
+        config.validate().unwrap();
+    }
+
+    #[test]
     fn keys_and_channels_are_namespaced_by_kind() {
         assert_eq!(namespaced("app:", "c:", "user:1").unwrap(), "app:c:user:1");
         assert_eq!(namespaced("app:", "ch:", "news").unwrap(), "app:ch:news");
@@ -957,6 +1053,6 @@ mod tests {
         // tests; here we pin the parts the Rust side depends on.
         assert!(TOKEN_BUCKET.contains("redis.call('TIME')"));
         assert!(TOKEN_BUCKET.contains("return {allowed, retry}"));
-        assert!(TOKEN_BUCKET.contains("PEXPIRE"));
+        assert!(TOKEN_BUCKET.contains("redis.call('PEXPIRE', KEYS[1], ARGV[3])"));
     }
 }
