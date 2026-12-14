@@ -807,3 +807,56 @@ fn standalone_data_schema_matches_the_registered_validation_root() {
         );
     }
 }
+
+#[test]
+fn transparent_elements_inherit_the_phrasing_requirement() {
+    // <a><div> is flow content even though <a> itself is phrasing (#92).
+    error(
+        &[
+            ("page.fox", r#"Use::child = "child.fox";<p>x</p>"#),
+            (
+                "child.fox",
+                r#"Fragment::phrasing;<a href="/x"><div>card</div></a>"#,
+            ),
+        ],
+        "fragment_category_mismatch",
+    );
+    let child = r#"Fragment::flow;<a href="/x"><div>card</div></a>"#;
+    error(
+        &[
+            (
+                "page.fox",
+                r#"Use::child = "child.fox";<p>Intro <fox:component name="child" props='{}'></fox:component></p>"#,
+            ),
+            ("child.fox", child),
+        ],
+        "fragment_category_mismatch",
+    );
+    // The same flow fragment is fine in a flow container.
+    let bundle = compile(&[
+        (
+            "page.fox",
+            r#"Use::child = "child.fox";<main><fox:component name="child" props='{}'></fox:component></main>"#,
+        ),
+        ("child.fox", child),
+    ])
+    .unwrap();
+    assert!(
+        bundle
+            .render(&data(), &json!({}))
+            .unwrap()
+            .contains(r#"<a href="/x"><div>card</div></a>"#)
+    );
+    // Phrasing inside a transparent element inside <p> is still accepted.
+    compile(&[
+        (
+            "page.fox",
+            r#"Use::child = "child.fox";<p><fox:component name="child" props='{}'></fox:component></p>"#,
+        ),
+        (
+            "child.fox",
+            r#"Fragment::phrasing;<a href="/x"><em>ok</em></a>"#,
+        ),
+    ])
+    .unwrap();
+}

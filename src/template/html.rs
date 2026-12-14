@@ -85,11 +85,53 @@ fn phrasing_element(tag: &str) -> bool {
 }
 
 fn phrasing_parent(tag: &str) -> bool {
-    phrasing_element(tag) && !matches!(tag, "a" | "audio" | "del" | "ins" | "map" | "video")
+    phrasing_element(tag) && !transparent_element(tag)
         || matches!(
             tag,
             "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "pre" | "summary"
         )
+}
+
+/// Elements whose content model is that of their parent.
+fn transparent_element(tag: &str) -> bool {
+    matches!(tag, "a" | "audio" | "del" | "ins" | "map" | "video")
+}
+
+/// Content model that applies to a child of `parent`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Context {
+    /// Directly in a fragment root, possibly through transparent elements.
+    Root,
+    /// Phrasing content is required.
+    Phrasing,
+    /// Flow content is allowed.
+    Flow,
+}
+
+fn content_context(
+    nodes: &[Node],
+    mut parent: Option<usize>,
+    fragment: bool,
+    budget: &mut Budget,
+) -> Result<Context, Diagnostic> {
+    while let Some(index) = parent {
+        budget.charge(1)?;
+        let Kind::Element(name, _) = &nodes[index].kind else {
+            return Ok(Context::Flow);
+        };
+        let tag = name.local.as_ref();
+        if fragment && nodes[index].parent == Some(0) && tag == "html" {
+            return Ok(Context::Root);
+        }
+        if phrasing_parent(tag) {
+            return Ok(Context::Phrasing);
+        }
+        if !transparent_element(tag) {
+            return Ok(Context::Flow);
+        }
+        parent = nodes[index].parent;
+    }
+    Ok(Context::Flow)
 }
 
 fn forbidden_control_parent(tag: &str) -> bool {
@@ -455,18 +497,23 @@ impl HtmlPlan {
                         }
                         continue;
                     }
-                    let root_child = fragment.is_some() && node.parent.is_some_and(|parent|
-                        nodes[parent].parent == Some(0) &&
-                        matches!(&nodes[parent].kind, Kind::Element(name, _) if name.local.as_ref() == "html"));
-                    let phrasing_required = fragment.is_some() &&
-                        (root_child && fragment == Some(Category::Phrasing) ||
-                         node.parent.is_some_and(|parent| matches!(&nodes[parent].kind, Kind::Element(name, _) if phrasing_parent(name.local.as_ref()))));
-                    if phrasing_required && !phrasing_element(name.local.as_ref()) {
+                    // Transparent elements (a, del, ins, map, audio, video) take
+                    // the content model of their parent, so the context is that
+                    // of the nearest non-transparent ancestor.
+                    let tag = name.local.as_ref();
+                    let context =
+                        content_context(&nodes, node.parent, fragment.is_some(), state.budget)?;
+                    let phrasing_required = match context {
+                        Context::Root => fragment == Some(Category::Phrasing),
+                        Context::Phrasing => fragment.is_some(),
+                        Context::Flow => false,
+                    };
+                    if phrasing_required && !phrasing_element(tag) {
                         return Err(Diagnostic::new("fragment_category_mismatch", Some(span)));
                     }
-                    if root_child && !phrasing_element(name.local.as_ref()) {
+                    if context == Context::Root && !phrasing_element(tag) {
                         category = Category::Flow;
-                        if !flow_element(name.local.as_ref()) {
+                        if !flow_element(tag) {
                             return Err(Diagnostic::new("fragment_category_mismatch", Some(span)));
                         }
                     }
