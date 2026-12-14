@@ -15,10 +15,14 @@ readme = "README.md"
 default = ["postgres"]
 postgres = ["sqlx/postgres"]
 mysql = ["sqlx/mysql"]
+# pgvector: a fox-vectors `VectorStore` over PostgreSQL (`fox_sql::pgvector`).
+pgvector = ["postgres", "dep:fox-vectors", "dep:serde_json"]
 
 [dependencies]
 fox-framework = { path = "../..", version = "=2.0.0-alpha.1", default-features = false, features = ["health", "resilience"] }
+fox-vectors = { path = "../fox-vectors", version = "=2.0.0-alpha.1", optional = true }
 futures-core = "0.3"
+serde_json = { version = "1", optional = true }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "migrate", "derive"] }
 tracing = "0.1"
 
