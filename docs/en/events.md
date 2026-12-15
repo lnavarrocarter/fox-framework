@@ -246,9 +246,10 @@ nats.close().await?;
 ```
 
 - `NatsConfig` is explicit: `nats://` or `tls://` server URLs (1 – 32),
-  credentials in `auth` (`Token` or `UserPassword`), `require_tls`,
-  extra root certificates and a client certificate for mutual TLS, a
-  connection name, connection and request timeouts and the reconnect limit.
+  credentials in `auth` (`Token` or `UserPassword`), `require_tls`, extra
+  root certificates and a client certificate for mutual TLS, a connection
+  name, connection and request timeouts, the reconnect limit and
+  `client_capacity` (commands queued while the connection is busy or down).
   URLs with embedded credentials are rejected, `Debug` redacts every secret
   and nothing is read from the environment. TLS is rustls with `ring`.
 - `JetStreamPublisher` publishes each envelope as JSON to
@@ -258,24 +259,37 @@ nats.close().await?;
   its `duplicate_window` (2 min by default), so an outbox relay that
   publishes a row again does not duplicate it; a duplicate counts as
   success.
+- Event names become subject tokens, so a name with an empty dot-separated
+  part (`order.`, `.order`, `order..placed`) is refused with
+  `EventError::Invalid` before anything is sent.
 - `Nats::ensure_stream` creates the stream over `{prefix}.>` if it does not
   exist (file or memory storage, replicas, `max_age`, `max_bytes`); an
   existing stream keeps its settings. Streams can also be managed outside
   the application.
 - `JetStreamConsumer` creates (or reuses) a durable pull consumer with
-  explicit acks, `ack_wait` (60 s) and `max_deliver` (10), fetches batches,
-  hands each envelope to the bus with `deliver` and acknowledges only what
-  the bus handled or dead-lettered. An envelope the bus refuses (no
-  subscriber, for example) gets a negative acknowledgement and comes back
-  after `redeliver_backoff`; at its `max_deliver`-th delivery it goes to the
-  consumer's dead-letter sink with reason `max_deliver` and is terminated.
-  Unreadable messages are terminated with a warning. When the bus closes,
-  the rest of the batch is handed back for redelivery. Keep `ack_wait`
-  above the time the bus needs for one envelope, retries included, or the
-  server redelivers it while it is still being handled.
-- `CorePublisher` publishes over core NATS and flushes, without JetStream.
-  It is **at most once**: nothing is stored and offline subscribers miss the
-  event, so do not use it behind the outbox when events must survive.
+  explicit acks, `ack_wait` (60 s) and `max_deliver` (10), fetches what the
+  server has (up to `batch_size`), hands each envelope to the bus with
+  `deliver` and acknowledges only what the bus handled or dead-lettered.
+  While one envelope is handled, the ones still waiting in the batch get a
+  progress acknowledgement every third of `ack_wait`, so another instance
+  does not receive them meanwhile; `ack_wait` only has to cover a stalled
+  process.
+- An envelope the bus refuses (no subscriber, for example) gets a negative
+  acknowledgement and comes back after `redeliver_backoff`. When the bus
+  closes, the rest of the batch is handed back the same way. On its
+  `max_deliver`-th delivery, whatever stopped it, it goes to the consumer's
+  dead-letter sink with reason `max_deliver` and is terminated, because the
+  server will not deliver it again. Unreadable messages are terminated with
+  a warning; a message without JetStream delivery info is dead-lettered with
+  reason `delivery_info`.
+- An existing durable consumer keeps its settings and they win: its
+  `max_deliver` decides when envelopes are dead-lettered (a warning says
+  when it differs from the configuration), and a consumer without explicit
+  acknowledgements is refused with `EventError::Invalid`.
+- `CorePublisher` publishes over core NATS and flushes, without JetStream,
+  within `request_timeout` even when the server stalls. It is **at most
+  once**: nothing is stored and offline subscribers miss the event, so do
+  not use it behind the outbox when events must survive.
 - `Nats::health_check()` asks JetStream for the account info, so readiness
   fails when the server is unreachable or JetStream is off.
   `Nats::close()` drains the connection.

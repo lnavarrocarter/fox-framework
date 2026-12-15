@@ -226,3 +226,219 @@ async fn an_unreachable_server_fails_to_connect() {
     };
     assert!(Nats::connect(config).await.is_err());
 }
+
+async fn publish_orders(nats: &Nats, prefix: &str, ids: &[u64]) {
+    let publisher = JetStreamPublisher::new(nats.clone(), prefix).unwrap();
+    for id in ids {
+        publisher
+            .publish(&Envelope::new(&OrderPlaced { id: *id }).unwrap())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_closing_bus_dead_letters_envelopes_on_their_last_delivery() {
+    let Some((nats, stream, prefix)) = setup("closing").await else {
+        return;
+    };
+    publish_orders(&nats, &prefix, &[1, 2]).await;
+    let bus = bus(Arc::new(Mutex::new(Vec::new())));
+    bus.shutdown().await.unwrap();
+    let dead = Arc::new(MemoryDeadLetters::new(8));
+    let mut consumer = JetStreamConsumer::new(
+        nats.clone(),
+        bus,
+        dead.clone(),
+        JetStreamConsumerConfig {
+            max_deliver: 1,
+            ..fast(&stream, "billing")
+        },
+    )
+    .await
+    .unwrap();
+    // The first is refused by the closed bus, the second is handed back as
+    // the rest of the batch; both are on their last delivery.
+    assert_eq!(settle(&mut consumer, 2).await, 2);
+    let letters = dead.take();
+    assert_eq!(letters.len(), 2);
+    assert!(letters.iter().all(|letter| letter.reason == "max_deliver"));
+    nats.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn progress_acknowledgements_keep_a_slow_batch_from_redelivery() {
+    let Some((nats, stream, prefix)) = setup("slow").await else {
+        return;
+    };
+    publish_orders(&nats, &prefix, &[1, 2, 3]).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
+    let handled = seen.clone();
+    bus.subscribe("billing", move |order: OrderPlaced, _| {
+        let handled = handled.clone();
+        async move {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            handled.lock().unwrap().push(order.id);
+            Ok(())
+        }
+    })
+    .unwrap();
+    let config = JetStreamConsumerConfig {
+        // The batch takes about 2.1 s, twice the ack wait.
+        ack_wait: Duration::from_secs(1),
+        ..fast(&stream, "billing")
+    };
+    let dead = || Arc::new(MemoryDeadLetters::new(8));
+    let mut slow = JetStreamConsumer::new(nats.clone(), bus.clone(), dead(), config.clone())
+        .await
+        .unwrap();
+    // A second instance of the service polls meanwhile: it would get the
+    // envelopes still waiting in the slow batch if their ack wait ran out.
+    let mut other = JetStreamConsumer::new(nats.clone(), bus, dead(), config)
+        .await
+        .unwrap();
+    let (handled, stolen) = tokio::join!(settle(&mut slow, 3), async {
+        let mut stolen = 0;
+        let until = tokio::time::Instant::now() + Duration::from_millis(2500);
+        while tokio::time::Instant::now() < until {
+            stolen += other.poll_once().await.unwrap();
+        }
+        stolen
+    });
+    assert_eq!((handled, stolen), (3, 0));
+    assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3]);
+    nats.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_existing_durable_consumer_keeps_its_limits() {
+    let Some((nats, stream, prefix)) = setup("existing").await else {
+        return;
+    };
+    let bus = || EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(1))).unwrap();
+    let first = JetStreamConsumer::new(
+        nats.clone(),
+        bus(),
+        Arc::new(MemoryDeadLetters::new(1)),
+        JetStreamConsumerConfig {
+            max_deliver: 2,
+            ..fast(&stream, "billing")
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.max_deliver(), Some(2));
+    // A second instance configured differently follows the server.
+    let dead = Arc::new(MemoryDeadLetters::new(8));
+    let mut second = JetStreamConsumer::new(
+        nats.clone(),
+        bus(),
+        dead.clone(),
+        JetStreamConsumerConfig {
+            max_deliver: 5,
+            ..fast(&stream, "billing")
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(second.max_deliver(), Some(2));
+    publish_orders(&nats, &prefix, &[4]).await;
+    assert_eq!(settle(&mut second, 1).await, 1);
+    let letters = dead.take();
+    assert_eq!(letters.len(), 1);
+    assert_eq!(letters[0].attempts, 2);
+
+    // A consumer without explicit acknowledgements is refused.
+    let raw = async_nats::jetstream::new(async_nats::connect(url().unwrap()).await.unwrap());
+    raw.get_stream(&stream)
+        .await
+        .unwrap()
+        .create_consumer(async_nats::jetstream::consumer::pull::Config {
+            durable_name: Some("fire-and-forget".into()),
+            ack_policy: async_nats::jetstream::consumer::AckPolicy::None,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let refused = JetStreamConsumer::new(
+        nats.clone(),
+        bus(),
+        Arc::new(MemoryDeadLetters::new(1)),
+        fast(&stream, "fire-and-forget"),
+    )
+    .await;
+    assert!(matches!(refused, Err(fox_events::EventError::Invalid(_))));
+    nats.close().await.unwrap();
+}
+
+/// Runs everywhere: a fake server that completes the handshake and then
+/// stops reading must not make a core publish hang past `request_timeout`.
+#[tokio::test]
+async fn core_publish_is_bounded_when_the_server_stalls() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let info = format!(
+            "INFO {{\"server_id\":\"stall\",\"server_name\":\"stall\",\"version\":\"2.10.0\",\
+             \"go\":\"go1\",\"host\":\"127.0.0.1\",\"port\":{port},\"headers\":true,\
+             \"max_payload\":1048576,\"proto\":1}}\r\n"
+        );
+        socket.write_all(info.as_bytes()).await.unwrap();
+        let mut seen = Vec::new();
+        let mut buffer = [0; 4096];
+        while !String::from_utf8_lossy(&seen).contains("PING") {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert!(read > 0);
+            seen.extend_from_slice(&buffer[..read]);
+        }
+        socket.write_all(b"PONG\r\n").await.unwrap();
+        // Stall: keep the socket open, never read or answer again.
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        drop(socket);
+    });
+    let nats = Nats::connect(NatsConfig {
+        request_timeout: Duration::from_millis(100),
+        client_capacity: 4,
+        ..NatsConfig::new([format!("nats://127.0.0.1:{port}")])
+    })
+    .await
+    .unwrap();
+    let publisher = CorePublisher::new(nats, "it.stall").unwrap();
+    // Large envelopes fill the socket buffers, then the client's queue; from
+    // then on publishing itself waits, and must still give up in time.
+    let envelope = Envelope::new(&Blob {
+        blob: "x".repeat(900 * 1024),
+    })
+    .unwrap();
+    let mut failures = 0;
+    for _ in 0..64 {
+        let started = std::time::Instant::now();
+        let outcome = tokio::time::timeout(Duration::from_secs(5), publisher.publish(&envelope))
+            .await
+            .expect("a core publish hung past request_timeout");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        failures += usize::from(outcome.is_err());
+        // By now the queue of 4 commands is long full.
+        if failures == 8 {
+            break;
+        }
+    }
+    assert_eq!(failures, 8);
+}
+
+#[derive(Serialize, Deserialize)]
+struct Blob {
+    blob: String,
+}
+
+impl Event for Blob {
+    const NAME: &'static str = "blob.stored";
+    const VERSION: u32 = 1;
+}

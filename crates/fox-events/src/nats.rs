@@ -154,11 +154,15 @@ pub struct NatsConfig {
     pub request_timeout: Duration,
     /// Reconnection attempts after a lost connection; `None` retries forever.
     pub max_reconnects: Option<usize>,
+    /// Commands the client queues while the connection is busy or down,
+    /// 1 – 65,536. Publishing waits for room, within `request_timeout`.
+    pub client_capacity: usize,
 }
 
 impl NatsConfig {
     /// Defaults: no credentials, TLS as the URLs say, name `fox`, 5 s
-    /// connection and request timeouts, reconnect forever.
+    /// connection and request timeouts, reconnect forever, room for 2048
+    /// queued commands.
     pub fn new<S: Into<String>>(servers: impl IntoIterator<Item = S>) -> Self {
         Self {
             servers: servers.into_iter().map(Into::into).collect(),
@@ -170,6 +174,7 @@ impl NatsConfig {
             connection_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(5),
             max_reconnects: None,
+            client_capacity: 2048,
         }
     }
 
@@ -186,6 +191,9 @@ impl NatsConfig {
             if timeout.is_zero() || timeout > MAX_TIMEOUT {
                 return Err(EventError::Invalid("NATS timeouts must be 1 ms - 60 s"));
             }
+        }
+        if !(1..=65_536).contains(&self.client_capacity) {
+            return Err(EventError::Invalid("client_capacity must be 1-65536"));
         }
         Ok(())
     }
@@ -247,6 +255,7 @@ impl Nats {
             .connection_timeout(config.connection_timeout)
             .request_timeout(Some(config.request_timeout))
             .max_reconnects(config.max_reconnects)
+            .client_capacity(config.client_capacity)
             .require_tls(config.require_tls);
         if let Some(roots) = &config.root_certificates {
             options = options.add_root_certificates(roots.clone());
@@ -439,6 +448,12 @@ fn encode(
     envelope: &Envelope,
 ) -> Result<(String, HeaderMap, bytes::Bytes), EventError> {
     envelope.validate()?;
+    // Event names allow any dots, but a subject token cannot be empty.
+    if envelope.name.split('.').any(str::is_empty) {
+        return Err(EventError::Invalid(
+            "NATS needs event names without empty dot-separated parts",
+        ));
+    }
     let body = serde_json::to_vec(envelope).map_err(EventError::Serialization)?;
     let mut headers = HeaderMap::new();
     headers.insert("Nats-Msg-Id", envelope.id.as_str());
@@ -526,7 +541,8 @@ impl Publisher for JetStreamPublisher {
 /// Publishes envelopes over core NATS, without JetStream, and flushes.
 /// **At most once**: nothing is stored, so subscribers that are offline miss
 /// the event, and a flush that succeeded does not prove anyone received it.
-/// Same subject and headers as [`JetStreamPublisher`].
+/// Same subject and headers as [`JetStreamPublisher`]. Publish and flush
+/// together are bounded by `request_timeout`.
 #[derive(Clone, Debug)]
 pub struct CorePublisher {
     nats: Nats,
@@ -563,14 +579,19 @@ impl Publisher for CorePublisher {
             async move {
                 let (subject, headers, body) = encode(&self.prefix, envelope)?;
                 let client = &self.nats.client;
-                client
-                    .publish_with_headers(subject, headers, body)
+                // Publishing waits for room in the client's queue, which
+                // stops draining while the server is unreachable: bound the
+                // publish and the flush together.
+                let send = async {
+                    client
+                        .publish_with_headers(subject, headers, body)
+                        .await
+                        .map_err(backend)?;
+                    client.flush().await.map_err(backend)
+                };
+                tokio::time::timeout(self.nats.request_timeout, send)
                     .await
-                    .map_err(backend)?;
-                tokio::time::timeout(self.nats.request_timeout, client.flush())
-                    .await
-                    .map_err(|_| EventError::Backend("NATS flush timed out".into()))?
-                    .map_err(backend)
+                    .map_err(|_| EventError::Backend("NATS publish timed out".into()))?
             }
             .instrument(span.clone())
             .map(move |outcome| {
@@ -597,8 +618,9 @@ pub struct JetStreamConsumerConfig {
     /// How long a fetch waits for messages, 10 ms – 60 s.
     pub max_wait: Duration,
     /// How long the server waits for an acknowledgement before it redelivers
-    /// a message, 1 s – 1 h. Keep it above the time the bus needs to handle
-    /// one envelope, retries included.
+    /// a message, 1 s – 1 h. Unsettled envelopes of a batch get a progress
+    /// acknowledgement every third of it, so it only has to cover a stall
+    /// of the process, not the batch.
     pub ack_wait: Duration,
     /// Deliveries before an envelope goes to the dead-letter sink, 1 – 10,000.
     pub max_deliver: u32,
@@ -661,28 +683,70 @@ pub struct JetStreamConsumer {
     dead_letters: Arc<dyn DeadLetterSink>,
     config: JetStreamConsumerConfig,
     consumer: PullConsumer,
+    /// The durable consumer's own limits, which win over `config`.
+    max_deliver: Option<i64>,
+    ack_wait: Duration,
 }
 
 impl fmt::Debug for JetStreamConsumer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JetStreamConsumer")
             .field("config", &self.config)
+            .field("max_deliver", &self.max_deliver)
+            .field("ack_wait", &self.ack_wait)
             .finish_non_exhaustive()
     }
 }
 
 /// What to do with one fetched message.
+#[derive(Debug, PartialEq, Eq)]
 enum Outcome {
     Ack,
     Term,
     Nak(Option<Duration>),
 }
 
+/// How the bus took an envelope, as far as settling the message goes.
+#[derive(Debug)]
+enum Taken {
+    Handled,
+    /// The bus is closing: hand the message back.
+    Stopping,
+    Refused,
+}
+
+/// Settle a readable envelope. `delivered` is `None` when the message
+/// carries no JetStream delivery info, which can never be counted towards
+/// `max_deliver`, so it is dead-lettered instead of retried forever. A
+/// message on its last delivery is dead-lettered whatever the reason it was
+/// not handled, the bus closing included, because the server will not
+/// deliver it again.
+fn verdict(
+    taken: &Taken,
+    delivered: Option<i64>,
+    max_deliver: Option<i64>,
+    backoff: Duration,
+) -> (Outcome, Option<&'static str>) {
+    let Some(delivered) = delivered else {
+        return (Outcome::Term, Some("delivery_info"));
+    };
+    let last = max_deliver.is_some_and(|max| delivered >= max);
+    match taken {
+        Taken::Handled => (Outcome::Ack, None),
+        _ if last => (Outcome::Term, Some("max_deliver")),
+        Taken::Stopping => (Outcome::Nak(None), None),
+        Taken::Refused => (Outcome::Nak(Some(backoff)), None),
+    }
+}
+
 impl JetStreamConsumer {
     /// Create the durable consumer if needed (explicit acks, `ack_wait`,
     /// `max_deliver`, the filter). An existing durable consumer keeps its
-    /// own settings. Envelopes that reach `max_deliver` go to
-    /// `dead_letters` with reason `max_deliver`.
+    /// own settings and they win: its `max_deliver` decides when envelopes
+    /// are dead-lettered and its `ack_wait` paces the progress
+    /// acknowledgements. An existing consumer without explicit acks is
+    /// refused with [`EventError::Invalid`]. Envelopes that reach
+    /// `max_deliver` go to `dead_letters` with reason `max_deliver`.
     pub async fn new(
         nats: Nats,
         bus: EventBus,
@@ -695,7 +759,7 @@ impl JetStreamConsumer {
             .get_stream(&config.stream)
             .await
             .map_err(backend)?;
-        let consumer = stream
+        let consumer: PullConsumer = stream
             .get_or_create_consumer(
                 &config.durable,
                 pull::Config {
@@ -709,20 +773,54 @@ impl JetStreamConsumer {
             )
             .await
             .map_err(backend)?;
+        let server = &consumer.cached_info().config;
+        if server.ack_policy != AckPolicy::Explicit {
+            return Err(EventError::Invalid(
+                "the durable NATS consumer must use explicit acknowledgements",
+            ));
+        }
+        // Zero or negative means unlimited deliveries.
+        let max_deliver = (server.max_deliver > 0).then_some(server.max_deliver);
+        let ack_wait = if server.ack_wait.is_zero() {
+            config.ack_wait
+        } else {
+            server.ack_wait
+        };
+        if max_deliver != Some(i64::from(config.max_deliver)) || ack_wait != config.ack_wait {
+            tracing::warn!(
+                target: TARGET,
+                durable = %config.durable,
+                "existing NATS consumer settings differ from the configuration; using the server's"
+            );
+        }
         Ok(Self {
             bus,
             dead_letters,
             config,
             consumer,
+            max_deliver,
+            ack_wait,
         })
+    }
+
+    /// The `max_deliver` in force (the durable consumer's), `None` if
+    /// unlimited.
+    pub fn max_deliver(&self) -> Option<u32> {
+        self.max_deliver
+            .map(|max| u32::try_from(max).unwrap_or(u32::MAX))
     }
 
     /// Fetch, deliver and settle one batch. Returns how many envelopes were
     /// acknowledged (handled, or dropped as unreadable or dead-lettered).
-    /// When the bus closes, the rest of the batch is handed back to the
-    /// server for redelivery.
+    ///
+    /// The batch is what the server has available, up to `batch_size`. Its
+    /// envelopes are handed to the bus one by one; while that runs, every
+    /// envelope not settled yet gets a progress acknowledgement each third of
+    /// `ack_wait`, so the server does not redeliver envelopes still waiting
+    /// their turn. When the bus closes, the rest of the batch is handed back
+    /// for redelivery (or dead-lettered if it was on its last delivery).
     pub async fn poll_once(&mut self) -> Result<usize, EventError> {
-        let mut batch = self
+        let mut fetched = self
             .consumer
             .fetch()
             .max_messages(self.config.batch_size)
@@ -730,36 +828,48 @@ impl JetStreamConsumer {
             .messages()
             .await
             .map_err(backend)?;
+        let mut batch = Vec::new();
+        while let Some(message) = fetched.next().await {
+            batch.push(message.map_err(boxed)?);
+        }
+        let period = (self.ack_wait / 3).max(Duration::from_millis(100));
         let mut settled = 0;
         let mut stopping = false;
-        while let Some(message) = batch.next().await {
-            let message = message.map_err(boxed)?;
-            let outcome = if stopping {
-                Outcome::Nak(None)
-            } else {
-                let delivered = message.info().map_or(1, |info| info.delivered);
-                let (outcome, stop) = self.handle(&message.payload, delivered).await;
-                stopping = stop;
-                outcome
+        for index in 0..batch.len() {
+            let message = &batch[index];
+            let outcome = {
+                let settle = self.settle(message, stopping);
+                tokio::pin!(settle);
+                let mut ticker =
+                    tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+                loop {
+                    tokio::select! {
+                        outcome = &mut settle => break outcome,
+                        _ = ticker.tick() => {
+                            for waiting in &batch[index..] {
+                                waiting.ack_with(AckKind::Progress).await.map_err(boxed)?;
+                            }
+                        }
+                    }
+                }
             };
+            let (outcome, stop) = outcome;
+            stopping |= stop;
             let kind = match outcome {
-                Outcome::Ack => {
-                    settled += 1;
-                    AckKind::Ack
-                }
-                Outcome::Term => {
-                    settled += 1;
-                    AckKind::Term
-                }
+                Outcome::Ack => AckKind::Ack,
+                Outcome::Term => AckKind::Term,
                 Outcome::Nak(delay) => AckKind::Nak(delay),
             };
+            if matches!(kind, AckKind::Ack | AckKind::Term) {
+                settled += 1;
+            }
             message.ack_with(kind).await.map_err(boxed)?;
         }
         Ok(settled)
     }
 
-    /// Deliver one payload; also says whether to stop the batch.
-    async fn handle(&self, payload: &[u8], delivered: i64) -> (Outcome, bool) {
+    /// Decide one message; also says whether the bus is closing.
+    async fn settle(&self, message: &jetstream::Message, stopping: bool) -> (Outcome, bool) {
         let span = tracing::info_span!(
             target: "fox::events",
             "messaging",
@@ -774,42 +884,68 @@ impl JetStreamConsumer {
             error.type = tracing::field::Empty,
             otel.status_code = tracing::field::Empty,
         );
-        let Some(envelope) = decode(payload) else {
-            // A malformed message can never be handled: drop it for good.
-            span.record("error.type", "decode");
+        let fail = |kind: &str| {
+            span.record("error.type", kind);
             span.record("otel.status_code", "ERROR");
+        };
+        let Some(envelope) = decode(&message.payload) else {
+            // A malformed message can never be handled: drop it for good.
+            fail("decode");
             tracing::warn!(target: TARGET, "terminated an unreadable NATS message");
-            return (Outcome::Term, false);
+            return (Outcome::Term, stopping);
         };
         span.record("messaging.message.id", envelope.id.as_str());
-        match self
-            .bus
-            .deliver(envelope.clone())
-            .instrument(span.clone())
-            .await
-        {
-            Ok(_) => (Outcome::Ack, false),
-            Err(error) => {
-                span.record("error.type", error.kind());
-                span.record("otel.status_code", "ERROR");
-                if matches!(error, EventError::Closed | EventError::Interrupted) {
-                    return (Outcome::Nak(None), true);
-                }
-                if delivered >= i64::from(self.config.max_deliver) {
-                    self.dead_letters
-                        .store(DeadLetter {
-                            envelope,
-                            subscriber: self.config.durable.clone(),
-                            attempts: u32::try_from(delivered).unwrap_or(u32::MAX),
-                            reason: "max_deliver",
-                            error: error.to_string(),
-                        })
-                        .await;
-                    return (Outcome::Term, false);
-                }
-                (Outcome::Nak(Some(self.config.redeliver_backoff)), false)
+        let delivered = match message.info() {
+            Ok(info) => Some(info.delivered),
+            Err(_) => {
+                fail("delivery_info");
+                tracing::warn!(target: TARGET, "NATS message without delivery info");
+                None
             }
+        };
+        let (taken, error) = match delivered {
+            None => (
+                Taken::Refused,
+                "the message carries no JetStream delivery info".to_owned(),
+            ),
+            Some(_) if stopping => (Taken::Stopping, "the event bus is closed".to_owned()),
+            Some(_) => match self
+                .bus
+                .deliver(envelope.clone())
+                .instrument(span.clone())
+                .await
+            {
+                Ok(_) => (Taken::Handled, String::new()),
+                Err(error) => {
+                    fail(error.kind());
+                    let taken = if matches!(error, EventError::Closed | EventError::Interrupted) {
+                        Taken::Stopping
+                    } else {
+                        Taken::Refused
+                    };
+                    (taken, error.to_string())
+                }
+            },
+        };
+        let stop = stopping || matches!(taken, Taken::Stopping);
+        let (outcome, reason) = verdict(
+            &taken,
+            delivered,
+            self.max_deliver,
+            self.config.redeliver_backoff,
+        );
+        if let Some(reason) = reason {
+            self.dead_letters
+                .store(DeadLetter {
+                    envelope,
+                    subscriber: self.config.durable.clone(),
+                    attempts: delivered.map_or(0, |count| u32::try_from(count).unwrap_or(u32::MAX)),
+                    reason,
+                    error,
+                })
+                .await;
         }
+        (outcome, stop)
     }
 
     /// Consume until `shutdown` completes or the bus closes. Shutdown is
@@ -914,6 +1050,7 @@ mod tests {
         reject(|c| c.name = String::new());
         reject(|c| c.connection_timeout = Duration::ZERO);
         reject(|c| c.request_timeout = Duration::from_secs(61));
+        reject(|c| c.client_capacity = 0);
 
         let config = NatsConfig {
             auth: NatsAuth::UserPassword {
@@ -1003,9 +1140,57 @@ mod tests {
         assert_eq!(headers.get("Fox-Event-Version").unwrap().as_str(), "2");
         assert_eq!(decode(&body).unwrap(), envelope);
         assert!(decode(b"not json").is_none());
+        for name in ["order.", ".order", "order..placed"] {
+            let envelope = Envelope {
+                name: name.into(),
+                ..envelope.clone()
+            };
+            assert!(
+                matches!(encode("app", &envelope), Err(EventError::Invalid(_))),
+                "{name}"
+            );
+        }
         assert!(
             decode(br#"{"id":"","name":"x","version":1,"occurred_at_ms":0,"payload":null}"#)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn last_deliveries_are_dead_lettered_whatever_stopped_them() {
+        let backoff = Duration::from_secs(5);
+        let max = Some(3);
+        // Before the last delivery: retry, or hand back while stopping.
+        assert_eq!(
+            verdict(&Taken::Refused, Some(2), max, backoff),
+            (Outcome::Nak(Some(backoff)), None)
+        );
+        assert_eq!(
+            verdict(&Taken::Stopping, Some(2), max, backoff),
+            (Outcome::Nak(None), None)
+        );
+        // On it: the server will not deliver again, so dead-letter.
+        for taken in [Taken::Refused, Taken::Stopping] {
+            assert_eq!(
+                verdict(&taken, Some(3), max, backoff),
+                (Outcome::Term, Some("max_deliver"))
+            );
+        }
+        assert_eq!(
+            verdict(&Taken::Handled, Some(3), max, backoff),
+            (Outcome::Ack, None)
+        );
+        // Unlimited deliveries never dead-letter.
+        assert_eq!(
+            verdict(&Taken::Refused, Some(500), None, backoff),
+            (Outcome::Nak(Some(backoff)), None)
+        );
+        // No delivery info: never counted, so never retried blindly.
+        for taken in [Taken::Refused, Taken::Stopping] {
+            assert_eq!(
+                verdict(&taken, None, max, backoff),
+                (Outcome::Term, Some("delivery_info"))
+            );
+        }
     }
 }

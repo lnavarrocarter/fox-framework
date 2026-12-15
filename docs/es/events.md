@@ -249,9 +249,11 @@ nats.close().await?;
 ```
 
 - `NatsConfig` es explícita: URLs de servidor `nats://` o `tls://` (1 – 32),
-  credenciales en `auth` (`Token` o `UserPassword`), `require_tls`, certificados raíz adicionales y un certificado de cliente
-  para TLS mutuo, nombre de conexión, timeouts de conexión y de petición y
-  límite de reconexiones. Se rechazan URLs con credenciales incrustadas,
+  credenciales en `auth` (`Token` o `UserPassword`), `require_tls`,
+  certificados raíz adicionales y un certificado de cliente para TLS mutuo,
+  nombre de conexión, timeouts de conexión y de petición, límite de
+  reconexiones y `client_capacity` (comandos en cola mientras la conexión
+  está ocupada o caída). Se rechazan URLs con credenciales incrustadas,
   `Debug` oculta todos los secretos y nada se lee del entorno. TLS es rustls
   con `ring`.
 - `JetStreamPublisher` publica cada sobre como JSON en
@@ -261,23 +263,36 @@ nats.close().await?;
   de su `duplicate_window` (2 min por defecto), así que un relay del outbox
   que vuelve a publicar una fila no la duplica; un duplicado cuenta como
   éxito.
+- Los nombres de evento pasan a ser tokens del subject, así que un nombre
+  con una parte vacía entre puntos (`order.`, `.order`, `order..placed`) se
+  rechaza con `EventError::Invalid` antes de enviar nada.
 - `Nats::ensure_stream` crea el stream sobre `{prefijo}.>` si no existe
   (almacenamiento en archivo o memoria, réplicas, `max_age`, `max_bytes`);
   un stream existente conserva su configuración. Los streams también pueden
   gestionarse fuera de la aplicación.
 - `JetStreamConsumer` crea (o reutiliza) un consumidor pull durable con
-  confirmaciones explícitas, `ack_wait` (60 s) y `max_deliver` (10), lee
-  lotes, entrega cada sobre al bus con `deliver` y confirma solo lo que el
-  bus manejó o envió a dead letters. Un sobre que el bus rechaza (sin
-  suscriptores, por ejemplo) recibe una confirmación negativa y vuelve tras
-  `redeliver_backoff`; en su entrega número `max_deliver` va al sumidero de
-  dead letters del consumidor con motivo `max_deliver` y se termina. Los
-  mensajes ilegibles se terminan con un aviso. Si el bus se cierra, el resto
-  del lote se devuelve para reentrega. Mantener `ack_wait` por encima del
-  tiempo que el bus necesita para un sobre, reintentos incluidos, o el
-  servidor lo reentregará mientras aún se procesa.
-- `CorePublisher` publica sobre NATS core y hace flush, sin JetStream. Es
-  **como máximo una vez**: nada se almacena y los suscriptores desconectados
+  confirmaciones explícitas, `ack_wait` (60 s) y `max_deliver` (10), lee lo
+  que el servidor tiene (hasta `batch_size`), entrega cada sobre al bus con
+  `deliver` y confirma solo lo que el bus manejó o envió a dead letters.
+  Mientras se maneja un sobre, los que aún esperan en el lote reciben una
+  confirmación de progreso cada tercio de `ack_wait`, para que otra
+  instancia no los reciba entretanto; `ack_wait` solo tiene que cubrir un
+  proceso detenido.
+- Un sobre que el bus rechaza (sin suscriptores, por ejemplo) recibe una
+  confirmación negativa y vuelve tras `redeliver_backoff`. Si el bus se
+  cierra, el resto del lote se devuelve igual. En su entrega número
+  `max_deliver`, sea cual sea el motivo, va al sumidero de dead letters del
+  consumidor con motivo `max_deliver` y se termina, porque el servidor no lo
+  volverá a entregar. Los mensajes ilegibles se terminan con un aviso; un
+  mensaje sin información de entrega de JetStream va a dead letters con
+  motivo `delivery_info`.
+- Un consumidor durable existente conserva su configuración y esta manda:
+  su `max_deliver` decide cuándo un sobre va a dead letters (un aviso indica
+  si difiere de la configuración), y un consumidor sin confirmaciones
+  explícitas se rechaza con `EventError::Invalid`.
+- `CorePublisher` publica sobre NATS core y hace flush, sin JetStream,
+  dentro de `request_timeout` aunque el servidor se detenga. Es **como
+  máximo una vez**: nada se almacena y los suscriptores desconectados
   pierden el evento, así que no usarlo detrás del outbox cuando los eventos
   deben sobrevivir.
 - `Nats::health_check()` pide a JetStream la información de la cuenta, así
