@@ -2,7 +2,7 @@
 
 [Guide](index.md) | [Español](../es/plugins.md)
 
-**Status:** proposed, pending owner approval ([#55](https://github.com/lnavarrocarter/fox-framework/issues/55)).
+**Status:** accepted by the owner on 2026-12-15 ([#55](https://github.com/lnavarrocarter/fox-framework/issues/55)).
 Nothing in this page is implemented. It describes a direction and the work to
 reach it; the [migration matrix](migration.md) still lists plugins as not
 ported.
@@ -43,7 +43,7 @@ dependencies and a predictable order.
 | **B. Dynamic libraries** (`libloading`, `abi_stable`) | Load `.so`/`.dylib` files at runtime. | Native code with full rights, loaded from disk; unsafe FFI boundary. | Rust has no stable ABI: plugins must match the exact compiler and core version, or go through `abi_stable`'s restricted types. | Loader, version checks, per-platform builds, no `async` across the boundary without extra glue. | Poor: breaks lockstep guarantees and the trust model. |
 | **C. WebAssembly components** (`wasmtime` + WIT) | Plugins compiled to WASM components; the host exposes WIT interfaces. | Real sandbox: memory isolation, only the capabilities the host grants, fuel/time limits. | WIT interfaces are versioned and language-neutral. | Large dependency (`wasmtime`), copy of every request/response across the boundary, slower cold start. | Good for untrusted or third-party extensions; consistent with the WASM template engine's bounded model. |
 
-## Decision (proposed)
+## Decision
 
 1. **Phase 1–2: option A.** Add a `plugins` feature to `fox-framework` with a
    `Plugin` trait and `App::plugin`. Plugins are ordinary crates, trusted like
@@ -153,7 +153,7 @@ Each crate keeps its current API and adds a thin `…Plugin` wrapper behind a
 
 ## Implementation plan
 
-The work would be tracked as issues under #55 once this ADR is approved.
+Tracked under #55: P1 in [#137](https://github.com/lnavarrocarter/fox-framework/issues/137), P2 in [#138](https://github.com/lnavarrocarter/fox-framework/issues/138); P3 needs its own decision.
 
 1. **P1: core `Plugin` trait and registry** (feature `plugins`).
    Acceptance: `Plugin`, `PluginRegistrar`, `StartContext`,

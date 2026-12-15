@@ -58,7 +58,7 @@ Use it before the historical design references below.
 - [Migration and compatibility](migration.md)
 - [Roadmap and GitHub milestones](roadmap.md)
 - [ADR: adapter crate layout (H8–H12)](adapters.md)
-- [ADR (proposed): plugin system](plugins.md)
+- [ADR (accepted): plugin system](plugins.md)
 
 ## Reading status
 

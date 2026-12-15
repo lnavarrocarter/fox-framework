@@ -2,7 +2,7 @@
 
 [Guía](index.md) | [English](../en/plugins.md)
 
-**Estado:** propuesto, pendiente de aprobación del propietario ([#55](https://github.com/lnavarrocarter/fox-framework/issues/55)).
+**Estado:** aceptado por el propietario el 2026-12-15 ([#55](https://github.com/lnavarrocarter/fox-framework/issues/55)).
 Nada de esta página está implementado. Describe una dirección y el trabajo
 para llegar a ella; la [matriz de migración](migration.md) sigue listando los
 plugins como no portados.
@@ -44,7 +44,7 @@ reutilizable con dependencias y un orden predecible.
 | **B. Bibliotecas dinámicas** (`libloading`, `abi_stable`) | Cargar `.so`/`.dylib` en ejecución. | Código nativo con todos los derechos, cargado desde disco; frontera FFI `unsafe`. | Rust no tiene ABI estable: los plugins deben coincidir con el compilador y la versión exacta del núcleo, o pasar por los tipos restringidos de `abi_stable`. | Cargador, comprobaciones de versión, builds por plataforma, sin `async` a través de la frontera sin pegamento extra. | Malo: rompe las garantías de lockstep y el modelo de confianza. |
 | **C. Componentes WebAssembly** (`wasmtime` + WIT) | Plugins compilados a componentes WASM; el host expone interfaces WIT. | Sandbox real: aislamiento de memoria, solo las capacidades que concede el host, límites de fuel y tiempo. | Las interfaces WIT tienen versión y son neutrales al lenguaje. | Dependencia grande (`wasmtime`), copia de cada petición/respuesta en la frontera, arranque en frío más lento. | Bueno para extensiones no confiables o de terceros; coherente con el modelo acotado del motor de plantillas WASM. |
 
-## Decisión (propuesta)
+## Decisión
 
 1. **Fases 1–2: opción A.** Añadir una feature `plugins` a `fox-framework` con
    un trait `Plugin` y `App::plugin`. Los plugins son crates normales, de
@@ -158,7 +158,7 @@ de una feature `plugin`, así las apps que no usan plugins no pagan nada:
 
 ## Plan de implementación
 
-El trabajo se seguiría como issues bajo #55 una vez aprobado este ADR.
+Seguimiento bajo #55: P1 en [#137](https://github.com/lnavarrocarter/fox-framework/issues/137), P2 en [#138](https://github.com/lnavarrocarter/fox-framework/issues/138); P3 requiere su propia decisión.
 
 1. **P1: trait `Plugin` y registro en el núcleo** (feature `plugins`).
    Aceptación: `Plugin`, `PluginRegistrar`, `StartContext`,
