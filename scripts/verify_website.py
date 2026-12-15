@@ -28,7 +28,45 @@ LONG_API_ROUTE = "/fox_framework/template/struct.Engine.html"
 
 VOID_ELEMENTS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
                  "meta", "source", "track", "wbr"}
-LANDING_ROUTES = ("/en/home.html", "/es/home.html")
+ROOT_ROUTE = website.ROOT_ROUTE
+LANDING_ROUTES = ("/en/home.html", "/es/home.html")  # The root is checked by verify_root.
+ROOT_ALTERNATE = "/es/home.html"
+
+
+def local_target(route, link):
+    """The public route a local link reaches from `route`, or None for external links."""
+    parts = urlsplit(link)
+    if parts.scheme or parts.netloc:
+        return None
+    destination = urlsplit(urljoin(ORIGIN + MOUNT.rstrip("/") + route, link))
+    if not destination.path.startswith(MOUNT):
+        website.fail(f"{route}: link escapes a Pages project subpath: {link}")
+    target = "/" + unquote(destination.path[len(MOUNT):])
+    if target.endswith("/"):
+        target += "index.html"
+    return target, unquote(destination.fragment)
+
+
+def verify_root(public, documents):
+    """The site root is a full landing whose local links resolve and reach Spanish."""
+    document = documents.get(ROOT_ROUTE)
+    if document is None:
+        website.fail(f"{ROOT_ROUTE}: site root page is missing")
+    verify_landing(ROOT_ROUTE, document)
+    targets = set()
+    for link in document.links:
+        resolved = local_target(ROOT_ROUTE, link)
+        if resolved is None:
+            continue
+        target, anchor = resolved
+        if target not in public:
+            website.fail(f"{ROOT_ROUTE}: missing local public resource: {link} ({target})")
+        if anchor and target in documents and anchor not in documents[target].identifiers:
+            website.fail(f"{ROOT_ROUTE}: missing local anchor: {link} ({target}#{anchor})")
+        targets.add(target)
+    if ROOT_ALTERNATE not in targets:
+        website.fail(f"{ROOT_ROUTE}: site root does not link to the Spanish landing")
+    return len(targets)
 
 
 def verify_landing(route, document):
@@ -183,18 +221,13 @@ def verify_links(public, documents, data):
                     for kind in ("blob", "tree")
                 ):
                     website.fail(f"{route}: repository source link is not build-pinned: {link}")
-            if parts.scheme or parts.netloc:
+            resolved = local_target(route, link)
+            if resolved is None:
                 continue
-            destination = urlsplit(urljoin(ORIGIN + MOUNT.rstrip("/") + route, link))
-            if not destination.path.startswith(MOUNT):
-                website.fail(f"{route}: link escapes a Pages project subpath: {link}")
-            target = "/" + unquote(destination.path[len(MOUNT):])
-            if target.endswith("/"):
-                target += "index.html"
+            target, anchor = resolved
             if target not in public:
                 website.fail(f"{route}: missing local public resource: {link} ({target})")
-            if destination.fragment and target in documents:
-                anchor = unquote(destination.fragment)
+            if anchor and target in documents:
                 if anchor not in documents[target].identifiers:
                     website.fail(f"{route}: missing local anchor: {link} ({target}#{anchor})")
             checked += 1
@@ -315,7 +348,7 @@ def browser_read(output, public, documents, data, root=website.ROOT, executable=
     ]
     routes = [route for route in routes if route in documents]
     mobile_routes = [
-        "/en/home.html", "/es/home.html", "/en/engine.html", "/es/engine.html", LONG_API_ROUTE,
+        ROOT_ROUTE, "/en/home.html", "/es/home.html", "/en/engine.html", "/es/engine.html", LONG_API_ROUTE,
     ]
     mobile_routes = [route for route in mobile_routes if route in documents]
     try:
@@ -385,12 +418,14 @@ def verify(manifest_path, metadata, browser=False, root=website.ROOT):
     _, output, public, documents, data = project_inputs(manifest_path)
     verify_files(output, public)
     links = verify_links(public, documents, data)
+    root_targets = verify_root(public, documents)
     for route in LANDING_ROUTES:
         verify_landing(route, documents[route])
     api_pages, excluded = verify_metadata(metadata, public, documents)
     browsers, mobiles = browser_read(output, public, documents, data, root) if browser else (0, 0)
     return {
         "public_files": len(public), "html_pages": len(documents), "local_links": links,
+        "root_local_targets": root_targets,
         "api_pages": api_pages, "excluded_metadata_items": excluded,
         "no_javascript_browser_pages": browsers,
         "no_javascript_mobile_pages": mobiles,
