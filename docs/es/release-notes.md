@@ -61,7 +61,9 @@ fox-sql = { git = "https://github.com/lnavarrocarter/fox-framework", tag = "v2.0
 
 ## Límites conocidos
 
-- Sin implementar: sesiones de autenticación en Redis
+- Sin implementar en esta beta: NATS para eventos
+  ([#129](https://github.com/lnavarrocarter/fox-framework/issues/129); en `main` después de la beta, ver
+  [eventos](events.md#nats-jetstream)) y sesiones de autenticación en Redis
   ([#124](https://github.com/lnavarrocarter/fox-framework/issues/124)).
 - `fox-lambda` acumula las respuestas: sin streaming de respuestas de Lambda,
   eventos ALB ni APIs WebSocket de API Gateway.

@@ -4,7 +4,8 @@
 
 **Status:** available in the `fox-events` crate. Tracked in
 [#113](https://github.com/lnavarrocarter/fox-framework/issues/113); it follows
-the [adapter ADR](adapters.md); NATS JetStream arrived with
+the [adapter ADR](adapters.md); NATS JetStream arrived on `main` after
+2.0.0-beta.1 with
 [#129](https://github.com/lnavarrocarter/fox-framework/issues/129).
 
 `fox-events` gives a Fox application:
