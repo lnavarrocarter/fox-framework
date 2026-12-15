@@ -24,7 +24,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use subtle::ConstantTimeEq;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 const SCHEMA: &str = "
 CREATE TABLE users (
@@ -88,8 +88,9 @@ impl std::error::Error for AuthError {}
 type Result<T> = std::result::Result<T, AuthError>;
 
 /// SHA-256 digest of a session or CSRF token. Stores only ever see digests,
-/// never the raw tokens sent to browsers. `Debug` does not print the bytes.
-#[derive(Clone, Copy, Eq, PartialEq)]
+/// never the raw tokens sent to browsers. `Debug` does not print the bytes,
+/// and `==` is the constant-time [`ct_eq`](Self::ct_eq).
+#[derive(Clone, Copy)]
 pub struct TokenDigest([u8; 32]);
 
 impl TokenDigest {
@@ -108,6 +109,14 @@ impl TokenDigest {
         bool::from(self.0.ct_eq(&other.0))
     }
 }
+
+impl PartialEq for TokenDigest {
+    fn eq(&self, other: &Self) -> bool {
+        self.ct_eq(other)
+    }
+}
+
+impl Eq for TokenDigest {}
 
 impl fmt::Debug for TokenDigest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -333,6 +342,9 @@ struct Store {
     connection: Mutex<Connection>,
     dummy_password: String,
     capacity: Arc<Semaphore>,
+    /// `max_work` permits taken so far, for tests that bound them.
+    #[cfg(test)]
+    acquired: std::sync::atomic::AtomicUsize,
 }
 
 impl Store {
@@ -346,8 +358,19 @@ impl Store {
 
 struct Inner {
     store: Arc<Store>,
-    sessions: Arc<dyn SessionStore>,
+    /// `None`: sessions live in the SQLite `sessions` table and are checked
+    /// in the same transaction as the user.
+    sessions: Option<Arc<dyn SessionStore>>,
     config: AuthConfig,
+}
+
+/// Who a capability acts for, as far as the async side knows: a session the
+/// SQLite transaction still has to check, or a user an external store vouched
+/// for.
+#[derive(Clone, Copy)]
+enum Actor {
+    Session(TokenDigest),
+    User(i64),
 }
 
 /// Cloneable, owned native adapter. No global connection, implicit user or logger.
@@ -459,12 +482,11 @@ impl Auth {
                 connection: Mutex::new(connection),
                 dummy_password,
                 capacity: Arc::new(Semaphore::new(config.limits.max_work)),
+                #[cfg(test)]
+                acquired: Default::default(),
             });
             let mut config = config;
-            let sessions = config
-                .sessions
-                .take()
-                .unwrap_or_else(|| Arc::new(SqliteSessions(store.clone())));
+            let sessions = config.sessions.take();
             Ok(Self(Arc::new(Inner {
                 store,
                 sessions,
@@ -491,17 +513,57 @@ impl Auth {
         &self,
         operation: impl FnOnce(&Store) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        native(&self.0.store, operation).await
+        let permit = self.permit()?;
+        Ok(self.blocking(permit, operation).await?.1)
     }
 
-    /// The signed-in user of an unexpired session, from the session store.
-    async fn session_user(&self, token: TokenDigest) -> Result<i64> {
+    /// Admit one unit of native work, or fail with `Busy` at once.
+    fn permit(&self) -> Result<OwnedSemaphorePermit> {
+        let permit = self
+            .0
+            .store
+            .capacity
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| AuthError::Busy)?;
+        #[cfg(test)]
         self.0
-            .sessions
-            .get(token)
-            .await?
-            .and_then(|record| record.user_id)
-            .ok_or(AuthError::Unauthenticated)
+            .store
+            .acquired
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(permit)
+    }
+
+    /// Run `operation` on a blocking thread under an already admitted permit
+    /// and hand the permit back, so one operation can await between native
+    /// steps without being admitted twice.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        permit: OwnedSemaphorePermit,
+        operation: impl FnOnce(&Store) -> Result<T> + Send + 'static,
+    ) -> Result<(OwnedSemaphorePermit, T)> {
+        let store = self.0.store.clone();
+        tokio::task::spawn_blocking(move || {
+            // The permit lives in the native closure, even if its async waiter is dropped.
+            let value = operation(&store)?;
+            Ok((permit, value))
+        })
+        .await
+        .map_err(|_| AuthError::Internal)?
+    }
+
+    /// Who a session token acts for. With the SQLite default the check is
+    /// left to the transaction that also loads the user.
+    async fn actor(&self, token: TokenDigest) -> Result<Actor> {
+        match &self.0.sessions {
+            None => Ok(Actor::Session(token)),
+            Some(sessions) => sessions
+                .get(token)
+                .await?
+                .and_then(|record| record.user_id)
+                .map(Actor::User)
+                .ok_or(AuthError::Unauthenticated),
+        }
     }
 
     /// Explicit, atomic first-owner bootstrap. Refuses any nonempty user table.
@@ -622,15 +684,23 @@ impl Auth {
         self.origin(request)?;
         let token = random_token()?;
         let csrf = random_token()?;
-        self.0
-            .sessions
-            .insert_challenge(
-                digest(&token),
-                digest(&csrf),
-                CHALLENGE_TTL,
-                self.0.config.limits.pending_challenges,
-            )
-            .await?;
+        let (token_hash, csrf_hash) = (digest(&token), digest(&csrf));
+        let pending = self.0.config.limits.pending_challenges;
+        match &self.0.sessions {
+            None => {
+                self.work(move |connection, _| {
+                    let tx = transaction(connection)?;
+                    insert_challenge(&tx, token_hash, csrf_hash, CHALLENGE_TTL, pending)?;
+                    tx.commit().map_err(internal)
+                })
+                .await?
+            }
+            Some(sessions) => {
+                sessions
+                    .insert_challenge(token_hash, csrf_hash, CHALLENGE_TTL, pending)
+                    .await?
+            }
+        }
         Ok(Session {
             cookie: self.cookie(&token, CHALLENGE_TTL.as_secs()),
             csrf,
@@ -648,21 +718,37 @@ impl Auth {
         if name.len() > 64 || password.len() > 1024 {
             return Err(AuthError::BadCredentials);
         }
-        // Step 1: the challenge must be pending and match the CSRF header.
-        match self.0.sessions.get(old_token).await? {
-            Some(record) if record.user_id.is_none() && record.csrf.ct_eq(&csrf_hash) => {}
-            _ => return Err(AuthError::Forbidden),
+        let external = self.0.sessions.clone();
+        // An external challenge must be pending and match the CSRF header
+        // before any password work; SQLite checks it under the lock below.
+        if let Some(sessions) = &external {
+            match sessions.get(old_token).await? {
+                Some(record) if record.user_id.is_none() && record.csrf.ct_eq(&csrf_hash) => {}
+                _ => return Err(AuthError::Forbidden),
+            }
         }
         let token = random_token()?;
         let csrf = random_token()?;
-        let (new_token, new_csrf) = (digest(&token), digest(&csrf));
+        let session = SessionRecord {
+            csrf: digest(&csrf),
+            user_id: None,
+        };
+        let new_token = digest(&token);
         let ttl = self.0.config.limits.session_ttl;
         let (login_name, password) = (name.to_owned(), password.to_owned());
-        let (user, hash) = self
-            .native(move |store| {
-                // Step 2 (locked): read the stored hash.
-                let record = store.with(|connection| read_login(connection, &login_name))?;
-                // Step 3 (unlocked): Argon2id verification, on the dummy hash
+        let inline = external.is_none();
+        // One `max_work` permit covers the whole login.
+        let permit = self.permit()?;
+        let (permit, (user, hash)) = self
+            .blocking(permit, move |store| {
+                // Step 1 (locked): check the challenge and read the stored hash.
+                let record = store.with(|connection| {
+                    if inline {
+                        pending_challenge(connection, old_token, csrf_hash)?;
+                    }
+                    read_login(connection, &login_name)
+                })?;
+                // Step 2 (unlocked): Argon2id verification, on the dummy hash
                 // for unknown users so both paths cost the same.
                 let hash = record
                     .as_ref()
@@ -671,42 +757,58 @@ impl Auth {
                 let verified = Argon2::default()
                     .verify_password(password.as_bytes(), &parsed)
                     .is_ok();
-                match record {
-                    Some((user, hash)) if verified && !user.disabled => Ok((user, hash)),
-                    _ => Err(AuthError::BadCredentials),
+                let (user, hash) = match record {
+                    Some((user, hash)) if verified && !user.disabled => (user, hash),
+                    _ => return Err(AuthError::BadCredentials),
+                };
+                if inline {
+                    // Step 3 (one transaction): the challenge is still
+                    // pending, the account unchanged; rotate the session.
+                    let session = SessionRecord {
+                        user_id: Some(user.id),
+                        ..session
+                    };
+                    store.with(|connection| {
+                        let tx = transaction(connection)?;
+                        pending_challenge(&tx, old_token, csrf_hash)?;
+                        if !unchanged(&tx, &user, &hash)? {
+                            return Err(AuthError::BadCredentials);
+                        }
+                        promote(&tx, old_token, session, new_token, ttl)?;
+                        tx.commit().map_err(internal)
+                    })?;
                 }
+                Ok((user, hash))
             })
             .await?;
-        // Step 4: consume the challenge and create the session atomically.
-        self.0
-            .sessions
-            .promote(
-                old_token,
-                csrf_hash,
-                SessionRecord {
-                    csrf: new_csrf,
-                    user_id: Some(user.id),
-                },
-                new_token,
-                ttl,
-            )
-            .await?;
-        // Step 5: the account may have been disabled or given a new password
-        // while the hash was verified; drop the new session if so.
-        let (id, login_name) = (user.id, user.name.clone());
-        let current = self
-            .work(move |connection, _| read_login(connection, &login_name))
-            .await;
-        match current {
-            Ok(Some((current, current_hash)))
-                if current.id == id && !current.disabled && current_hash == hash => {}
-            Ok(_) => {
-                self.0.sessions.revoke(new_token).await?;
-                return Err(AuthError::BadCredentials);
-            }
-            Err(error) => {
-                let _ = self.0.sessions.revoke(new_token).await;
-                return Err(error);
+        if let Some(sessions) = external {
+            // Step 3: consume the challenge and create the session atomically.
+            let session = SessionRecord {
+                user_id: Some(user.id),
+                ..session
+            };
+            sessions
+                .promote(old_token, csrf_hash, session, new_token, ttl)
+                .await?;
+            // Step 4, under the same permit so capacity cannot fail it: the
+            // account may have been disabled or given a new password while the
+            // hash was verified; drop the new session if so.
+            let current = user.clone();
+            let checked = self
+                .blocking(permit, move |store| {
+                    store.with(|connection| unchanged(connection, &current, &hash))
+                })
+                .await;
+            match checked {
+                Ok((_, true)) => {}
+                Ok((_, false)) => {
+                    sessions.revoke(new_token).await?;
+                    return Err(AuthError::BadCredentials);
+                }
+                Err(error) => {
+                    let _ = sessions.revoke(new_token).await;
+                    return Err(error);
+                }
             }
         }
         Ok(Session {
@@ -719,11 +821,11 @@ impl Auth {
     /// Authenticate a cookie against the current session and enabled user.
     pub async fn authenticate(&self, request: &Request) -> Result<Principal> {
         let token = self.token(request)?;
-        let user_id = self.session_user(token).await?;
+        let actor = self.actor(token).await?;
         let user = self
             .work(move |connection, _| {
                 let tx = connection.transaction().map_err(internal)?;
-                current_user(&tx, user_id)
+                current_user(&tx, actor)
             })
             .await?;
         Ok(Principal {
@@ -737,18 +839,27 @@ impl Auth {
     pub async fn authorize_mutation(&self, request: &Request) -> Result<Mutation> {
         let csrf = self.csrf(request)?;
         let token = self.token(request)?;
-        let record = self
-            .0
-            .sessions
-            .get(token)
-            .await?
-            .filter(|record| record.csrf.ct_eq(&csrf))
-            .ok_or(AuthError::Forbidden)?;
-        let user_id = record.user_id.ok_or(AuthError::Unauthenticated)?;
+        let checked = move |record: Option<SessionRecord>| {
+            let record = record
+                .filter(|record| record.csrf.ct_eq(&csrf))
+                .ok_or(AuthError::Forbidden)?;
+            record
+                .user_id
+                .map(Actor::User)
+                .ok_or(AuthError::Unauthenticated)
+        };
+        let actor = match &self.0.sessions {
+            None => Actor::Session(token),
+            Some(sessions) => checked(sessions.get(token).await?)?,
+        };
         let user = self
             .work(move |connection, _| {
                 let tx = connection.transaction().map_err(internal)?;
-                current_user(&tx, user_id)
+                let actor = match actor {
+                    Actor::Session(token) => checked(read_session(&tx, token)?)?,
+                    actor => actor,
+                };
+                current_user(&tx, actor)
             })
             .await?;
         Ok(Mutation(Principal {
@@ -758,23 +869,31 @@ impl Auth {
         }))
     }
 
-    /// The capability's current user id, rechecked in the session store.
-    async fn key(&self, principal: &Principal) -> Result<i64> {
+    /// Who the capability acts for, rechecked in the session store.
+    async fn key(&self, principal: &Principal) -> Result<Actor> {
         if !Arc::ptr_eq(&self.0, &principal.store) {
             return Err(AuthError::Unauthenticated);
         }
-        self.session_user(principal.token).await
+        self.actor(principal.token).await
     }
 
     /// Revoke this session transactionally and return its clearing Set-Cookie.
     pub async fn logout(&self, mutation: &Mutation) -> Result<String> {
         let actor = self.key(&mutation.0).await?;
+        let token = mutation.0.token;
+        let inline = self.0.sessions.is_none();
         self.work(move |connection, _| {
-            let tx = connection.transaction().map_err(internal)?;
-            current_user(&tx, actor).map(drop)
+            let tx = transaction(connection)?;
+            current_user(&tx, actor)?;
+            if inline {
+                revoke(&tx, token)?;
+            }
+            tx.commit().map_err(internal)
         })
         .await?;
-        self.0.sessions.revoke(mutation.0.token).await?;
+        if let Some(sessions) = &self.0.sessions {
+            sessions.revoke(token).await?;
+        }
         Ok(self.cookie("", 0))
     }
 
@@ -829,7 +948,11 @@ impl Auth {
 
     /// Owner-only role/disable update; refuses to remove the last enabled owner.
     ///
-    /// Disabling revokes all target sessions; role changes affect every next operation.
+    /// Disabling revokes all target sessions; role changes affect every next
+    /// operation. With an external session store, revocation happens after
+    /// the change commits: if it still fails after one retry, `set_user`
+    /// returns `Ok` because the account is disabled and every request reloads
+    /// it, and enabling the account again first revokes what was left.
     pub async fn set_user(
         &self,
         mutation: &Mutation,
@@ -838,56 +961,65 @@ impl Auth {
         disabled: bool,
     ) -> Result<()> {
         let actor = self.key(&mutation.0).await?;
-        let target = move |tx: &Connection| {
-            require_owner(&current_user(tx, actor)?)?;
-            tx.query_row(
-                "SELECT id,name,role,disabled FROM users WHERE id=?1",
-                [user_id],
-                read_user,
-            )
-            .optional()
-            .map_err(internal)?
-            .ok_or(AuthError::NotFound)
+        let Some(sessions) = self.0.sessions.clone() else {
+            // SQLite: the update and the revocation share one transaction, and
+            // logins create sessions in a transaction that sees the update.
+            return self
+                .work(move |connection, _| {
+                    let tx = transaction(connection)?;
+                    update_user(&tx, actor, user_id, role, disabled)?;
+                    if disabled {
+                        tx.execute("DELETE FROM sessions WHERE user_id=?1", [user_id])
+                            .map_err(internal)?;
+                    }
+                    tx.commit().map_err(internal)
+                })
+                .await;
         };
-        // Re-enabling an account must not revive sessions that a failed
-        // revocation left behind when it was disabled.
         let before = self
             .work(move |connection, _| {
                 let tx = connection.transaction().map_err(internal)?;
-                target(&tx)
+                target_user(&tx, actor, user_id)
             })
             .await?;
+        // Re-enabling must not revive sessions a failed revocation left
+        // behind when the account was disabled. Nothing has changed yet if
+        // this fails.
         if before.disabled && !disabled {
-            self.0.sessions.revoke_user(user_id).await?;
+            sessions.revoke_user(user_id).await?;
         }
-        self.work(move |connection, _| {
-            let tx = transaction(connection)?;
-            let user = target(&tx)?;
-            if user.role == Role::Owner && !user.disabled && (disabled || role != Role::Owner) {
-                let owners: i64 = tx
-                    .query_row(
-                        "SELECT count(*) FROM users WHERE role='owner' AND disabled=0",
-                        [],
-                        |r| r.get(0),
-                    )
-                    .map_err(internal)?;
-                if owners <= 1 {
-                    return Err(AuthError::Conflict);
-                }
-            }
-            tx.execute(
-                "UPDATE users SET role=?1,disabled=?2 WHERE id=?3",
-                params![role.as_str(), disabled, user_id],
-            )
-            .map_err(internal)?;
-            tx.commit().map_err(internal)
-        })
-        .await?;
-        // A disabled user's sessions are already refused on every request
-        // (each one reloads the account); deleting them keeps them from
-        // coming back if the account is enabled again.
+        let was_disabled = self
+            .work(move |connection, _| {
+                let tx = transaction(connection)?;
+                let previous = update_user(&tx, actor, user_id, role, disabled)?;
+                tx.commit().map_err(internal)?;
+                Ok(previous.disabled)
+            })
+            .await?;
         if disabled {
-            self.0.sessions.revoke_user(user_id).await?;
+            // Leftover sessions are refused while the account is disabled.
+            if revoke_user_twice(&*sessions, user_id).await.is_err() {
+                tracing::warn!(
+                    target: "fox::auth",
+                    "session revocation after disabling an account failed; enabling it again revokes them first"
+                );
+            }
+        } else if was_disabled && revoke_user_twice(&*sessions, user_id).await.is_err() {
+            // A login that verified its password before the account was
+            // disabled may have created a session while it was disabled; it
+            // could not be revoked, so keep the account disabled.
+            tracing::warn!(
+                target: "fox::auth",
+                "session revocation after enabling an account failed; it stays disabled"
+            );
+            self.work(move |connection, _| {
+                connection
+                    .execute("UPDATE users SET disabled=1 WHERE id=?1", [user_id])
+                    .map(drop)
+                    .map_err(internal)
+            })
+            .await?;
+            return Err(AuthError::Internal);
         }
         Ok(())
     }
@@ -895,12 +1027,21 @@ impl Auth {
     /// Owner-only revocation of every session belonging to a user.
     pub async fn revoke_sessions(&self, mutation: &Mutation, user_id: i64) -> Result<()> {
         let actor = self.key(&mutation.0).await?;
+        let inline = self.0.sessions.is_none();
         self.work(move |connection, _| {
-            let tx = connection.transaction().map_err(internal)?;
-            require_owner(&current_user(&tx, actor)?)
+            let tx = transaction(connection)?;
+            require_owner(&current_user(&tx, actor)?)?;
+            if inline {
+                tx.execute("DELETE FROM sessions WHERE user_id=?1", [user_id])
+                    .map_err(internal)?;
+            }
+            tx.commit().map_err(internal)
         })
         .await?;
-        self.0.sessions.revoke_user(user_id).await
+        match &self.0.sessions {
+            None => Ok(()),
+            Some(sessions) => sessions.revoke_user(user_id).await,
+        }
     }
 
     /// List at most 200 users for an owner, after an exclusive identifier cursor.
@@ -1198,7 +1339,13 @@ fn require_owner(user: &User) -> Result<()> {
     }
 }
 
-fn current_user(tx: &Connection, user_id: i64) -> Result<User> {
+fn current_user(tx: &Connection, actor: Actor) -> Result<User> {
+    let user_id = match actor {
+        Actor::User(user_id) => user_id,
+        Actor::Session(token) => read_session(tx, token)?
+            .and_then(|record| record.user_id)
+            .ok_or(AuthError::Unauthenticated)?,
+    };
     tx.query_row(
         "SELECT id,name,role,disabled FROM users WHERE id=?1 AND disabled=0",
         [user_id],
@@ -1207,6 +1354,54 @@ fn current_user(tx: &Connection, user_id: i64) -> Result<User> {
     .optional()
     .map_err(internal)?
     .ok_or(AuthError::Unauthenticated)
+}
+
+fn target_user(tx: &Connection, actor: Actor, user_id: i64) -> Result<User> {
+    require_owner(&current_user(tx, actor)?)?;
+    tx.query_row(
+        "SELECT id,name,role,disabled FROM users WHERE id=?1",
+        [user_id],
+        read_user,
+    )
+    .optional()
+    .map_err(internal)?
+    .ok_or(AuthError::NotFound)
+}
+
+/// Apply a role/disable change and return the user as it was before.
+fn update_user(
+    tx: &Connection,
+    actor: Actor,
+    user_id: i64,
+    role: Role,
+    disabled: bool,
+) -> Result<User> {
+    let user = target_user(tx, actor, user_id)?;
+    if user.role == Role::Owner && !user.disabled && (disabled || role != Role::Owner) {
+        let owners: i64 = tx
+            .query_row(
+                "SELECT count(*) FROM users WHERE role='owner' AND disabled=0",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(internal)?;
+        if owners <= 1 {
+            return Err(AuthError::Conflict);
+        }
+    }
+    tx.execute(
+        "UPDATE users SET role=?1,disabled=?2 WHERE id=?3",
+        params![role.as_str(), disabled, user_id],
+    )
+    .map_err(internal)?;
+    Ok(user)
+}
+
+async fn revoke_user_twice(sessions: &dyn SessionStore, user_id: i64) -> Result<()> {
+    match sessions.revoke_user(user_id).await {
+        Ok(()) => Ok(()),
+        Err(_) => sessions.revoke_user(user_id).await,
+    }
 }
 
 fn read_login(connection: &Connection, name: &str) -> Result<Option<(User, String)>> {
@@ -1220,150 +1415,102 @@ fn read_login(connection: &Connection, name: &str) -> Result<Option<(User, Strin
         .map_err(internal)
 }
 
+/// Whether `user` is still enabled with the password hash that was verified.
+fn unchanged(connection: &Connection, user: &User, hash: &str) -> Result<bool> {
+    Ok(matches!(
+        read_login(connection, &user.name)?,
+        Some((current, current_hash))
+            if current.id == user.id && !current.disabled && current_hash == hash
+    ))
+}
+
 /// Lifetime of a pending login challenge.
 const CHALLENGE_TTL: Duration = Duration::from_secs(300);
-
-/// Run native work under one `max_work` permit with access to the store,
-/// so the operation can take the connection lock for short steps only.
-async fn native<T: Send + 'static>(
-    store: &Arc<Store>,
-    operation: impl FnOnce(&Store) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let permit = store
-        .capacity
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| AuthError::Busy)?;
-    let store = store.clone();
-    tokio::task::spawn_blocking(move || {
-        // The permit lives in the native closure, even if its async waiter is dropped.
-        let _permit = permit;
-        operation(&store)
-    })
-    .await
-    .map_err(|_| AuthError::Internal)?
-}
 
 fn seconds(ttl: Duration) -> i64 {
     i64::try_from(ttl.as_secs()).unwrap_or(i64::MAX)
 }
 
-/// The default [`SessionStore`]: the `sessions` table of the SQLite database,
-/// sharing its connection and `max_work` capacity.
-struct SqliteSessions(Arc<Store>);
+// The SQLite `sessions` table: the default session store.
 
-impl SqliteSessions {
-    fn run<T: Send + 'static>(
-        &self,
-        operation: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
-    ) -> SessionFuture<'_, T> {
-        let store = self.0.clone();
-        Box::pin(async move { native(&store, move |store| store.with(operation)).await })
+fn insert_challenge(
+    tx: &Connection,
+    token: TokenDigest,
+    csrf: TokenDigest,
+    ttl: Duration,
+    max_pending: usize,
+) -> Result<()> {
+    let pending = i64::try_from(max_pending).unwrap_or(i64::MAX);
+    let now = now()?;
+    tx.execute("DELETE FROM sessions WHERE expires<=?1", [now])
+        .map_err(internal)?;
+    // Pending challenges have their own finite bound. Evicting the oldest
+    // keeps login available under a flood instead of refusing every new
+    // challenge; authenticated sessions are never evicted.
+    let count: i64 = tx
+        .query_row(
+            "SELECT count(*) FROM sessions WHERE user_id IS NULL",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(internal)?;
+    if count >= pending {
+        tx.execute(
+            "DELETE FROM sessions WHERE rowid IN (SELECT rowid FROM sessions
+             WHERE user_id IS NULL ORDER BY expires, rowid LIMIT ?1)",
+            [count - pending + 1],
+        )
+        .map_err(internal)?;
+    }
+    tx.execute(
+        "INSERT INTO sessions(token,csrf,expires) VALUES(?1,?2,?3)",
+        params![
+            token.as_bytes().as_slice(),
+            csrf.as_bytes().as_slice(),
+            now.saturating_add(seconds(ttl))
+        ],
+    )
+    .map_err(internal)?;
+    Ok(())
+}
+
+/// The unexpired pending challenge `token` exists and has CSRF digest `csrf`.
+fn pending_challenge(connection: &Connection, token: TokenDigest, csrf: TokenDigest) -> Result<()> {
+    match read_session(connection, token)? {
+        Some(record) if record.user_id.is_none() && record.csrf.ct_eq(&csrf) => Ok(()),
+        _ => Err(AuthError::Forbidden),
     }
 }
 
-impl SessionStore for SqliteSessions {
-    fn insert_challenge(
-        &self,
-        token: TokenDigest,
-        csrf: TokenDigest,
-        ttl: Duration,
-        max_pending: usize,
-    ) -> SessionFuture<'_, ()> {
-        let pending = i64::try_from(max_pending).unwrap_or(i64::MAX);
-        self.run(move |connection| {
-            let tx = transaction(connection)?;
-            let now = now()?;
-            tx.execute("DELETE FROM sessions WHERE expires<=?1", [now])
-                .map_err(internal)?;
-            // Pending challenges have their own finite bound. Evicting the
-            // oldest keeps login available under a flood instead of refusing
-            // every new challenge; authenticated sessions are never evicted.
-            let count: i64 = tx
-                .query_row(
-                    "SELECT count(*) FROM sessions WHERE user_id IS NULL",
-                    [],
-                    |row| row.get(0),
-                )
-                .map_err(internal)?;
-            if count >= pending {
-                tx.execute(
-                    "DELETE FROM sessions WHERE rowid IN (SELECT rowid FROM sessions
-                     WHERE user_id IS NULL ORDER BY expires, rowid LIMIT ?1)",
-                    [count - pending + 1],
-                )
-                .map_err(internal)?;
-            }
-            tx.execute(
-                "INSERT INTO sessions(token,csrf,expires) VALUES(?1,?2,?3)",
-                params![
-                    token.as_bytes().as_slice(),
-                    csrf.as_bytes().as_slice(),
-                    now.saturating_add(seconds(ttl))
-                ],
-            )
-            .map_err(internal)?;
-            tx.commit().map_err(internal)
-        })
-    }
+/// Replace a checked challenge with a session, inside the caller's transaction.
+fn promote(
+    tx: &Connection,
+    challenge: TokenDigest,
+    session: SessionRecord,
+    token: TokenDigest,
+    ttl: Duration,
+) -> Result<()> {
+    revoke(tx, challenge)?;
+    tx.execute(
+        "INSERT INTO sessions(token,csrf,user_id,expires) VALUES(?1,?2,?3,?4)",
+        params![
+            token.as_bytes().as_slice(),
+            session.csrf.as_bytes().as_slice(),
+            session.user_id,
+            now()?.saturating_add(seconds(ttl))
+        ],
+    )
+    .map_err(internal)?;
+    Ok(())
+}
 
-    fn get(&self, token: TokenDigest) -> SessionFuture<'_, Option<SessionRecord>> {
-        self.run(move |connection| read_session(connection, token))
-    }
-
-    fn promote(
-        &self,
-        challenge: TokenDigest,
-        csrf: TokenDigest,
-        session: SessionRecord,
-        token: TokenDigest,
-        ttl: Duration,
-    ) -> SessionFuture<'_, ()> {
-        self.run(move |connection| {
-            let tx = transaction(connection)?;
-            match read_session(&tx, challenge)? {
-                Some(record) if record.user_id.is_none() && record.csrf.ct_eq(&csrf) => {}
-                _ => return Err(AuthError::Forbidden),
-            }
-            tx.execute(
-                "DELETE FROM sessions WHERE token=?1",
-                [challenge.as_bytes().as_slice()],
-            )
-            .map_err(internal)?;
-            tx.execute(
-                "INSERT INTO sessions(token,csrf,user_id,expires) VALUES(?1,?2,?3,?4)",
-                params![
-                    token.as_bytes().as_slice(),
-                    session.csrf.as_bytes().as_slice(),
-                    session.user_id,
-                    now()?.saturating_add(seconds(ttl))
-                ],
-            )
-            .map_err(internal)?;
-            tx.commit().map_err(internal)
-        })
-    }
-
-    fn revoke(&self, token: TokenDigest) -> SessionFuture<'_, ()> {
-        self.run(move |connection| {
-            connection
-                .execute(
-                    "DELETE FROM sessions WHERE token=?1",
-                    [token.as_bytes().as_slice()],
-                )
-                .map(drop)
-                .map_err(internal)
-        })
-    }
-
-    fn revoke_user(&self, user_id: i64) -> SessionFuture<'_, ()> {
-        self.run(move |connection| {
-            connection
-                .execute("DELETE FROM sessions WHERE user_id=?1", [user_id])
-                .map(drop)
-                .map_err(internal)
-        })
-    }
+fn revoke(tx: &Connection, token: TokenDigest) -> Result<()> {
+    tx.execute(
+        "DELETE FROM sessions WHERE token=?1",
+        [token.as_bytes().as_slice()],
+    )
+    .map(drop)
+    .map_err(internal)
 }
 
 fn read_session(connection: &Connection, token: TokenDigest) -> Result<Option<SessionRecord>> {
@@ -1559,6 +1706,124 @@ mod tests {
             .await
             .unwrap();
         assert!(auth.authenticate(&browser(Some(&signed_in))).await.is_ok());
+    }
+
+    /// Minimal external store: a map without expiry or bounds.
+    #[derive(Clone, Default)]
+    struct MapSessions(Arc<Mutex<std::collections::HashMap<[u8; 32], SessionRecord>>>);
+
+    impl SessionStore for MapSessions {
+        fn insert_challenge(
+            &self,
+            token: TokenDigest,
+            csrf: TokenDigest,
+            _: Duration,
+            _: usize,
+        ) -> SessionFuture<'_, ()> {
+            let record = SessionRecord {
+                csrf,
+                user_id: None,
+            };
+            self.0.lock().unwrap().insert(token.0, record);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn get(&self, token: TokenDigest) -> SessionFuture<'_, Option<SessionRecord>> {
+            let record = self.0.lock().unwrap().get(&token.0).copied();
+            Box::pin(async move { Ok(record) })
+        }
+
+        fn promote(
+            &self,
+            challenge: TokenDigest,
+            csrf: TokenDigest,
+            session: SessionRecord,
+            token: TokenDigest,
+            _: Duration,
+        ) -> SessionFuture<'_, ()> {
+            let mut map = self.0.lock().unwrap();
+            let outcome = match map.get(&challenge.0) {
+                Some(record) if record.user_id.is_none() && record.csrf == csrf => {
+                    map.remove(&challenge.0);
+                    map.insert(token.0, session);
+                    Ok(())
+                }
+                _ => Err(AuthError::Forbidden),
+            };
+            Box::pin(async move { outcome })
+        }
+
+        fn revoke(&self, token: TokenDigest) -> SessionFuture<'_, ()> {
+            self.0.lock().unwrap().remove(&token.0);
+            Box::pin(async { Ok(()) })
+        }
+
+        fn revoke_user(&self, user_id: i64) -> SessionFuture<'_, ()> {
+            self.0
+                .lock()
+                .unwrap()
+                .retain(|_, record| record.user_id != Some(user_id));
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    /// Each login, session check and capability operation is admitted once,
+    /// so it cannot fail with `Busy` halfway (for example after the
+    /// challenge was consumed), whichever store holds the sessions.
+    #[tokio::test]
+    async fn every_operation_takes_one_native_permit() {
+        for external in [false, true] {
+            let mut config = AuthConfig::loopback_development(":memory:", "http://127.0.0.1:38080");
+            config.limits.max_work = 1;
+            if external {
+                config = config.session_store(MapSessions::default());
+            }
+            let auth = Auth::open(config).await.unwrap();
+            auth.bootstrap_owner("owner", "correct horse battery")
+                .await
+                .unwrap();
+            let taken = || {
+                auth.0
+                    .store
+                    .acquired
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            };
+            let challenge = auth.challenge(&browser(None)).await.unwrap();
+            let before = taken();
+            let session = auth
+                .login(&browser(Some(&challenge)), "owner", "correct horse battery")
+                .await
+                .unwrap();
+            assert_eq!(taken() - before, 1, "login, external={external}");
+            let before = taken();
+            let principal = auth.authenticate(&browser(Some(&session))).await.unwrap();
+            assert_eq!(taken() - before, 1, "authenticate, external={external}");
+            let before = taken();
+            let mutation = auth
+                .authorize_mutation(&browser(Some(&session)))
+                .await
+                .unwrap();
+            assert_eq!(taken() - before, 1, "authorize, external={external}");
+            let before = taken();
+            auth.posts(&principal, 0).await.unwrap();
+            auth.create_draft(&mutation, "title", "body").await.unwrap();
+            assert_eq!(taken() - before, 2, "operations, external={external}");
+            let before = taken();
+            auth.logout(&mutation).await.unwrap();
+            assert_eq!(taken() - before, 1, "logout, external={external}");
+            assert_eq!(
+                auth.authenticate(&browser(Some(&session))).await.err(),
+                Some(AuthError::Unauthenticated)
+            );
+        }
+    }
+
+    #[test]
+    fn digest_equality_is_the_constant_time_comparison() {
+        let digest = TokenDigest([3; 32]);
+        assert_eq!(digest, TokenDigest([3; 32]));
+        assert_ne!(digest, TokenDigest([4; 32]));
+        assert_eq!(format!("{digest:?}"), "TokenDigest(..)");
     }
 
     #[tokio::test]
