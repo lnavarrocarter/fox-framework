@@ -45,7 +45,8 @@ Leerla antes de las referencias históricas de diseño siguientes.
 
 ## Diseño y referencia
 
-- [Visión y alcance](vision.md)
+- [Visión: Fox para personas y modelos](vision.md)
+- [Kit de prensa: textos, anuncios y marca](press-kit.md)
 - [Arquitectura: actual y propuesta](architecture.md)
 - [Contrato aprobado de implementación H3/H4](sites-web.md)
 - [Contrato móvil y H5-H7 elegido por el propietario](mobile-h5-h7.md)

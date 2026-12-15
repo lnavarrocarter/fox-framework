@@ -13,6 +13,22 @@ import verify_website
 import website
 
 
+LANDING_FIXTURE = (
+    "# Welcome &amp; hello\n\n"
+    '<p class="eyebrow">Fox / Beta</p>\n\n'
+    "A typed lead\nin two lines.\n\n"
+    '<div class="actions">\n'
+    '<a class="button primary" href="getting-started.html">Start</a>\n'
+    '<a class="button" href="examples.html">Examples</a>\n'
+    "</div>\n\n"
+    '<div class="feature-grid">\n'
+    + "".join(f'<section class="feature-card">\n<h2>{title}</h2>\n<p>{body}</p>\n</section>\n'
+              for title, body in (("One", "First."), ("Two", "Second."),
+                                  ("Three", "Third &lt;card&gt;.")))
+    + "</div>\n\n"
+)
+
+
 class WebsiteTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -184,8 +200,7 @@ class WebsiteTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (directory / "home.md").write_text(
-                '# Welcome\n\n<p class="eyebrow">Fox</p>\n\n'
-                '<div><a href="examples.html">Examples</a></div>\n\n'
+                LANDING_FIXTURE + "[Examples](examples.md)\n\n"
                 "```text\nInput::title: string;\n<p>$title</p>\n```\n",
                 encoding="utf-8",
             )
@@ -195,8 +210,9 @@ class WebsiteTests(unittest.TestCase):
         (self.root / "src/lib.rs").write_text("// Source fixture\n", encoding="utf-8")
         (self.root / "docs/site.css").write_text("body { margin: 0; }\n", encoding="utf-8")
         shutil.copytree(website.ROOT / "website/templates", self.root / "website/templates")
+        shutil.copytree(website.ROOT / "website/assets", self.root / "website/assets")
 
-    def test_project_contains_typed_data_explicit_modules_and_only_css_asset(self):
+    def test_project_contains_typed_data_explicit_modules_and_reviewed_assets(self):
         self.create_repository()
         manifest_path = website.prepare(self.root, self.metadata, "b" * 40)
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -205,15 +221,25 @@ class WebsiteTests(unittest.TestCase):
         self.assertIn("/es/index.html", routes)
         self.assertIn("/index.html", routes)
         self.assertIn("/website_fixture/struct.Exported.html", routes)
-        self.assertEqual(manifest["assets"], [{"source": "assets/site.css", "route": "/site.css"}])
+        self.assertEqual(manifest["assets"], [
+            {"source": "assets/site.css", "route": "/site.css"},
+            {"source": "assets/fox-mark.svg", "route": "/fox-mark.svg"},
+            {"source": "assets/favicon.svg", "route": "/favicon.svg"},
+            {"source": "assets/favicon-32.png", "route": "/favicon-32.png"},
+        ])
+        for asset in manifest["assets"][1:]:
+            self.assertTrue((manifest_path.parent / asset["source"]).is_file())
         self.assertEqual(manifest["records"]["Page"]["links"], {"type": "Link[]"})
         for page in manifest["pages"]:
             self.assertEqual(set(page["modules"]), {"content.fox"})
-            self.assertEqual(page["template"], "page.fox")
+            self.assertEqual(page["template"], "landing.fox" if page["route"].endswith("/home.html") else "page.fox")
         page = next(page for page in manifest["pages"] if page["route"] == "/en/index.html")
         project = manifest_path.parent
         data = json.loads((project / page["data"]).read_text(encoding="utf-8"))
         self.assertEqual(data["css_url"], "../site.css")
+        self.assertEqual(data["logo_url"], "../fox-mark.svg")
+        self.assertEqual(data["favicon_url"], "../favicon.svg")
+        self.assertEqual(data["favicon_png_url"], "../favicon-32.png")
         self.assertEqual(data["alternate_url"], "../es/index.html")
         self.assertIn({"label": "API", "url": "../fox_framework/index.html"}, data["links"])
         self.assertNotIn("/main/", data["source_url"])
@@ -223,9 +249,64 @@ class WebsiteTests(unittest.TestCase):
         self.assertIn("/blob/" + "b" * 40 + "/README.md#example", markdown)
         home = (project / "guides/en/home.md").read_text(encoding="utf-8")
         self.assertIn("[Examples](examples.html)", home)
-        self.assertNotIn('<p class="eyebrow">', home)
+        self.assertNotIn("eyebrow", home)
+        self.assertNotIn("feature-card", home)
         self.assertIn("Input::title: string;\n<p>$title</p>", home)
+        landing = next(page for page in manifest["pages"] if page["route"] == "/en/home.html")
+        self.assertEqual(landing["template"], "landing.fox")
+        data = json.loads((project / landing["data"]).read_text(encoding="utf-8"))
+        self.assertEqual(data["main_class"], "site-content landing")
+        self.assertEqual(data["hero_title"], "Welcome & hello")
+        self.assertEqual(data["eyebrow"], "Fox / Beta")
+        self.assertEqual(data["lead"], "A typed lead in two lines.")
+        self.assertEqual(data["actions"], [
+            {"label": "Start", "url": "getting-started.html", "variant": "button primary"},
+            {"label": "Examples", "url": "examples.html", "variant": "button"},
+        ])
+        self.assertEqual([card["title"] for card in data["features"]], ["One", "Two", "Three"])
+        self.assertIn("landing.fox", manifest["templates"])
+        self.assertEqual(set(manifest["records"]["Feature"]), {"title", "body"})
         self.assertFalse(list(project.rglob("*.html")))
+
+    def test_landing_hero_parsing_rejects_untyped_markup(self):
+        hero, rest = website.landing_parts(LANDING_FIXTURE + "## Next\n")
+        self.assertEqual(rest, "## Next\n")
+        self.assertEqual(hero["features"][2]["body"], "Third <card>.")
+        for broken in (
+            LANDING_FIXTURE.replace('class="button"', 'class="button" onclick="x()"'),
+            LANDING_FIXTURE.replace("<h2>Two</h2>", "<h2><em>Two</em></h2>"),
+            LANDING_FIXTURE.replace("A typed lead", "A [linked](x.md) lead"),
+            LANDING_FIXTURE.replace('href="examples.html"', 'href="https://example.test/"'),
+            "# Plain\n\nNo hero here.\n",
+        ):
+            with self.subTest(broken=broken[:40]), self.assertRaises(ValueError):
+                website.landing_parts(broken)
+
+    def test_landing_verification_requires_hero_buttons_and_card_grid(self):
+        cards = "".join(f'<section class="feature-card"><h2>{n}</h2><p>x</p></section>'
+                        for n in ("A", "B", "C"))
+        good = ('<html lang="en"><body><main class="site-content landing">'
+                '<section class="hero"><p class="eyebrow">Fox</p><h1 class="title">T</h1>'
+                '<p class="lead">L</p><nav class="actions">'
+                '<a class="button primary" href="a.html">A</a><a class="button" href="b.html">B</a>'
+                f'</nav></section><div class="feature-grid">{cards}</div></main></body></html>')
+        verify_website.verify_landing("/en/home.html", verify_website.Document(good))
+        flattened = ('<html lang="en"><body><main class="site-content guide"><h1>T</h1>'
+                     '<p>Fox</p><p><a href="a.html">A</a></p><h2>A</h2><p>x</p></main></body></html>')
+        for broken in (flattened, good.replace(' primary', ''),
+                       good.replace(cards, cards[: cards.rindex("<section")])):
+            with self.assertRaises(ValueError):
+                verify_website.verify_landing("/en/home.html", verify_website.Document(broken))
+
+    def test_published_brand_svgs_are_inert(self):
+        for name in ("fox-mark.svg", "favicon.svg", "fox-logo.svg"):
+            verify_website.verify_static_svg(
+                name, (website.ROOT / "website/assets" / name).read_text(encoding="utf-8"))
+        for active in ('<svg><script>alert(1)</script></svg>', '<svg onload="x()"></svg>',
+                       '<svg><image href="https://example.test/a.png"/></svg>',
+                       '<svg><rect style="fill:url(#a)"/></svg>'):
+            with self.assertRaises(ValueError):
+                verify_website.verify_static_svg("bad.svg", active)
 
     def test_subpath_navigation_at_nested_api_and_guide_routes(self):
         for route in ("/en/reference/types.html", "/fox_framework/template/struct.Engine.html"):

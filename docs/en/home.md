@@ -1,30 +1,48 @@
-# Web documents, with a Rust core.
+# A Rust framework that people and models understand the same way.
 
-<p class="eyebrow">Fox Framework / Experimental</p>
+<p class="eyebrow">Fox Framework / Beta</p>
 
-Build around typed `.fox` templates, explicit data and a shared renderer.
-Keep AI content generation outside the engine, where the application can
-review and validate it.
+Fox helps language models and the people working with them build web
+applications faster and more safely. Configuration, limits, errors and
+contracts are explicit and checkable, so a model can generate Fox code and a
+person — or a tool — can verify what it does.
 
 <div class="actions">
 <a class="button primary" href="getting-started.html">Start from source</a>
-<a class="button" href="examples.html">Explore examples</a>
+<a class="button" href="vision.html">Read the vision</a>
+<a class="button" href="release-notes.html">Beta release notes</a>
 </div>
 
 <div class="feature-grid">
 <section class="feature-card">
-<h2>Typed by design</h2>
-<p>Named records, explicit inputs, versioned Rust helpers and structured diagnostics.</p>
+<h2>Explicit by default</h2>
+<p>Typed configuration with validate(), no hidden environment reads, typed errors. What code depends on is written where it is used.</p>
 </section>
 <section class="feature-card">
-<h2>One render primitive</h2>
-<p>Compile once and render explicit data. Site builds reuse the shared engine, layouts and components.</p>
+<h2>Bounded and checkable</h2>
+<p>Limits on size, time, concurrency, retries and render budgets. Contracts as JSON Schema and OpenAPI 3.1 that tools can verify.</p>
 </section>
 <section class="feature-card">
 <h2>A clear AI boundary</h2>
-<p>Export a JSON Schema content contract. Models do not run inside the template engine.</p>
+<p>Models never run inside the template engine. Generated data is validated before rendering; agents run tools under budgets and approval.</p>
 </section>
 </div>
+
+## One rule for every design decision
+
+Every API, error, contract and page of documentation must be readable **and
+verifiable** by a person and by a model. Read the [vision](vision.md) for what
+that means today and what is planned in the H13 milestone: `llms.txt`,
+`fox inspect --json`, fixable diagnostics, an MCP server, safe generators and
+a benchmark to measure the result.
+
+## What is in the beta
+
+A Fox-owned router and middleware on Hyper/Tokio, a typed `.fox` template
+engine, static sites and HTTP rendering, health, resilience and telemetry, and
+separate crates for SQL, Redis, MongoDB/DynamoDB, model providers (Anthropic,
+Ollama, GitHub Models), agents, vector stores, events, socket rooms, Docker,
+Helm, systemd and AWS Lambda. See the [release notes](release-notes.md).
 
 ## Small templates. Explicit capabilities.
 
@@ -40,33 +58,11 @@ Input::description: string = () => data.description;
 
 See the [complete example and commands](examples.md), or read
 [the engine pipeline and limits](engine.md).
-The [WebAssembly MVP](wasm.md) separately demonstrates real `.fox` rendering
-inside a browser Worker. Mobile-device acceptance is still pending.
 
-## What you can try today
+## Honest status
 
-The Rust beta on `main` contains an HTTP server/project CLI, an experimental
-typed template engine, HTML5 normalization and cooperative resource limits,
-plus the integration crates in the [release notes](release-notes.md).
-Start with the [setup guide](getting-started.md).
-The engine has [executable shared contracts](engine.md#executable-shared-contracts),
-not a complete language/HTML conformance or security certification.
-
-The shared H3 branch also provides experimental Site build/preview commands
-and typed layout/component composition.
-There is **no published Rust release**, production-readiness guarantee
-or model-provider integration.
-Generated templates require review and isolated preview:
-**compilation is not sanitization**.
-
-## Learn, inspect, contribute
-
-- [Guides and current implementation status](index.md)
-- [Runnable examples and their boundaries](examples.md)
-- [Roadmap and open milestones](roadmap.md)
-- [Source and open pull requests](https://github.com/lnavarrocarter/fox-framework/pulls)
-
-This website's bilingual guides and public API reference are compiled and
-rendered by Fox. Python prepares frozen Markdown and typed data inputs;
-structured rustdoc JSON supplies API metadata, not public HTML.
-Reading the website requires no JavaScript or WebAssembly.
+This is a **beta**: not published on crates.io and without a production
+guarantee. Install it from Git ([getting started](getting-started.md)).
+Generated templates still need review and isolated preview —
+**compilation is not sanitization**. Claims about speed or safety for models
+will be measured before they are made.
