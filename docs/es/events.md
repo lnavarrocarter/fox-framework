@@ -255,7 +255,8 @@ nats.close().await?;
   reconexiones y `client_capacity` (comandos en cola mientras la conexión
   está ocupada o caída). Se rechazan URLs con credenciales incrustadas,
   `Debug` oculta todos los secretos y nada se lee del entorno. TLS es rustls
-  con `ring`.
+  con `ring`. `max_reconnects` es al menos 1 o `None` (reintentar siempre);
+  `Some(0)` se rechaza porque async-nats lo interpretaría como "siempre".
 - `JetStreamPublisher` publica cada sobre como JSON en
   `{prefijo}.{nombre del evento}` con las cabeceras `Nats-Msg-Id` (el id del
   sobre), `Fox-Event-Name` y `Fox-Event-Version`, y espera la confirmación
@@ -278,8 +279,11 @@ nats.close().await?;
   `deliver` y confirma solo lo que el bus manejó o envió a dead letters.
   Mientras se maneja un sobre, los que aún esperan en el lote reciben una
   confirmación de progreso cada tercio de `ack_wait`, para que otra
-  instancia no los reciba entretanto; `ack_wait` solo tiene que cubrir un
-  proceso detenido.
+  instancia no los reciba entretanto. Mientras se lee un fetch no se envía
+  progreso, así que `ack_wait` debe superar `max_wait` más el
+  `request_timeout` de la conexión: `validate` lo comprueba frente a
+  `max_wait`, y `JetStreamConsumer::new` frente al `ack_wait` real del
+  consumidor, devolviendo `EventError::Invalid`.
 - Un sobre que el bus rechaza (sin suscriptores, por ejemplo) recibe una
   confirmación negativa y vuelve tras `redeliver_backoff`. Si el bus se
   cierra, el resto del lote se devuelve igual. En su entrega número

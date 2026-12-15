@@ -43,7 +43,14 @@ async fn setup(test: &str) -> Option<(Nats, String, String)> {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let nats = Nats::connect(NatsConfig::new([url])).await.unwrap();
+    // Short enough for tests that use a 1 s ack_wait (it must exceed
+    // max_wait + request_timeout).
+    let nats = Nats::connect(NatsConfig {
+        request_timeout: Duration::from_millis(600),
+        ..NatsConfig::new([url])
+    })
+    .await
+    .unwrap();
     let stream = format!("T{test}{nonce}");
     let prefix = format!("it.{test}{nonce}");
     let settings = StreamSettings {
@@ -453,9 +460,12 @@ async fn a_failed_acknowledgement_still_settles_the_rest_of_the_batch() {
     publish_orders(&nats, &prefix, &[1, 2, 3]).await;
     // The consumer gets its own connection, which the first handler closes:
     // progress and final acknowledgements fail from then on.
-    let own = Nats::connect(NatsConfig::new([url().unwrap()]))
-        .await
-        .unwrap();
+    let own = Nats::connect(NatsConfig {
+        request_timeout: Duration::from_millis(600),
+        ..NatsConfig::new([url().unwrap()])
+    })
+    .await
+    .unwrap();
     let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
     let closer = own.clone();
     bus.subscribe("billing", move |order: OrderPlaced, _| {
@@ -821,5 +831,33 @@ async fn a_handled_envelope_is_acknowledged_even_if_progress_fails() {
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(consumer.poll_once().await.unwrap(), 0);
     assert_eq!(*seen.lock().unwrap(), vec![1]);
+    nats.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn ack_wait_must_cover_a_fetch_and_its_deadline() {
+    let Some((nats, stream, _prefix)) = setup("ackwait").await else {
+        return;
+    };
+    // A 1 s ack wait covers a 300 ms fetch plus 600 ms requests (the shared
+    // connection), not plus 1 s requests.
+    let slow = Nats::connect(NatsConfig {
+        request_timeout: Duration::from_secs(1),
+        ..NatsConfig::new([url().unwrap()])
+    })
+    .await
+    .unwrap();
+    let config = JetStreamConsumerConfig {
+        ack_wait: Duration::from_secs(1),
+        ..fast(&stream, "billing")
+    };
+    let bus = || EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(1))).unwrap();
+    let dead = || Arc::new(MemoryDeadLetters::new(1));
+    let refused = JetStreamConsumer::new(slow.clone(), bus(), dead(), config.clone()).await;
+    assert!(matches!(refused, Err(fox_events::EventError::Invalid(_))));
+    JetStreamConsumer::new(nats.clone(), bus(), dead(), config)
+        .await
+        .unwrap();
+    slow.close().await.unwrap();
     nats.close().await.unwrap();
 }

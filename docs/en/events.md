@@ -252,6 +252,8 @@ nats.close().await?;
   `client_capacity` (commands queued while the connection is busy or down).
   URLs with embedded credentials are rejected, `Debug` redacts every secret
   and nothing is read from the environment. TLS is rustls with `ring`.
+  `max_reconnects` is at least 1 or `None` (retry forever); `Some(0)` is
+  rejected because async-nats would read it as "forever".
 - `JetStreamPublisher` publishes each envelope as JSON to
   `{prefix}.{event name}` with the headers `Nats-Msg-Id` (the envelope id),
   `Fox-Event-Name` and `Fox-Event-Version`, and waits for the stream's
@@ -273,8 +275,11 @@ nats.close().await?;
   `deliver` and acknowledges only what the bus handled or dead-lettered.
   While one envelope is handled, the ones still waiting in the batch get a
   progress acknowledgement every third of `ack_wait`, so another instance
-  does not receive them meanwhile; `ack_wait` only has to cover a stalled
-  process.
+  does not receive them meanwhile. No progress goes out while a fetch is
+  read, so `ack_wait` must exceed `max_wait` plus the connection's
+  `request_timeout`: `validate` checks it against `max_wait`, and
+  `JetStreamConsumer::new` against the consumer's actual `ack_wait`,
+  returning `EventError::Invalid`.
 - An envelope the bus refuses (no subscriber, for example) gets a negative
   acknowledgement and comes back after `redeliver_backoff`. When the bus
   closes, the rest of the batch is handed back the same way. On its

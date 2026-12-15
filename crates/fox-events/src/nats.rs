@@ -152,7 +152,9 @@ pub struct NatsConfig {
     /// Deadline of JetStream API calls and publish acknowledgements,
     /// 1 ms – 60 s.
     pub request_timeout: Duration,
-    /// Reconnection attempts after a lost connection; `None` retries forever.
+    /// Reconnection attempts after a lost connection, at least 1; `None`
+    /// retries forever. `Some(0)` is refused: async-nats would read it as
+    /// "forever".
     pub max_reconnects: Option<usize>,
     /// Commands the client queues while the connection is busy or down,
     /// 1 – 65,536. Publishing waits for room, within `request_timeout`.
@@ -194,6 +196,13 @@ impl NatsConfig {
         }
         if !(1..=65_536).contains(&self.client_capacity) {
             return Err(EventError::Invalid("client_capacity must be 1-65536"));
+        }
+        // async-nats reads Some(0) as "retry forever", the opposite of what
+        // it says.
+        if self.max_reconnects == Some(0) {
+            return Err(EventError::Invalid(
+                "max_reconnects must be at least 1; use None to retry forever",
+            ));
         }
         Ok(())
     }
@@ -646,9 +655,11 @@ pub struct JetStreamConsumerConfig {
     /// How long a fetch waits for messages, 10 ms – 60 s.
     pub max_wait: Duration,
     /// How long the server waits for an acknowledgement before it redelivers
-    /// a message, 1 s – 1 h. Unsettled envelopes of a batch get a progress
-    /// acknowledgement every third of it, so it only has to cover a stall
-    /// of the process, not the batch.
+    /// a message, 1 s – 1 h, and longer than `max_wait` plus the
+    /// connection's `request_timeout` (the longest a fetch is read without
+    /// progress acknowledgements). Unsettled envelopes of a batch get a
+    /// progress acknowledgement every third of it, so beyond that it only
+    /// has to cover a stall of the process, not the batch.
     pub ack_wait: Duration,
     /// Deliveries before an envelope goes to the dead-letter sink, 1 – 10,000.
     pub max_deliver: u32,
@@ -691,6 +702,11 @@ impl JetStreamConsumerConfig {
         }
         if self.ack_wait < Duration::from_secs(1) || self.ack_wait > MAX_BACKOFF {
             return Err(EventError::Invalid("ack_wait must be 1 s - 1 h"));
+        }
+        // No progress goes out while a fetch is read; `new` also adds the
+        // connection's request_timeout.
+        if self.ack_wait <= self.max_wait {
+            return Err(EventError::Invalid("ack_wait must exceed max_wait"));
         }
         if !(1..=10_000).contains(&self.max_deliver) {
             return Err(EventError::Invalid("max_deliver must be 1-10000"));
@@ -900,6 +916,11 @@ impl JetStreamConsumer {
         } else {
             server.ack_wait
         };
+        if ack_wait <= config.max_wait + nats.request_timeout {
+            return Err(EventError::Invalid(
+                "the consumer's ack_wait must exceed max_wait + request_timeout",
+            ));
+        }
         if max_deliver != Some(i64::from(config.max_deliver)) || ack_wait != config.ack_wait {
             tracing::warn!(
                 target: TARGET,
@@ -1226,6 +1247,10 @@ mod tests {
         reject(|c| c.connection_timeout = Duration::ZERO);
         reject(|c| c.request_timeout = Duration::from_secs(61));
         reject(|c| c.client_capacity = 0);
+        reject(|c| c.max_reconnects = Some(0));
+        let mut config = NatsConfig::new(["nats://127.0.0.1:4222"]);
+        config.max_reconnects = Some(1);
+        config.validate().unwrap();
 
         let config = NatsConfig {
             auth: NatsAuth::UserPassword {
@@ -1295,6 +1320,17 @@ mod tests {
         reject(|c| c.max_wait = Duration::from_millis(5));
         reject(|c| c.ack_wait = Duration::from_millis(500));
         reject(|c| c.max_deliver = 0);
+        // A fetch is read without progress acknowledgements.
+        reject(|c| {
+            c.ack_wait = Duration::from_secs(5);
+            c.max_wait = Duration::from_secs(5);
+        });
+        let config = JetStreamConsumerConfig {
+            ack_wait: Duration::from_secs(2),
+            max_wait: Duration::from_secs(1),
+            ..JetStreamConsumerConfig::new("EVENTS", "billing")
+        };
+        config.validate().unwrap();
         reject(|c| c.error_backoff = Duration::ZERO);
         reject(|c| c.durable = "bad.name".into());
         reject(|c| c.filter_subject = Some("events.>.x".into()));
