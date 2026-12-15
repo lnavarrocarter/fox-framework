@@ -32,9 +32,9 @@ person — or a tool — can verify what it does.
 
 Every API, error, contract and page of documentation must be readable **and
 verifiable** by a person and by a model. Read the [vision](vision.md) for what
-that means today and what is planned in the H13 milestone: `llms.txt`,
-`fox inspect --json`, fixable diagnostics, an MCP server, safe generators and
-a benchmark to measure the result.
+that means today, including [`llms.txt`](llms.md) for models, and what is
+planned in the H13 milestone: `fox inspect --json`, fixable diagnostics, an
+MCP server, safe generators and a benchmark to measure the result.
 
 ## What is in the beta
 

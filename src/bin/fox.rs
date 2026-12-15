@@ -100,6 +100,10 @@ fn run() -> Result<(), Box<dyn Error>> {
         include_str!("../../examples/hello.rs"),
     )?;
     fs::write(directory.join(".gitignore"), "/target/\n")?;
+    fs::write(
+        directory.join("AGENTS.md"),
+        include_str!("../scaffold/AGENTS.md"),
+    )?;
     println!(
         "Created {}. Run: cd {} && cargo run",
         directory.display(),

@@ -48,6 +48,12 @@ full built Git SHA. Reading requires no JavaScript, WASM or Node service; the
 browser playground remains a separate fixed demo and does not imply native
 mobile support.
 
+`scripts/llms.py` also writes `/llms.txt` and `/llms-full.txt` as public assets,
+from the English guides in the order, sections and statuses of the reviewed
+catalog `website/llms.json`. Every English guide is listed there or excluded
+with a reason; otherwise preparation fails. Links in both files are absolute
+URLs under the catalog's `base_url`. See `docs/en/llms.md`.
+
 Repeated preparation preserves `dist` and updates only files listed, with
 matching hashes, in `.fox-website-files.json`. Unknown conflicting files,
 modified generated inputs, missing inventoried inputs, symlinks and escaping

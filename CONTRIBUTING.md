@@ -4,6 +4,9 @@ Fox 2 is a Rust beta. Read `docs/migration.md` before proposing a port
 of a retired 1.x feature. Acceptance criteria live in `.dev/tasks/` and GitHub
 issues; old task-completion percentages are not evidence for this version.
 
+Coding agents (and people who want the short version) start with
+[AGENTS.md](AGENTS.md): setup, verify commands, conventions and safety rules.
+
 Use the toolchain pinned in `rust-toolchain.toml`. No Node.js or npm is required.
 Run the validation commands in the README before opening a PR. Integration tests
 bind loopback port zero and the CLI test compiles a generated project offline

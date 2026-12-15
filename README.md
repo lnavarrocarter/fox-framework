@@ -20,8 +20,12 @@ model.
 Read the [vision](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/vision.md)
 ([español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/vision.md))
 and the planned [H13: AI + human](https://github.com/lnavarrocarter/fox-framework/milestone/13)
-work: `llms.txt`, `fox inspect --json`, fixable diagnostics, an MCP server, safe
-generators and a benchmark that measures the result.
+work: `fox inspect --json`, fixable diagnostics, an MCP server, safe generators
+and a benchmark that measures the result. Models can read the guides as
+[`llms.txt`](https://lnavarrocarter.github.io/fox-framework/llms.txt) and
+[`llms-full.txt`](https://lnavarrocarter.github.io/fox-framework/llms-full.txt);
+coding agents working on Fox start with
+[`AGENTS.md`](https://github.com/lnavarrocarter/fox-framework/blob/main/AGENTS.md).
 
 ## Status
 

@@ -55,15 +55,16 @@ Esto existe en la beta de Rust (ver las [notas de versión](release-notes.md)):
   ([agentes](agents.md)).
 - **Documentación bilingüe y comprobada.** Cada guía existe en español e
   inglés, y el CI comprueba los pares y los enlaces locales.
+- **Documentación para modelos.** `llms.txt` y `llms-full.txt` se generan
+  desde estas guías, con un estado para cada una, y `AGENTS.md` explica a los
+  agentes de programación cómo construir y verificar Fox y los proyectos de
+  `fox new` ([documentación legible por modelos](llms.md), [#143](https://github.com/lnavarrocarter/fox-framework/issues/143)).
 
 ## Lo planificado (H13: IA + humano)
 
 Se sigue en el [hito H13](https://github.com/lnavarrocarter/fox-framework/milestone/13).
-Nada de esto está implementado todavía:
+Nada de lo siguiente está implementado todavía:
 
-- [#143](https://github.com/lnavarrocarter/fox-framework/issues/143):
-  `llms.txt` / `llms-full.txt` generados desde estas guías, y un `AGENTS.md`
-  en el repositorio y en cada proyecto creado con `fox new`.
 - [#144](https://github.com/lnavarrocarter/fox-framework/issues/144):
   `fox inspect --json`, la aplicación descrita como datos (rutas, middleware,
   plugins, esquema de configuración, salud, OpenAPI).

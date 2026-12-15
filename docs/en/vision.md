@@ -51,15 +51,16 @@ These exist in the Rust beta (see the [release notes](release-notes.md)):
   budgets and an approval hook ([agents](agents.md)).
 - **Bilingual, checked documentation.** Every guide exists in Spanish and
   English, and CI checks pairs and local links.
+- **Docs for models.** `llms.txt` and `llms-full.txt` are generated from
+  these guides, with a status for each, and `AGENTS.md` tells coding agents
+  how to build and verify Fox and `fox new` projects
+  ([machine-readable docs](llms.md), [#143](https://github.com/lnavarrocarter/fox-framework/issues/143)).
 
 ## What is planned (H13: AI + human)
 
 Tracked in the [H13 milestone](https://github.com/lnavarrocarter/fox-framework/milestone/13).
-None of this is implemented yet:
+None of the following is implemented yet:
 
-- [#143](https://github.com/lnavarrocarter/fox-framework/issues/143):
-  `llms.txt` / `llms-full.txt` generated from these guides, and an `AGENTS.md`
-  in the repository and in every `fox new` project.
 - [#144](https://github.com/lnavarrocarter/fox-framework/issues/144):
   `fox inspect --json`, the application described as data (routes,
   middleware, plugins, configuration schema, health, OpenAPI).

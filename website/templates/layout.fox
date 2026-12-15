@@ -16,6 +16,8 @@ Input::logo_url: string = () => data.logo_url;
 Input::favicon_url: string = () => data.favicon_url;
 Input::favicon_png_url: string = () => data.favicon_png_url;
 Input::main_class: string = () => data.main_class;
+Input::llms_url: string = () => data.llms_url;
+Input::llms_full_url: string = () => data.llms_full_url;
 Slot::body: flow;
 <!doctype html>
 <html lang="$language">
@@ -29,6 +31,7 @@ Slot::body: flow;
 <link rel="icon" type="image/svg+xml" href="$favicon_url">
 <link rel="icon" type="image/png" sizes="32x32" href="$favicon_png_url">
 <link rel="alternate" hreflang="$alternate_language" href="$alternate_url">
+<link rel="alternate" type="text/plain" title="llms.txt" href="$llms_url">
 </head>
 <body>
 <a class="skip-link" href="#main-content">$skip_label</a>
@@ -39,6 +42,6 @@ Slot::body: flow;
 <a class="language-switch" href="$alternate_url" lang="$alternate_language" hreflang="$alternate_language">$alternate_label</a>
 </nav></div></header>
 <main id="main-content" class="$main_class" tabindex="-1"><fox:slot name="body"></fox:slot></main>
-<footer class="site-footer"><div><strong>Fox Framework</strong><p>$status</p><p>$generator</p></div><a href="$source_url">GitHub</a></footer>
+<footer class="site-footer"><div><strong>Fox Framework</strong><p>$status</p><p>$generator</p></div><p class="footer-links"><a href="$source_url">GitHub</a> · <a href="$llms_url" type="text/plain">llms.txt</a> · <a href="$llms_full_url" type="text/plain">llms-full.txt</a></p></footer>
 </body>
 </html>

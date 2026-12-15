@@ -10,6 +10,15 @@
   `unsupported_html_element`. Customizable-select browsers keep that content
   and older ones drop it, so the rendered tree would differ by browser.
 - CI uses `actions/checkout@v7`.
+- Machine-readable docs ([#143](https://github.com/lnavarrocarter/fox-framework/issues/143)):
+  the website build generates `llms.txt` and `llms-full.txt` at the site root
+  from the English guides, in the order and with the statuses set in
+  `website/llms.json`, and every page links to them in its footer.
+  `verify_website.py` checks that their links resolve and that
+  `llms-full.txt` stays under 400 KiB. A root `AGENTS.md` lists the setup,
+  verify commands, conventions and safety rules for agents changing Fox, and
+  `fox new` writes an `AGENTS.md` for agents building the app. New guide:
+  `docs/{en,es}/llms.md`.
 - The documentation site root shows the English landing page (hero, buttons
   and feature cards) instead of a list of links; its language switch opens
   the Spanish landing.
