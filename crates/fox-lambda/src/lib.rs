@@ -109,8 +109,12 @@ pub struct LambdaConfig {
     pub deadline_margin: Duration,
     /// Time [`FoxLambda::run`] gives the app's plugins to start, in total,
     /// during Lambda's init phase (each plugin is also bounded by its own
-    /// `Plugin::start_timeout`). Defaults to 8 seconds, under Lambda's
-    /// 10-second init limit; between 1 ms and 15 minutes.
+    /// `Plugin::start_timeout`). If a start fails, rolling back the plugins
+    /// already started may take up to [`LambdaConfig::shutdown_timeout`]
+    /// more, so init takes at most `start_timeout + shutdown_timeout`.
+    /// Defaults to 8 seconds (8.3 s in total with the default shutdown
+    /// timeout, under Lambda's 10-second init limit); between 1 ms and
+    /// 15 minutes.
     pub start_timeout: Duration,
     /// Time the app's plugins get to shut down after Lambda sends `SIGTERM`.
     /// Lambda allows the whole shutdown phase at most 2 seconds (500 ms when
@@ -309,7 +313,8 @@ impl FoxLambda {
     }
 
     /// Start the app's plugins in order, within
-    /// [`LambdaConfig::start_timeout`]. [`FoxLambda::run`] calls it before
+    /// [`LambdaConfig::start_timeout`] (plus up to
+    /// [`LambdaConfig::shutdown_timeout`] to roll back after a failure). [`FoxLambda::run`] calls it before
     /// polling for events; call it yourself before [`FoxLambda::handle`] when
     /// you drive events another way. Until plugins have started, an app with
     /// plugins answers every request with 503. Does nothing (and succeeds)
@@ -320,7 +325,7 @@ impl FoxLambda {
         }
         let deadline = Instant::now() + self.config.start_timeout;
         self.dispatcher
-            .start_until(deadline)
+            .start_until(deadline, deadline + self.config.shutdown_timeout)
             .await
             .map_err(LambdaError::Plugin)
     }

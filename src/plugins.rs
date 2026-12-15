@@ -713,14 +713,30 @@ impl Entry {
     }
 }
 
+// Lifecycle phases of the registry as a whole. Transitions:
+//
+//   IDLE --start--> STARTING --ok--> RUNNING --shutdown--> STOPPING --> STOPPED
+//   IDLE --shutdown--> STOPPED            STARTING --failure/cancel--> STOPPED
+//   STARTING or STOPPING --future dropped--> ABORTED --shutdown--> STOPPING
+//
+// STARTING and STOPPING are held by one future at a time, through a
+// `PhaseGuard`; if that future is dropped the phase becomes ABORTED, so a
+// later shutdown retries whatever is still running or half-stopped.
 const IDLE: u8 = 0;
 const STARTING: u8 = 1;
 const RUNNING: u8 = 2;
 const STOPPING: u8 = 3;
 const STOPPED: u8 = 4;
-/// A start future was dropped before it finished: some plugins may be
-/// running, requests are refused and shutdown stops whatever runs.
 const ABORTED: u8 = 5;
+
+/// Deadlines for a bounded start ([`Dispatcher::start_until`](crate::Dispatcher::start_until)).
+#[derive(Clone, Copy)]
+pub(crate) struct StartLimits {
+    /// Every plugin must have started by then.
+    pub(crate) start: Instant,
+    /// A rollback after a failed start must have finished by then.
+    pub(crate) rollback: Instant,
+}
 
 /// The plugins of one app, their services and their lifecycle.
 pub(crate) struct Registry {
@@ -731,11 +747,11 @@ pub(crate) struct Registry {
     /// Whether the application called `App::telemetry`; its hook always wins.
     pub(crate) app_telemetry: bool,
     phase: watch::Sender<u8>,
-    /// Set by a shutdown that arrives while plugins are starting; start
-    /// stops early and rolls back before this deadline.
+    /// Earliest deadline any shutdown asked for. A start in progress stops
+    /// early, and every plugin shutdown (including a rollback) ends by it.
     shutdown_request: watch::Sender<Option<Instant>>,
-    /// Plugins whose shutdown timed out or panicked during the last rollback.
-    rollback_incomplete: Mutex<Vec<&'static str>>,
+    /// Plugins whose shutdown timed out or panicked.
+    incomplete: Mutex<Vec<&'static str>>,
 }
 
 impl Default for Registry {
@@ -747,18 +763,28 @@ impl Default for Registry {
             app_telemetry: false,
             phase: watch::channel(IDLE).0,
             shutdown_request: watch::channel(None).0,
-            rollback_incomplete: Mutex::default(),
+            incomplete: Mutex::default(),
         }
     }
 }
 
-/// Marks the start as aborted if its future is dropped before it finished.
-struct StartGuard<'a> {
+/// Owns a `STARTING` or `STOPPING` phase. Dropped without [`PhaseGuard::finish`]
+/// (its future was cancelled), it moves the registry to `ABORTED`: a plugin
+/// whose start was interrupted is `Failed`, and plugins left `Stopping` are
+/// retried by the next shutdown.
+struct PhaseGuard<'a> {
     registry: &'a Registry,
     finished: bool,
 }
 
-impl Drop for StartGuard<'_> {
+impl PhaseGuard<'_> {
+    fn finish(mut self, phase: u8) {
+        self.finished = true;
+        self.registry.phase.send_replace(phase);
+    }
+}
+
+impl Drop for PhaseGuard<'_> {
     fn drop(&mut self) {
         if self.finished {
             return;
@@ -770,7 +796,7 @@ impl Drop for StartGuard<'_> {
         }
         self.registry.phase.send_replace(ABORTED);
         tracing::error!(
-            "plugin start was cancelled before it finished; requests are refused and plugins already started run until shutdown"
+            "a plugin start or shutdown was cancelled before it finished; requests are refused and the next shutdown stops what still runs"
         );
     }
 }
@@ -838,10 +864,9 @@ impl Registry {
         !self.entries.is_empty()
     }
 
-    /// Whether plugins may need a shutdown: started (fully or partly) and
-    /// not stopped yet.
+    /// Whether some plugin may still be running or half-stopped.
     pub(crate) fn needs_shutdown(&self) -> bool {
-        matches!(self.phase(), STARTING | RUNNING | ABORTED)
+        matches!(self.phase(), STARTING | RUNNING | STOPPING | ABORTED)
     }
 
     /// Whether requests may be dispatched: no plugins, or all running.
@@ -882,34 +907,47 @@ impl Registry {
         }
     }
 
+    /// Record a shutdown deadline; the earliest one wins.
+    fn request_shutdown(&self, deadline: Instant) {
+        self.shutdown_request.send_modify(|requested| {
+            *requested = Some(requested.map_or(deadline, |earlier| earlier.min(deadline)));
+        });
+    }
+
     /// Start every plugin in order, each before its own start timeout and
-    /// before `limit`, if given. On failure, shut down those already started
-    /// (in reverse, within `rollback_timeout`) and return the error. A
-    /// shutdown requested meanwhile cancels the plugin being started and
-    /// rolls back the others before the shutdown's deadline.
+    /// before `limits.start`, if given. On failure, shut down those already
+    /// started in reverse, before `limits.rollback` (or `rollback_timeout`
+    /// from the failure), and return the error. A shutdown requested
+    /// meanwhile cancels the plugin being started and rolls back the others.
     pub(crate) async fn start(
         &self,
         rollback_timeout: Duration,
-        limit: Option<Instant>,
+        limits: Option<StartLimits>,
     ) -> Result<(), PluginError> {
         if !self.transition(IDLE, STARTING) {
             return Err(PluginError::without_plugin(PluginErrorKind::AlreadyStarted));
         }
-        let mut guard = StartGuard {
+        let guard = PhaseGuard {
             registry: self,
             finished: false,
+        };
+        let rollback_deadline = || {
+            limits.map_or_else(
+                || Instant::now() + rollback_timeout,
+                |limits| limits.rollback,
+            )
         };
         let mut requested = self.shutdown_request.subscribe();
         let runtime = tokio::runtime::Handle::current();
         for (index, entry) in self.entries.iter().enumerate() {
             if requested.borrow().is_some() {
-                return self.cancel_start(index, &mut guard).await;
+                return self.cancel_start(index, rollback_deadline(), guard).await;
             }
             entry.set_state(PluginState::Starting);
             let begun = Instant::now();
             let mut deadline = begun + entry.start_timeout;
-            if let Some(limit) = limit {
-                deadline = deadline.min(limit);
+            if let Some(limits) = limits {
+                deadline = deadline.min(limits.start);
             }
             let context = StartContext {
                 plugin: entry.name,
@@ -931,7 +969,7 @@ impl Registry {
             let error = match started {
                 Started::ShutdownRequested => {
                     entry.set_state(PluginState::Stopped);
-                    return self.cancel_start(index, &mut guard).await;
+                    return self.cancel_start(index, rollback_deadline(), guard).await;
                 }
                 Started::Done(Ok(Ok(Ok(())))) => {
                     entry.set_state(PluginState::Running);
@@ -951,49 +989,37 @@ impl Registry {
             };
             entry.set_state(PluginState::Failed);
             tracing::error!(plugin = entry.name, %error, "plugin start failed; rolling back");
-            let deadline = (*requested.borrow()).unwrap_or(Instant::now() + rollback_timeout);
-            self.roll_back(index, deadline, &mut guard).await;
+            self.stop(&self.entries[..index], rollback_deadline()).await;
+            guard.finish(STOPPED);
             return Err(error);
         }
-        guard.finished = true;
-        self.phase.send_replace(RUNNING);
+        guard.finish(RUNNING);
         Ok(())
     }
 
     async fn cancel_start(
         &self,
         started: usize,
-        guard: &mut StartGuard<'_>,
+        deadline: Instant,
+        guard: PhaseGuard<'_>,
     ) -> Result<(), PluginError> {
         tracing::info!("shutdown requested while plugins were starting; rolling back");
-        let deadline = (*self.shutdown_request.borrow()).unwrap_or_else(Instant::now);
-        self.roll_back(started, deadline, guard).await;
+        self.stop(&self.entries[..started], deadline).await;
+        guard.finish(STOPPED);
         Err(PluginError::without_plugin(PluginErrorKind::StartCancelled))
     }
 
-    /// Stop the first `started` entries in reverse and end in `STOPPED`.
-    async fn roll_back(&self, started: usize, deadline: Instant, guard: &mut StartGuard<'_>) {
-        let incomplete = stop(&self.entries[..started], deadline).await;
-        if !incomplete.is_empty() {
-            tracing::warn!(plugins = ?incomplete, "rollback shutdown incomplete");
-        }
-        *self
-            .rollback_incomplete
-            .lock()
-            .expect("plugin rollback poisoned") = incomplete;
-        guard.finished = true;
-        self.phase.send_replace(STOPPED);
-    }
-
-    /// Shut down every running plugin in reverse order before `deadline`.
+    /// Shut down every running plugin in reverse order before `deadline`,
+    /// and return by then.
     ///
-    /// While plugins are starting, the start is asked to stop and roll back
-    /// before `deadline`, and this waits for it. Before any start, the
-    /// registry is closed so a later start fails. A concurrent shutdown waits
-    /// for the first one. It only returns `Ok` once no plugin runs.
+    /// While plugins are starting, the start is asked to stop and roll back,
+    /// and this waits for it. Before any start, the registry is closed so a
+    /// later start fails. While another shutdown runs, it is asked to finish
+    /// by this deadline too. Returns `Ok` only when no plugin is left running
+    /// or stopping and every shutdown finished cleanly.
     pub(crate) async fn shutdown(&self, deadline: Instant) -> Result<(), PluginError> {
+        self.request_shutdown(deadline);
         let mut phase = self.phase.subscribe();
-        let mut waited_for_start = false;
         loop {
             let current = *phase.borrow_and_update();
             match current {
@@ -1002,94 +1028,122 @@ impl Registry {
                         return Ok(());
                     }
                 }
-                STARTING => {
-                    self.shutdown_request.send_replace(Some(deadline));
-                    waited_for_start = true;
-                    let _ = phase.wait_for(|phase| *phase != STARTING).await;
-                }
                 RUNNING | ABORTED => {
                     if self.transition(current, STOPPING) {
-                        let incomplete = stop(&self.entries, deadline).await;
-                        self.phase.send_replace(STOPPED);
-                        return incomplete_result(incomplete);
+                        let guard = PhaseGuard {
+                            registry: self,
+                            finished: false,
+                        };
+                        self.stop(&self.entries, deadline).await;
+                        guard.finish(STOPPED);
+                        return self.outcome();
                     }
                 }
-                STOPPING => {
-                    let _ = phase.wait_for(|phase| *phase != STOPPING).await;
-                }
-                _ => {
-                    if !waited_for_start {
-                        return Ok(());
+                STARTING | STOPPING => {
+                    let changed = tokio::time::timeout_at(
+                        tokio::time::Instant::from_std(deadline),
+                        phase.wait_for(|phase| *phase != current),
+                    )
+                    .await;
+                    if changed.is_err() {
+                        return self.outcome();
                     }
-                    let incomplete = self
-                        .rollback_incomplete
-                        .lock()
-                        .expect("plugin rollback poisoned")
-                        .clone();
-                    return incomplete_result(incomplete);
                 }
+                _ => return self.outcome(),
             }
         }
     }
-}
 
-fn incomplete_result(incomplete: Vec<&'static str>) -> Result<(), PluginError> {
-    if incomplete.is_empty() {
-        Ok(())
-    } else {
-        Err(PluginError::without_plugin(
-            PluginErrorKind::ShutdownIncomplete {
-                plugins: incomplete.into_iter().map(str::to_owned).collect(),
-            },
-        ))
-    }
-}
-
-/// Shut down the running entries in reverse order. Every one is called, even
-/// after the deadline (it is then polled once and cancelled). Returns the
-/// names of those that timed out or panicked.
-async fn stop(entries: &[Entry], deadline: Instant) -> Vec<&'static str> {
-    let mut incomplete = Vec::new();
-    for entry in entries.iter().rev() {
-        if entry.state() != PluginState::Running {
-            continue;
-        }
-        entry.set_state(PluginState::Stopping);
-        let context = ShutdownContext {
-            plugin: entry.name,
-            deadline,
-        };
-        // Called inside the polled future, so a panic while building the
-        // plugin's future is caught too.
-        let shutdown = async { entry.plugin.shutdown(&context).await };
-        let stopped = tokio::time::timeout_at(
-            tokio::time::Instant::from_std(deadline),
-            crate::server::CatchPanic(Box::pin(shutdown)),
-        )
-        .await;
-        match stopped {
-            Ok(Ok(())) => {
-                entry.set_state(PluginState::Stopped);
-                tracing::info!(plugin = entry.name, "plugin stopped");
+    /// `Ok` if no plugin runs or is between states and every shutdown so far
+    /// finished cleanly; otherwise the plugins concerned.
+    fn outcome(&self) -> Result<(), PluginError> {
+        let mut plugins: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.state(),
+                    PluginState::Starting | PluginState::Running | PluginState::Stopping
+                )
+            })
+            .map(|entry| entry.name.to_owned())
+            .collect();
+        for name in self
+            .incomplete
+            .lock()
+            .expect("plugin shutdown poisoned")
+            .iter()
+        {
+            if !plugins.iter().any(|plugin| plugin == name) {
+                plugins.push((*name).to_owned());
             }
-            Ok(Err(())) => {
-                entry.set_state(PluginState::Failed);
-                tracing::error!(plugin = entry.name, "plugin shutdown panicked");
+        }
+        if plugins.is_empty() {
+            Ok(())
+        } else {
+            Err(PluginError::without_plugin(
+                PluginErrorKind::ShutdownIncomplete { plugins },
+            ))
+        }
+    }
+
+    /// Shut down the given entries in reverse order: those `Running`, and
+    /// those left `Stopping` by a cancelled shutdown (retried). Each must end
+    /// by the earlier of `deadline` and any requested shutdown deadline,
+    /// including one requested while this runs. Every entry is called, even
+    /// after the deadline (it is then polled once and cancelled). Plugins
+    /// that time out or panic end `Failed` and are recorded as incomplete.
+    async fn stop(&self, entries: &[Entry], deadline: Instant) {
+        let mut requested = self.shutdown_request.subscribe();
+        for entry in entries.iter().rev() {
+            if !matches!(entry.state(), PluginState::Running | PluginState::Stopping) {
+                continue;
+            }
+            entry.set_state(PluginState::Stopping);
+            let effective = |requested: Option<Instant>| {
+                requested.map_or(deadline, |requested| requested.min(deadline))
+            };
+            let context = ShutdownContext {
+                plugin: entry.name,
+                deadline: effective(*requested.borrow_and_update()),
+            };
+            // Called inside the polled future, so a panic while building the
+            // plugin's future is caught too.
+            let mut shutdown = crate::server::CatchPanic(Box::pin(async {
+                entry.plugin.shutdown(&context).await
+            }));
+            let stopped = loop {
+                let until = effective(*requested.borrow_and_update());
+                tokio::select! {
+                    biased;
+                    stopped = &mut shutdown => break Some(stopped),
+                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(until)) => break None,
+                    _ = requested.changed() => {}
+                }
+            };
+            let failure = match stopped {
+                Some(Ok(())) => {
+                    entry.set_state(PluginState::Stopped);
+                    tracing::info!(plugin = entry.name, "plugin stopped");
+                    continue;
+                }
+                Some(Err(())) => "plugin shutdown panicked",
+                None => "plugin shutdown exceeded the deadline",
+            };
+            entry.set_state(PluginState::Failed);
+            tracing::warn!(plugin = entry.name, failure);
+            let mut incomplete = self.incomplete.lock().expect("plugin shutdown poisoned");
+            if !incomplete.contains(&entry.name) {
                 incomplete.push(entry.name);
             }
-            Err(_) => {
-                entry.set_state(PluginState::Failed);
-                tracing::warn!(plugin = entry.name, "plugin shutdown exceeded the deadline");
-                incomplete.push(entry.name);
-            }
         }
     }
-    incomplete
 }
 
-/// Shuts plugins down if the server is dropped, or `serve_until` cancelled,
-/// while they still run: a bounded, best-effort shutdown spawned on the
-/// current Tokio runtime.
+/// Shuts plugins down if the app is dropped while they may still run: a
+/// `Server` dropped before `serve_until` finished, a cancelled `serve_until`,
+/// or a cancelled `App::bind` during start. The shutdown is bounded by
+/// `shutdown_timeout` and spawned on the current Tokio runtime.
 pub(crate) struct ShutdownGuard(pub(crate) Arc<App>);
 
 impl Drop for ShutdownGuard {
@@ -1105,7 +1159,7 @@ impl Drop for ShutdownGuard {
             return;
         };
         tracing::warn!(
-            "server dropped before serve_until finished; shutting plugins down in the background"
+            "server dropped before its plugins were shut down; shutting them down in the background"
         );
         let app = app.clone();
         runtime.spawn(async move {
@@ -1190,15 +1244,25 @@ impl crate::Dispatcher {
             .await
     }
 
-    /// Like [`Dispatcher::start`](crate::Dispatcher::start), but every plugin must also have started
-    /// by `deadline`; a plugin still starting then fails with
-    /// [`PluginErrorKind::StartTimeout`] (reporting the time it was given)
-    /// and the others are rolled back. Use it when the transport bounds
-    /// initialization, such as Lambda's init phase.
-    pub async fn start_until(&self, deadline: Instant) -> Result<(), PluginError> {
+    /// Like [`Dispatcher::start`](crate::Dispatcher::start), with explicit
+    /// deadlines, for transports that bound initialization, such as Lambda's
+    /// init phase. Every plugin must have started by `deadline`; a plugin
+    /// still starting then fails with [`PluginErrorKind::StartTimeout`]
+    /// (reporting the time it was given). After any failure, the rollback of
+    /// the plugins already started ends by `rollback_deadline`, so the whole
+    /// call returns by the later of the two deadlines.
+    pub async fn start_until(
+        &self,
+        deadline: Instant,
+        rollback_deadline: Instant,
+    ) -> Result<(), PluginError> {
+        let limits = crate::plugins::StartLimits {
+            start: deadline,
+            rollback: rollback_deadline,
+        };
         self.app
             .plugins
-            .start(self.app.config.shutdown_timeout, Some(deadline))
+            .start(self.app.config.shutdown_timeout, Some(limits))
             .await
     }
 
@@ -1211,15 +1275,18 @@ impl crate::Dispatcher {
     /// start then fails with [`PluginErrorKind::StartCancelled`]). Called
     /// before any start, it closes the app: a later start fails with
     /// [`PluginErrorKind::AlreadyStarted`]. Returns `Ok` only when no plugin
-    /// is left running.
+    /// is left running. It returns by its deadline: a plugin still stopping
+    /// then is reported in [`PluginErrorKind::ShutdownIncomplete`].
     pub async fn shutdown(&self) -> Result<(), PluginError> {
         self.shutdown_until(Instant::now() + self.app.config.shutdown_timeout)
             .await
     }
 
-    /// Like [`Dispatcher::shutdown`](crate::Dispatcher::shutdown), with an explicit deadline, for
-    /// transports that allow less time than `shutdown_timeout` (Lambda gives
-    /// a few hundred milliseconds after `SIGTERM`).
+    /// Like [`Dispatcher::shutdown`](crate::Dispatcher::shutdown), with an
+    /// explicit deadline, for transports that allow less time than
+    /// `shutdown_timeout` (Lambda gives a few hundred milliseconds after
+    /// `SIGTERM`). It returns by `deadline`, also when a start or another
+    /// shutdown is in progress: both are asked to finish by then.
     pub async fn shutdown_until(&self, deadline: Instant) -> Result<(), PluginError> {
         self.app.plugins.shutdown(deadline).await
     }

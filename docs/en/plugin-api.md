@@ -83,16 +83,21 @@ deadline is cancelled and reported in `ShutdownIncomplete`, and
 `serve_until` then returns `TimedOut`. Plugins stop after the connections
 drain, so in-flight requests can still use their services.
 
-If a `Server` is dropped, or its `serve_until` future is cancelled, while
-plugins run, a bounded best-effort shutdown (within `shutdown_timeout`) is
+If the `bind` future is cancelled while plugins start, or a `Server` is
+dropped, or its `serve_until` future is cancelled, while plugins run, a
+bounded best-effort shutdown (within `shutdown_timeout`) is
 spawned on the current Tokio runtime and a warning is logged. It cannot run
 once the runtime itself is shutting down, so await `serve_until`.
 
 A shutdown requested while plugins are still starting cancels the plugin
 being started, shuts down those already started before its deadline and makes
 the start fail with `StartCancelled`. A shutdown before any start closes the
-app, so a later start fails with `AlreadyStarted`. Shutdown only reports
-success once no plugin is running; a panic in `start` or `shutdown`, even
+app, so a later start fails with `AlreadyStarted`. A shutdown also makes a
+rollback or another shutdown in progress finish by its deadline, and it
+returns by that deadline, reporting plugins still stopping in
+`ShutdownIncomplete`. If a start or shutdown future is dropped midway, the app
+refuses requests and the next shutdown retries the plugins left running or
+half-stopped. Shutdown only reports success once no plugin is running; a panic in `start` or `shutdown`, even
 before the plugin's future exists, is caught like any other failure.
 
 ## Order and registration errors
@@ -142,8 +147,8 @@ transient factories: per-request state stays in the handler.
 stops plugins explicitly. With plugins registered, every request is answered
 with `503` until `Dispatcher::start` succeeds, and again after
 `Dispatcher::shutdown`. An app without plugins needs neither call.
-`start_until` and `shutdown_until` take an explicit deadline for transports
-that bound initialization or shutdown; `fox-lambda` uses them (see
+`start_until` (a start deadline and a rollback deadline) and `shutdown_until`
+take explicit deadlines for transports that bound initialization or shutdown; `fox-lambda` uses them (see
 [AWS Lambda](lambda.md#plugins)).
 
 ```rust,ignore

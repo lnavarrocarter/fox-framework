@@ -84,8 +84,9 @@ llegar el plazo se cancela y se informa en `ShutdownIncomplete`, y
 drenar las conexiones, así las peticiones en curso pueden seguir usando sus
 servicios.
 
-Si un `Server` se descarta, o se cancela su futuro `serve_until`, mientras los
-plugins están en marcha, se lanza en el runtime de Tokio actual un apagado
+Si se cancela el futuro de `bind` mientras arrancan los plugins, o un `Server`
+se descarta, o se cancela su futuro `serve_until`, mientras los plugins están
+en marcha, se lanza en el runtime de Tokio actual un apagado
 acotado de mejor esfuerzo (dentro de `shutdown_timeout`) y se registra un
 aviso. No puede ejecutarse si el propio runtime se está cerrando, así que
 espera a `serve_until`.
@@ -93,8 +94,13 @@ espera a `serve_until`.
 Un apagado pedido mientras los plugins aún arrancan cancela el plugin que se
 está arrancando, apaga los ya arrancados antes de su plazo y hace fallar el
 arranque con `StartCancelled`. Un apagado antes de arrancar cierra la app, así
-que un arranque posterior falla con `AlreadyStarted`. El apagado solo informa
-éxito cuando ya no queda ningún plugin en marcha; un pánico en `start` o
+que un arranque posterior falla con `AlreadyStarted`. Un apagado también hace
+que un rollback u otro apagado en curso terminen antes de su plazo, y vuelve
+dentro de ese plazo, informando en `ShutdownIncomplete` los plugins que aún se
+estén apagando. Si un futuro de arranque o de apagado se descarta a medias, la
+app rechaza peticiones y el siguiente apagado reintenta los plugins que quedaron
+en marcha o a medio apagar. El apagado solo informa éxito cuando ya no queda
+ningún plugin en marcha; un pánico en `start` o
 `shutdown`, incluso antes de que exista el futuro del plugin, se captura como
 cualquier otro fallo.
 
@@ -147,8 +153,8 @@ handler.
 arranca y apaga los plugins de forma explícita. Con plugins registrados, cada
 petición recibe `503` hasta que `Dispatcher::start` tiene éxito, y de nuevo
 tras `Dispatcher::shutdown`. Una app sin plugins no necesita ninguna de las
-dos llamadas. `start_until` y `shutdown_until` reciben un plazo explícito para
-transportes que acotan el arranque o el apagado; `fox-lambda` los usa (ver
+dos llamadas. `start_until` (un plazo de arranque y otro de rollback) y `shutdown_until`
+reciben plazos explícitos para transportes que acotan el arranque o el apagado; `fox-lambda` los usa (ver
 [AWS Lambda](lambda.md#plugins)).
 
 ```rust,ignore

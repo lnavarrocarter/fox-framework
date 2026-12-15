@@ -141,7 +141,9 @@ An app with [plugins](plugin-api.md) works unchanged. `FoxLambda::run` starts
 them in order during Lambda's init phase, before polling for the first event,
 within `LambdaConfig::start_timeout` in total (each plugin also keeps its own
 `Plugin::start_timeout`). If one fails, the plugins already started are shut
-down, the error is logged and `run` returns `LambdaError::Plugin` without
+down within `LambdaConfig::shutdown_timeout` more, so init takes at most
+`start_timeout + shutdown_timeout` (8.3 s by default, under Lambda's 10 s
+limit); the error is logged and `run` returns `LambdaError::Plugin` without
 polling: init fails loudly instead of answering 503. Call `FoxLambda::start`
 yourself if you drive events through `handle` instead of `run`; until plugins
 have started, every request gets 503.

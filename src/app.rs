@@ -233,23 +233,28 @@ impl App {
     /// [`PluginError`](crate::plugins::PluginError) is returned inside an
     /// [`io::Error`] (kind `Other`; use `get_ref` and `downcast_ref` to read it).
     ///
-    /// If the returned `Server` is dropped, or its `serve_until` future is
-    /// cancelled, before plugins were shut down, a bounded best-effort
+    /// If this future is cancelled while plugins start, or the returned
+    /// `Server` is dropped, or its `serve_until` future is cancelled, before
+    /// plugins were shut down, a bounded best-effort
     /// shutdown (within `shutdown_timeout`) is spawned on the current Tokio
     /// runtime and a warning is logged. It cannot run once the runtime
     /// itself is shutting down, so prefer awaiting `serve_until`.
     pub async fn bind(self) -> io::Result<Server> {
         let listener = TcpListener::bind(self.config.listen_addr).await?;
+        let app = Arc::new(self);
+        // Armed before plugins start, so a cancelled `bind` still shuts down
+        // the plugins that already started.
         #[cfg(feature = "plugins")]
-        self.plugins
-            .start(self.config.shutdown_timeout, None)
+        let guard = crate::plugins::ShutdownGuard(app.clone());
+        #[cfg(feature = "plugins")]
+        app.plugins
+            .start(app.config.shutdown_timeout, None)
             .await
             .map_err(io::Error::other)?;
-        let app = Arc::new(self);
         Ok(Server {
             listener,
             #[cfg(feature = "plugins")]
-            _plugin_guard: crate::plugins::ShutdownGuard(app.clone()),
+            _plugin_guard: guard,
             app,
         })
     }
