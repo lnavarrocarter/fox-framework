@@ -223,7 +223,7 @@ No se implementan proveedores, reparación autónoma ni publicación.
 El [MVP WASM](wasm.md) tiene preview sandbox con esquema fijo, no un servicio
 general de preview para autores ni app móvil nativa.
 [Composición](composition.md), [comandos de sitios](sites.md) y
-[adaptadores HTTP](http-adapters.md) están implementados en la rama H3/H4 sin fusionar.
+[adaptadores HTTP](http-adapters.md) están implementados (H3/H4).
 Siguen pendientes campañas largas, revisión independiente, aceptación móvil real y conformidad más amplia
 del lenguaje/HTML. Ejecutar estos vectores históricos no demuestra H2 completo
 ni preparación para producción.

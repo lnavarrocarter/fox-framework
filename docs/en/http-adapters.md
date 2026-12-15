@@ -2,7 +2,7 @@
 
 [Guide](index.md) | [Español](../es/http-adapters.md)
 
-Implemented, opt-in server APIs on the unmerged H3/H4 branch. Existing plain
+Implemented, opt-in server APIs from H3/H4. Existing plain
 routes, `Request::json` and default `server` behavior remain compatible.
 No model, database, authentication or deployment provider is invoked implicitly.
 

@@ -2,7 +2,7 @@
 
 [Guía](index.md) | [English](../en/http-adapters.md)
 
-APIs server implementadas y opt-in en la rama H3/H4 sin fusionar.
+APIs server implementadas y opt-in de H3/H4.
 Rutas ordinarias, `Request::json` y `server` por defecto conservan compatibilidad.
 No se invoca implícitamente ningún proveedor de IA, datos, autenticación o despliegue.
 

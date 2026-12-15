@@ -3,7 +3,7 @@
 [Guía](index.md) | [English](../en/examples.md)
 
 Estos ejemplos usan el código Rust experimental, no un release de crates.io
-ni la rama predeterminada TypeScript histórica. Sigue la
+ni el árbol TypeScript 1.x histórico. Sigue la
 [guía de preparación](getting-started.md) antes de ejecutarlos.
 
 ## HTTP: un servidor al que puedes llamar

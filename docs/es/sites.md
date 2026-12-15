@@ -2,7 +2,7 @@
 
 [Guía](index.md) | [English](../en/sites.md)
 
-Implementado en la rama H3/H4 sin fusionar, no publicado en crates.io. El host
+Implementado (H3/H4) y fusionado, no publicado en crates.io. El host
 usa el [motor compartido de composición](composition.md), no otro lenguaje.
 El feature `site` es explícito e incluye `server`. Core-only/WASM no incorpora
 dependencias del sistema de archivos.

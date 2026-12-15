@@ -45,9 +45,10 @@ inside a browser Worker. Mobile-device acceptance is still pending.
 
 ## What you can try today
 
-The unmerged Rust implementation branches contain an HTTP server/project CLI,
-an experimental typed template engine, HTML5 normalization and cooperative
-resource limits. Start with the [branch-aware setup guide](getting-started.md).
+The Rust beta on `main` contains an HTTP server/project CLI, an experimental
+typed template engine, HTML5 normalization and cooperative resource limits,
+plus the integration crates in the [release notes](release-notes.md).
+Start with the [setup guide](getting-started.md).
 The engine has [executable shared contracts](engine.md#executable-shared-contracts),
 not a complete language/HTML conformance or security certification.
 

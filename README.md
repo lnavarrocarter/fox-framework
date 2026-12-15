@@ -41,14 +41,12 @@ The documentation website remains a prototype, not approved for publication.
 ## Run from source
 
 Install Rust with rustup, then:
-Before this migration is merged, use the unmerged implementation branch, not
-the historical TypeScript `main`. `marketing` demonstrates shared content
+Use `main`; the historical TypeScript 1.x tree is preserved in Git. `marketing` demonstrates shared content
 contracts; `web_api` demonstrates actual HTTP rendering and validated JSON.
 
 ```sh
 git clone https://github.com/lnavarrocarter/fox-framework.git
 cd fox-framework
-git switch feat/h3-shared-composition
 cargo run --locked --example hello
 # In another terminal:
 curl http://127.0.0.1:3000/health

@@ -5,7 +5,7 @@
 The optional native `auth` feature implements the owner-selected H5 local-user,
 server-session and SQLite content adapter. It does not add authentication,
 password hashing, SQLite or operating-system dependencies to the core-only
-engine/WASM. This is an unmerged alpha, not a production-readiness or H7 claim.
+engine/WASM. It ships in the beta; this is not a production-readiness or H7 claim.
 There is no signup, OIDC, recovery, ORM, cloud adapter or automatic administrator.
 
 ## Configuration and trust

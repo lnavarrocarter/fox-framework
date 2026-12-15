@@ -12,14 +12,8 @@ git clone https://github.com/lnavarrocarter/fox-framework.git
 cd fox-framework
 ```
 
-Antes de fusionar los PRs apilados de Rust/website, usar la rama de la website,
-que incluye el motor y sus pruebas de conformidad:
-
-```sh
-git switch docs/bilingual-website
-```
-
-Después de fusionar esos PRs, usar `main`. No hay release Rust publicado. Luego:
+Usar `main`, que incluye el motor y sus pruebas de conformidad. No hay
+release Rust publicado en crates.io. Luego:
 
 ```sh
 cargo run --locked --example hello

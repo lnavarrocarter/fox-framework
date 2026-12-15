@@ -92,6 +92,6 @@ packages, documentation, reference applications, support policy, and evidence
 for the exact source/assets under review. Missing evidence is a failure or
 pending gate, never a success-shaped default.
 
-No stable version bump, merge, release, store submission, or deployment is
-authorized. New implementation PRs remain stacked on the unmerged H3/H4 work.
+No stable version bump, release, store submission, or deployment is
+authorized. The H3–H6 work this contract builds on is merged.
 Unported historical adapters remain documented as unported.

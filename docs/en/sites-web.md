@@ -4,7 +4,7 @@
 
 ## Status and boundaries
 
-**Owner-approved contract; implementation is available on the unmerged branch.**
+**Owner-approved contract; the implementation is merged.**
 See [composition](composition.md), [sites](sites.md), [HTTP](http-adapters.md)
 and [web controls](web-controls.md) for executable APIs and limitations.
 The owner approved this proposal with one change: the API reference must also

@@ -12,14 +12,8 @@ git clone https://github.com/lnavarrocarter/fox-framework.git
 cd fox-framework
 ```
 
-Before the stacked Rust/website PRs merge, use the website branch, which
-includes the engine and its conformance tests:
-
-```sh
-git switch docs/bilingual-website
-```
-
-After those PRs merge, use `main`. No Rust release is published. Then:
+Use `main`, which includes the engine and its conformance tests. No Rust
+release is published to crates.io. Then:
 
 ```sh
 cargo run --locked --example hello
