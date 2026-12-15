@@ -27,7 +27,7 @@ Slot::body: flow;
 <body>
 <a class="skip-link" href="#main-content">$skip_label</a>
 <header class="site-header"><div class="header-inner">
-<a class="brand" href="$home_url"><span class="brand-mark" aria-hidden="true">F</span>Fox<span class="brand-tag">Rust / alpha</span></a>
+<a class="brand" href="$home_url"><span class="brand-mark" aria-hidden="true">F</span>Fox<span class="brand-tag">Rust / beta</span></a>
 <nav aria-label="$nav_label">
 <fox:each items="data.links" as="link"><fox:component name="link" props='{"label":locals.link.label,"url":locals.link.url}'></fox:component></fox:each>
 <a class="language-switch" href="$alternate_url" lang="$alternate_language" hreflang="$alternate_language">$alternate_label</a>

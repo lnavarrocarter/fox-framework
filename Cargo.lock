@@ -1186,7 +1186,7 @@ dependencies = [
 
 [[package]]
 name = "fox-agents"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "jsonschema",
@@ -1199,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "fox-anthropic"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "serde_json",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "fox-chroma"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "fox-vectors",
@@ -1219,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "fox-deploy-example"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "fox-otel",
@@ -1233,7 +1233,7 @@ dependencies = [
 
 [[package]]
 name = "fox-dynamodb"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "aws-config",
  "aws-sdk-dynamodb",
@@ -1247,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "fox-events"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "fox-redis",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "fox-framework"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1294,7 +1294,7 @@ dependencies = [
 
 [[package]]
 name = "fox-github-models"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "serde_json",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "fox-lambda"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "fox-framework",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "fox-mongo"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "futures-util",
@@ -1330,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "fox-ollama"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "serde_json",
@@ -1340,7 +1340,7 @@ dependencies = [
 
 [[package]]
 name = "fox-otel"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "opentelemetry",
@@ -1357,7 +1357,7 @@ dependencies = [
 
 [[package]]
 name = "fox-pinecone"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "fox-vectors",
@@ -1367,7 +1367,7 @@ dependencies = [
 
 [[package]]
 name = "fox-qdrant"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "fox-vectors",
@@ -1378,7 +1378,7 @@ dependencies = [
 
 [[package]]
 name = "fox-redis"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "futures-util",
@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "fox-sql"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "fox-vectors",
@@ -1406,7 +1406,7 @@ dependencies = [
 
 [[package]]
 name = "fox-vectors"
-version = "2.0.0-alpha.1"
+version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "reqwest",

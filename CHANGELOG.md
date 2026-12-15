@@ -1,5 +1,116 @@
 # Changelog
 
+## 2.0.0-beta.1 - Operations, data, AI, events and deployment (unreleased)
+
+The beta completes the H8–H12 plan agreed after the alpha: the core gains
+operational contracts, and each integration ships as its own crate behind the
+[adapter contract](docs/en/adapters.md) (explicit validated config, redacted
+secrets, typed errors, spans without personal data, a health check and a
+graceful close). It is feature-complete for that plan, not a stable or
+production-ready release. See the [release notes](docs/en/release-notes.md).
+
+All crates share one version (`2.0.0-beta.1`) and depend on each other with
+exact `=` requirements. Nothing is published to crates.io.
+
+### Hardening (#119, closes #92)
+
+- The server survives `accept()` errors, handler and connection-task panics
+  (handler panics answer 500), and drains every connection before returning
+  the first shutdown error. New `ServerConfig::write_timeout` (30 s) frees
+  slots held by clients that do not read the response.
+- Router precedence is chosen only among routes for the requested method
+  (`HEAD` falls back to `GET`); `405` lists every method in `Allow`.
+- Template engine: compile memory has its own ceiling, `data` references are
+  charged only for the selected value, covariant arrays/maps are accepted, a
+  closed list of elements accepts dynamic `href`/`src`, and the new
+  `nested_interactive_content` diagnostic rejects nested `a`/`button`/`form`.
+- `fox site preview` accepts the same routes as `build`; the website publisher
+  is journaled. Auth runs Argon2 outside the lock and evicts the oldest
+  anonymous challenges (`AuthLimits::pending_challenges`). Empty or `null`
+  `tool_calls`/`function_call`/`refusal` count as absent in AI responses.
+
+### H8: operations (#103, #104, #105, #106)
+
+- ADR for the adapter crate layout and lockstep versioning (#120).
+- `health` feature: liveness and readiness endpoints, required and optional
+  checks, readiness that drops to 503 during shutdown.
+- `resilience` feature: timeouts, retries with backoff (only for idempotent
+  calls), circuit breakers and bulkheads.
+- `fox_framework::telemetry` request spans with HTTP semantic conventions and
+  no personal data; `fox-otel` exports traces and RED metrics, and optionally
+  logs, over OTLP/HTTP.
+
+### H9: data (#107, #108, #109)
+
+- `fox-sql`: PostgreSQL and MySQL/MariaDB over sqlx with pooling,
+  transactions, migrations on their own connection, health checks and a
+  breaker that counts only infrastructure failures.
+- `fox-redis`: cache, shared rate limiting, pub/sub and Redis Streams.
+- `fox-mongo` and `fox-dynamodb`: document repositories with optimistic
+  concurrency and bounded queries.
+
+### H10: models, agents and vectors (#110, #111, #112)
+
+- `models` feature: the provider-neutral `ChatModel` trait with tools,
+  streaming and typed `ModelError`; `ai` gains an OpenAI-compatible
+  `ChatClient` on a shared HTTP transport.
+- `fox-anthropic`, `fox-ollama` and `fox-github-models` (the Copilot option).
+- `fox-agents`: bounded tool loops with validated arguments, an approval hook,
+  step/token/time limits and cancellation of running tools at the deadline.
+- `fox-vectors` (contract, portable filters, in-memory store), `fox-qdrant`,
+  `fox-chroma`, `fox-pinecone`, and the `pgvector` feature of `fox-sql`.
+
+### H11: events and sockets (#113, #114)
+
+- `fox-events`: typed bus with retries and dead letters, a transactional
+  outbox over `fox-sql` with a leased relay (PostgreSQL, MySQL/MariaDB), and
+  Redis Streams consumer groups. Delivery is at least once.
+- `streaming` rooms: join/leave, broadcast, presence, bounded per-connection
+  queues, a join authorization hook and a `RoomBackplane` for several
+  instances (`fox-redis` feature `rooms`).
+
+### H12: deployment (#115, #116, #117, #118)
+
+- `fox_framework::shutdown_signal()` stops on `SIGTERM` or `SIGINT`, so
+  containers, pods and systemd services drain instead of being killed.
+- `deploy/`: a multi-stage Docker image and Compose stack (PostgreSQL, Redis,
+  OpenTelemetry collector), a Helm chart (Kubernetes 1.30+), a hardened
+  systemd unit with Caddy/nginx examples, and a Proxmox LXC recipe; CI builds
+  and checks all of them.
+- `App::into_dispatcher` runs requests through the normal pipeline without
+  sockets; `fox-lambda` uses it for API Gateway (REST and HTTP APIs) and
+  Function URLs, with a SAM template.
+
+### Breaking changes since 2.0.0-alpha.1
+
+- `ServerConfig` has a new public field `write_timeout`, and `AuthLimits` a
+  new field `pending_challenges`: struct literals need the field or
+  `..Default::default()`.
+- `fox_framework::ai::ConfigError` has a new variant `Header`; exhaustive
+  matches need a new arm.
+- Router behavior: with `POST /users/:id` registered, `POST /users/new` now
+  reaches that handler instead of answering 405.
+- The `ai` feature now also enables `models`, `resilience` and `health`.
+- Templates that used dynamic `href`/`src` outside the allowed elements,
+  `<base>`, `<embed>`, `<object>`, unreviewed `<link rel>` or nested
+  interactive content are now rejected at compile time.
+
+### Known limitations and deferred work
+
+- NATS for `fox-events` ([#129](https://github.com/lnavarrocarter/fox-framework/issues/129))
+  and Redis-backed auth sessions ([#124](https://github.com/lnavarrocarter/fox-framework/issues/124))
+  are not implemented.
+- `fox-lambda` buffers responses: no Lambda response streaming, ALB events or
+  API Gateway WebSocket APIs. SSE on Lambda returns once, at the end or at the
+  invocation deadline.
+- Cross-instance rooms deliver at most once; events published while Redis is
+  disconnected are lost. The bus used as an outbox publisher keeps events in
+  memory once handed off.
+- The LXC script has not run on a real Proxmox host, and the arm64 Lambda
+  build and `sam validate` were not exercised in CI.
+- No crates.io publication, benchmark, coverage, SLA or production-readiness
+  claim. TLS and HTTP/2 still belong to a reverse proxy.
+
 ## 2.0.0-alpha.1 - Rust replacement (unreleased)
 
 Breaking, intentionally reduced replacement of the TypeScript/Node.js

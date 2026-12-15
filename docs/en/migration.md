@@ -4,30 +4,32 @@
 
 ## Current replacement
 
-`2.0.0-alpha.1` is a reduced Rust replacement, not a feature-parity port or Node
-binding. Existing npm releases remain unchanged. The complete 1.x tree is
-preserved at `fd888a62bd762a986094cfb9b9ca9a216034a3c0`.
+`2.0.0-beta.1` is a Rust replacement, not a feature-parity port or Node
+binding. Since the alpha it recovers most 1.x integrations as separate crates
+(databases, Redis, model providers, agents, vectors, events, deployment); see the
+[release notes](release-notes.md). Existing npm releases remain unchanged. The
+complete 1.x tree is preserved at `fd888a62bd762a986094cfb9b9ca9a216034a3c0`.
 
-PR [#44](https://github.com/lnavarrocarter/fox-framework/pull/44) introduces the
-Rust replacement and remains a prerequisite while unmerged. Documentation
-does not merge it, publish a crate or close historical npm updates.
+PR [#44](https://github.com/lnavarrocarter/fox-framework/pull/44) introduced the
+Rust replacement and is merged. Documentation does not publish a crate or
+close historical npm updates.
 
 ## Capability matrix
 
-| Capability | Available in alpha | Future direction |
+| Capability | Available in beta | Future direction |
 | --- | --- | --- |
 | Independent factory, configuration, HTTP/1.1 router | Yes | H4 hardening/integration |
 | Async middleware, typed JSON/errors, HTTP limits/drain | Yes | H4 web/API controls |
-| Rust HTTP/site CLI | Yes on unmerged branch | [Confined site build/preview](sites.md) |
-| `.fox` parser, functions/helpers, HTML rendering | Experimental H2 branch | [Implemented subset](engine.md), no complete H2 claim |
+| Rust HTTP/site CLI | Yes | [Confined site build/preview](sites.md) |
+| `.fox` parser, functions/helpers, HTML rendering | Experimental (H2) | [Implemented subset](engine.md), no complete H2 claim |
 | Exported schema / render coherence | Directed H2 tests with independent draft 2020-12 validation | [Structural boundaries and semantic exclusions](engine.md) |
 | Engine fuzzing | [Bounded native smoke](fuzzing.md), isolated nightly tooling | Longer campaigns and broader targets pending; no certification |
-| Layouts, components, assets and site generation | Implemented, unmerged H3 | [Shared composition](composition.md), [sites](sites.md) |
+| Layouts, components, assets and site generation | Implemented (H3) | [Shared composition](composition.md), [sites](sites.md) |
 | HTTP validation, CORS, rate limiting, OpenAPI | Implemented, opt-in H4 | [Adapters](http-adapters.md), [controls](web-controls.md) |
 | Logging, traces and metrics | `http.request` span with OTel conventions and W3C context; the `fox-otel` crate exports traces, RED metrics and logs over OTLP/HTTP, with optional Prometheus | [Telemetry](telemetry.md), [scope and privacy](http-adapters.md) |
 | Authentication/authorization, database adapters | Optional `auth`: local sessions/roles and SQLite | [Permission-aware editor](auth.md); other identity/data adapters deferred |
 | Streaming/WebSockets | Optional `streaming`: bounded native transports, rooms with presence and a pluggable backplane (Redis in `fox-redis`) | [Wire/lifetime contract](realtime.md), [rooms](rooms.md) |
-| Health checks and readiness | Optional `health`: `/healthz`, `/readyz`, bounded checks and draining | [Health](health.md); resilience and OpenTelemetry in H8 |
+| Health checks and readiness | Optional `health`: `/healthz`, `/readyz`, bounded checks and draining | [Health](health.md), [resilience](resilience.md), [telemetry](telemetry.md) |
 | AI data generation | Optional `ai`: explicit compatible endpoint/model | [Validated data, not generated-source execution](ai.md) |
 | Resilience (retries, circuit breaker, bulkheads) | Optional `resilience`: composable policies without the server | [Policies and events](resilience.md); H9–H11 adapters |
 | PostgreSQL, MySQL/MariaDB | `fox-sql` crate: pooling, transactions, explicit migrations, health check | [SQL guide](sql.md); `auth` on PostgreSQL pending |
@@ -80,11 +82,11 @@ No JavaScript `Exec::` body is automatically translated or executed.
 see the current [implemented subset](engine.md), not only the H1 draft.
 
 Static and dynamic rendering must share that contract from the first engine.
-HTTP integration and site commands are implemented in the unmerged H4/H3 adapters.
+HTTP integration and site commands are implemented in the H4/H3 adapters.
 
 ## Release and maintenance
 
-The alpha is not published to crates.io; use local CLI dependencies. Historical
+The beta is not published to crates.io; use Git or local dependencies. Historical
 npm Dependabot PRs become obsolete when the replacement merges, not when this
 documentation is written. Keep unrelated GitHub Projects unchanged unless
 explicitly authorized. No throughput, coverage or production-readiness claim

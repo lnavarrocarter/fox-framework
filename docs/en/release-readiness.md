@@ -2,10 +2,19 @@
 
 [Guide](index.md) | [Español](../es/release-readiness.md)
 
-Fox remains `2.0.0-alpha.1`, unmerged and unpublished. H7 preparation does not
-authorize a stable version, merge, package publication, deployment or store
-submission. The first selected scope is the [mobile/H5/H6 contract](mobile-h5-h7.md),
-not compatibility with every historical 1.x adapter.
+Fox is at `2.0.0-beta.1`: merged on `main`, prepared but not yet tagged, and
+not published to crates.io. The beta completes the H8–H12 plan (see the
+[release notes](release-notes.md)); it does not authorize a stable version,
+package publication or store submission. The H7 stable gate keeps the
+[mobile/H5/H6 contract](mobile-h5-h7.md) as its first scope, not compatibility
+with every historical 1.x adapter.
+
+Still open and owner-gated for H7:
+[#81](https://github.com/lnavarrocarter/fox-framework/issues/81) (physical-device
+evidence), [#86](https://github.com/lnavarrocarter/fox-framework/issues/86)
+(release gates) and [#56](https://github.com/lnavarrocarter/fox-framework/issues/56)
+(the stable release). Plugins ([#55](https://github.com/lnavarrocarter/fox-framework/issues/55))
+and NATS ([#129](https://github.com/lnavarrocarter/fox-framework/issues/129)) remain deferred.
 
 ## Supported and deferred boundaries
 
@@ -13,14 +22,17 @@ The pinned Rust toolchain is the build/test baseline; core-only WASM is a
 separate target. Optional native `auth`, `streaming` and `ai` do not become
 capabilities of a template or the browser engine. SQLite is the first identity
 and data adapter; OpenAI-compatible typed data is the first model integration.
-Other providers/databases, autonomous tools, cache/events/plugins, TLS/HTTP2,
-native mobile widgets, stores and deployment remain outside this selected scope.
+Since the beta, separate crates add PostgreSQL/MySQL, Redis, MongoDB, DynamoDB,
+Anthropic/Ollama/GitHub Models, agents, vector stores, events and deployment
+templates under the [adapter contract](adapters.md); they are beta quality and
+outside the H7 stable evidence. Plugins, TLS/HTTP2, native mobile widgets and
+stores remain out of scope.
 
 No minimum iOS/Android/browser version or performance/SLA is promised before
 real evidence. Report actually tested versions, not an inferred support range.
 Read [mobile acceptance](mobile-acceptance.md), [auth](auth.md),
 [realtime](realtime.md), [AI](ai.md), and the [migration matrix](migration.md).
-Breaking alpha changes must be documented. Published stable maintenance windows
+Breaking beta changes must be documented in the changelog. Published stable maintenance windows
 and deprecation guarantees require a separate owner-approved release policy.
 
 ## Evidence gate

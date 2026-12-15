@@ -162,7 +162,7 @@ def page_chrome(source, root):
         f'<a class="skip-link" href="#main-content">{escape(skip)}</a>\n'
         '<header class="site-header"><div class="header-inner">'
         f'<a class="brand" href="{prefix}home.html"><span class="brand-mark" aria-hidden="true">F</span>'
-        'Fox<span class="brand-tag">Rust / alpha</span></a>'
+        'Fox<span class="brand-tag">Rust / beta</span></a>'
         f'<nav aria-label="{escape(navigation)}">{"".join(links)}'
         f'<a href="{prefix}../fox_framework/index.html">API</a>'
         f'<a class="language-switch" href="{alternate}" lang="{other}" hreflang="{other}">'

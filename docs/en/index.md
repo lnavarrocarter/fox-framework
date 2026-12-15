@@ -3,12 +3,14 @@
 [Home](home.md) | [Español](../es/index.md)
 
 Fox is becoming a Rust framework centered on `.fox` web documents, with static
-compilation and dynamic rendering planned from the first engine. The current
-HTTP alpha implements the server and project CLI. The H2 branch adds the
-[experimental engine](engine.md), without a release or complete H2 claim.
+compilation and dynamic rendering. Version `2.0.0-beta.1` (prepared, not yet
+tagged) adds operations, data, models and agents, vectors, events and
+deployment as separate crates; see the [release notes](release-notes.md).
+The [engine](engine.md) remains experimental, without a stable-release claim.
 
 ## Start here
 
+- [Release notes: 2.0.0-beta.1](release-notes.md)
 - [Getting started: available today](getting-started.md)
 - [Runnable examples and website build](examples.md)
 - [Experimental engine and AI authoring](engine.md)
@@ -59,7 +61,7 @@ Use it before the historical design references below.
 
 ## Reading status
 
-**Available** means implemented in the Rust alpha. **Approved direction** means
+**Available** means implemented in the Rust beta. **Approved direction** means
 an owner-approved design choice, not an implemented feature. **Proposed** means
 a draft detail requiring review before implementation. **Planned** means future
 work with no completion claim.

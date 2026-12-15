@@ -14,7 +14,7 @@ La feature solo depende de `tokio` y `tracing`. No requiere la feature
 servidor HTTP.
 
 ```toml
-fox-framework = { version = "2.0.0-alpha.1", default-features = false, features = ["resilience"] }
+fox-framework = { version = "2.0.0-beta.1", default-features = false, features = ["resilience"] }
 ```
 
 ## Composición

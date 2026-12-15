@@ -15,7 +15,7 @@ default = []
 default-chain = ["dep:aws-config"]
 
 [dependencies]
-fox-framework = { path = "../..", version = "=2.0.0-alpha.1", default-features = false, features = ["health", "resilience"] }
+fox-framework = { path = "../..", version = "=2.0.0-beta.1", default-features = false, features = ["health", "resilience"] }
 aws-config = { version = "1.14", default-features = false, features = ["rt-tokio", "default-https-client"], optional = true }
 aws-sdk-dynamodb = { version = "1.143", default-features = false, features = ["rt-tokio", "default-https-client"] }
 serde = "1"

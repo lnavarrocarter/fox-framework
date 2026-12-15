@@ -3,12 +3,15 @@
 [Inicio](home.md) | [English](../en/index.md)
 
 Fox evoluciona hacia un framework Rust centrado en documentos web `.fox`, con
-compilación estática y renderizado dinámico previstos desde el primer motor.
-La alpha HTTP implementa el servidor y CLI Rust. La rama H2 añade el
-[motor experimental](engine.md), sin release ni afirmación de H2 completo.
+compilación estática y renderizado dinámico.
+La versión `2.0.0-beta.1` (preparada, aún sin tag) añade operaciones, datos,
+modelos y agentes, vectores, eventos y despliegue como crates separados; ver
+las [notas de versión](release-notes.md). El [motor](engine.md) sigue siendo
+experimental, sin afirmación de versión estable.
 
 ## Comienza aquí
 
+- [Notas de versión: 2.0.0-beta.1](release-notes.md)
 - [Inicio rápido: disponible hoy](getting-started.md)
 - [Ejemplos ejecutables y build de la website](examples.md)
 - [Motor experimental y creación con IA](engine.md)
@@ -59,7 +62,7 @@ Leerla antes de las referencias históricas de diseño siguientes.
 
 ## Estados de lectura
 
-**Disponible** significa implementado en la alpha Rust. **Dirección aprobada**
+**Disponible** significa implementado en la beta Rust. **Dirección aprobada**
 significa una decisión de diseño aprobada, no una función implementada.
 **Propuesto** identifica detalles de un borrador que deben revisarse antes de
 implementarlos. **Planificado** identifica trabajo futuro, no terminado.

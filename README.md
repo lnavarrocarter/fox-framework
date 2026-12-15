@@ -1,17 +1,21 @@
 # Fox Framework
 
-Fox 2.0.0-alpha.1 is a **breaking, reduced Rust replacement** for the former
-TypeScript framework. It is not feature-compatible with Fox 1.x and has not
-been released to crates.io. The npm packages are not Rust bindings.
+Fox 2.0.0-beta.1 is a **breaking Rust replacement** for the former TypeScript
+framework. It is not feature-compatible with Fox 1.x and has not been released
+to crates.io. The npm packages are not Rust bindings. The beta adds health,
+resilience and telemetry, database/Redis/document-store adapters, model
+providers, agents, vector stores, events, socket rooms and deployment templates
+as separate crates; see the [release notes](docs/en/release-notes.md) and the
+[changelog](CHANGELOG.md). It is a beta, not a stable or production release.
 
 Fox owns its router, middleware pipeline and server lifecycle. Hyper supplies
 HTTP/1.1 protocol handling and Tokio supplies asynchronous I/O. No Axum, Actix
 or other HTTP application framework is used.
 
-The experimental H2 branch adds a typed `.fox` compiler and bounded HTML
+The experimental H2 engine adds a typed `.fox` compiler and bounded HTML
 renderer, with registered Rust helpers and JSON Schema export for AI authoring.
 Static, HTTP and WASM callers share typed bundle composition, lexical slots,
-ordered loops and one render budget. The unmerged H3/H4 implementation adds
+ordered loops and one render budget. The H3/H4 implementation adds
 confined static sites, a preview CLI, bounded HTTP rendering, typed JSON,
 explicit OpenAPI 3.1, CORS, peer quotas and transport observations.
 The pure evaluator invokes no models. Optional native H5/H6 adapters add a
@@ -24,9 +28,8 @@ through Fox. Python's standard library prepares trusted inputs; an isolated
 pinned nightly extracts public API metadata, not rustdoc HTML. No Node service
 is required. Publication and real-mobile acceptance remain separate gates.
 
-The `feat/wasm-mobile-mvp` branch adds a separate real-engine browser proof:
-compile `.fox` inside a WASM Worker, edit typed JSON and view sandboxed HTML.
-See the [WASM guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/wasm-mobile-mvp/docs/en/wasm.md). Desktop Chromium and a mobile-emulated
+A separate real-engine browser proof compiles `.fox` inside a WASM Worker,
+edits typed JSON and views sandboxed HTML. See the [WASM guide](docs/en/wasm.md). Desktop Chromium and a mobile-emulated
 viewport are checked, **not real Android/iOS devices or native bindings**.
 The documentation website remains a prototype, not approved for publication.
 
@@ -128,9 +131,11 @@ There is no `npx`, npm runtime, deployment command or controller generator.
 - Opt-in `ai`: configurable OpenAI-compatible generation of data validated
   against the same engine schema, with no automatic generated-source execution.
 
-Other historical identity/database/provider adapters, autonomous agents, vectors,
-caching, plugins, cloud deployment and the Next.js website are **not
-ported**. TLS and HTTP/2 remain outside this alpha. Put public deployments behind an
+Since the beta, separate crates cover PostgreSQL/MySQL, Redis, MongoDB,
+DynamoDB, Anthropic/Ollama/GitHub Models, agents, vector stores, events,
+deployment templates and AWS Lambda. Other historical identity adapters,
+plugins, NATS and the Next.js website are **not ported**. TLS and HTTP/2
+remain outside this beta. Put public deployments behind an
 appropriately configured TLS reverse proxy. Header middleware is not an
 authentication or CSRF system. No benchmark, coverage or production-readiness
 claims are made.
