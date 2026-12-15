@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 64" role="img" aria-labelledby="t">
+  <title id="t">Fox Framework</title>
+  <rect width="64" height="64" rx="15" fill="#f1ad79"/>
+  <path fill="#1b2b23" d="M11 11 L26 22 H38 L53 11 L51 33 L32 54 L13 33 Z"/>
+  <path fill="#f1ad79" d="M16 18 L23 23 L17 27 Z M48 18 L41 23 L47 27 Z"/>
+  <path fill="#fdf3e7" d="M21 35 L32 41 L43 35 L32 54 Z"/>
+  <path fill="#1b2b23" d="M29 47 H35 L32 51 Z"/>
+  <path fill="#f1ad79" d="M22 29 H29 L27 32 H22 Z M42 29 H35 L37 32 H42 Z"/>
+  <text x="80" y="40" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="34" font-weight="800" fill="#1b2b23">Fox</text>
+  <text x="150" y="40" font-family="Inter, 'Segoe UI', system-ui, sans-serif" font-size="20" font-weight="500" fill="#4c6a5a">Framework</text>
+</svg>

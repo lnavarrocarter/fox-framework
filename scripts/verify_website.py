@@ -83,6 +83,13 @@ def project_inputs(manifest_path):
     return manifest, output, public, documents, data
 
 
+def verify_static_svg(path, text):
+    """Published brand SVGs must stay inert: no scripts, handlers or references."""
+    if re.search(r"<\s*(script|foreignObject|iframe|use|image)\b|\son\w+\s*=|href\s*=|url\(",
+                 text, re.IGNORECASE):
+        website.fail(f"Published SVG contains active or external content: {path}")
+
+
 def verify_files(output, public):
     expected = {route.lstrip("/") for route in public}
     actual = set()
@@ -97,8 +104,11 @@ def verify_files(output, public):
         website.fail(f"Public file inventory differs: unexpected={sorted(unexpected)}, "
                      f"missing={sorted(missing)}")
     for path in expected:
-        if Path(path).suffix not in (".html", ".css"):
+        suffix = Path(path).suffix
+        if suffix not in (".html", ".css", ".svg", ".png"):
             website.fail(f"Website unexpectedly publishes a source/non-static file: {path}")
+        if suffix == ".svg":
+            verify_static_svg(path, (output / path).read_text(encoding="utf-8"))
     inventory = output / OUTPUT_INVENTORY
     if inventory.exists():
         value = json.loads(inventory.read_text(encoding="utf-8"))

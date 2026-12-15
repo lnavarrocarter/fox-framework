@@ -2,44 +2,101 @@
 
 [Guide](index.md) | [Español](../es/vision.md)
 
-## Product direction
+## Fox is for people and models
 
-Fox should make `.fox` documents the center of building websites in Rust,
-without depending on Node.js or another HTTP application framework. Recover
-the useful 1.x ecosystem progressively, rather than advertise unported features.
+Fox started as a framework to help people automate work and write code
+faster. Its direction now is to help **language models build software faster
+and more safely, with an understanding shared by humans and machines**: a
+person and a model should read the same code, contracts, errors and docs and
+reach the same conclusion about what the application does.
 
-The first usable website milestone is H3. The first stable release does not
-need every historical integration: H7 gates the agreed H3/H4 scope.
+That is not a feature list. It is the rule used to decide every design
+question.
 
-## Approved choices
+## The design rule
+
+> Every API, configuration, error, contract and page of documentation must be
+> readable **and verifiable** by a person and by a model.
+
+Readable means explicit and local: what a piece of code depends on, what it
+accepts and what it can do is written where it is used, not inferred from
+conventions, global state or the environment. Verifiable means a tool can
+check it — the compiler, a schema, a test, a validator — so neither the person
+nor the model has to trust a guess.
+
+When a choice makes Fox shorter to write but harder to check, Fox picks the
+checkable one.
+
+## What already follows the rule
+
+These exist in the Rust beta (see the [release notes](release-notes.md)):
+
+- **Explicit, validated configuration.** Every adapter takes a typed config
+  with `validate()` and never reads the environment by itself
+  ([adapter contract](adapters.md)). A model generating configuration gets a
+  precise error instead of a silent default.
+- **Bounded behaviour.** Request size, time, concurrency, render budgets,
+  retries and queues have explicit limits ([resources](resources.md),
+  [resilience](resilience.md)). Generated code cannot accidentally become
+  unbounded.
+- **Typed errors.** Failures are enums and typed values, not strings to parse
+  ([engine diagnostics](engine.md), [models](models.md)).
+- **Machine-readable contracts.** `.fox` templates export JSON Schema content
+  contracts ([engine](engine.md)); HTTP APIs export OpenAPI 3.1
+  ([HTTP adapters](http-adapters.md)); health is a structured report
+  ([health](health.md)).
+- **A clear AI boundary.** Models never run inside the template engine.
+  Generated data is validated against a schema before it is rendered
+  ([AI data](ai.md)); agents run tools only through validated arguments,
+  budgets and an approval hook ([agents](agents.md)).
+- **Bilingual, checked documentation.** Every guide exists in Spanish and
+  English, and CI checks pairs and local links.
+
+## What is planned (H13: AI + human)
+
+Tracked in the [H13 milestone](https://github.com/lnavarrocarter/fox-framework/milestone/13).
+None of this is implemented yet:
+
+- [#143](https://github.com/lnavarrocarter/fox-framework/issues/143):
+  `llms.txt` / `llms-full.txt` generated from these guides, and an `AGENTS.md`
+  in the repository and in every `fox new` project.
+- [#144](https://github.com/lnavarrocarter/fox-framework/issues/144):
+  `fox inspect --json`, the application described as data (routes,
+  middleware, plugins, configuration schema, health, OpenAPI).
+- [#145](https://github.com/lnavarrocarter/fox-framework/issues/145):
+  diagnostics built for fixing — stable error codes, spans and hints, and
+  `fox check --json`.
+- [#146](https://github.com/lnavarrocarter/fox-framework/issues/146):
+  `fox mcp`, an MCP server that gives coding agents inspect, check,
+  generators and documentation search.
+- [#147](https://github.com/lnavarrocarter/fox-framework/issues/147):
+  safe generators (`fox gen route|plugin|adapter`) whose output compiles and
+  ships with tests.
+- [#148](https://github.com/lnavarrocarter/fox-framework/issues/148):
+  a benchmark of real tasks solved by models with Fox, to measure "faster and
+  safer" instead of claiming it.
+
+The planned plugin system ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137)) follows the same rule: plugins are explicit,
+ordered and inspectable.
+
+## Approved technical choices
 
 - A Fox-owned router and middleware on Hyper/Tokio, without Axum or Actix.
-- `Input::` may declare a value or a pure computed value using limited
-  JavaScript-like arrow/return syntax and registered Rust helpers.
-- No full JavaScript evaluator or arbitrary host code inside `.fox`.
-- The first engine must support both static compilation and dynamic rendering.
-- Spanish and English documentation; code and public identifiers stay English.
-
-The [experimental H2 engine](engine.md) implements the first vertical slice,
-including machine-readable contracts for external AI content generation.
-No model provider, autonomous publishing or complete H2 conformance is claimed.
+- `.fox` documents with typed `Input::` declarations, pure computed values
+  and registered Rust helpers; no JavaScript evaluator or arbitrary host code
+  inside templates.
+- Static compilation and dynamic rendering share one engine and one set of
+  limits.
+- One crate per integration behind a common adapter contract.
+- Spanish and English documentation; code and public identifiers in English.
 
 ## Boundaries
 
-Static output should be deployable without a dynamic Fox server. Dynamic
-rendering must use the same reviewed language semantics with an explicit
-request-specific context. Browser JavaScript can be a separately authored
-asset; it is not JavaScript executed by the Rust template evaluator.
+Fox does not promise browser hydration, a frontend framework, plugin
+sandboxing, historical `.fox` compatibility or production readiness. The beta
+is not published on crates.io. Claims about speed, safety or model
+productivity need measured evidence first (#148); until then they are goals,
+not results.
 
-No promise of browser hydration, a frontend framework, plugin sandboxing,
-database/auth integration or historical `.fox` compatibility follows from
-these choices. Each needs a separate contract and implementation.
-
-## Completion evidence
-
-H1 delivers reviewed bilingual contracts. H2 delivers a conforming engine.
-H3 delivers a real generated site. H4 delivers integrated web/API examples.
-Passing HTTP tests alone does not demonstrate any of those template capabilities.
-Measured benchmarks and security reviews must precede relevant claims.
-
-See [roadmap](roadmap.md), [language](fox-language.md) and [security](security.md).
+See the [roadmap](roadmap.md), [language](fox-language.md),
+[security](security.md) and [press kit](press-kit.md).

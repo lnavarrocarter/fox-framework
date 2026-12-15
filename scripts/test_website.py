@@ -195,8 +195,9 @@ class WebsiteTests(unittest.TestCase):
         (self.root / "src/lib.rs").write_text("// Source fixture\n", encoding="utf-8")
         (self.root / "docs/site.css").write_text("body { margin: 0; }\n", encoding="utf-8")
         shutil.copytree(website.ROOT / "website/templates", self.root / "website/templates")
+        shutil.copytree(website.ROOT / "website/assets", self.root / "website/assets")
 
-    def test_project_contains_typed_data_explicit_modules_and_only_css_asset(self):
+    def test_project_contains_typed_data_explicit_modules_and_reviewed_assets(self):
         self.create_repository()
         manifest_path = website.prepare(self.root, self.metadata, "b" * 40)
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -205,7 +206,14 @@ class WebsiteTests(unittest.TestCase):
         self.assertIn("/es/index.html", routes)
         self.assertIn("/index.html", routes)
         self.assertIn("/website_fixture/struct.Exported.html", routes)
-        self.assertEqual(manifest["assets"], [{"source": "assets/site.css", "route": "/site.css"}])
+        self.assertEqual(manifest["assets"], [
+            {"source": "assets/site.css", "route": "/site.css"},
+            {"source": "assets/fox-mark.svg", "route": "/fox-mark.svg"},
+            {"source": "assets/favicon.svg", "route": "/favicon.svg"},
+            {"source": "assets/favicon-32.png", "route": "/favicon-32.png"},
+        ])
+        for asset in manifest["assets"][1:]:
+            self.assertTrue((manifest_path.parent / asset["source"]).is_file())
         self.assertEqual(manifest["records"]["Page"]["links"], {"type": "Link[]"})
         for page in manifest["pages"]:
             self.assertEqual(set(page["modules"]), {"content.fox"})
@@ -214,6 +222,9 @@ class WebsiteTests(unittest.TestCase):
         project = manifest_path.parent
         data = json.loads((project / page["data"]).read_text(encoding="utf-8"))
         self.assertEqual(data["css_url"], "../site.css")
+        self.assertEqual(data["logo_url"], "../fox-mark.svg")
+        self.assertEqual(data["favicon_url"], "../favicon.svg")
+        self.assertEqual(data["favicon_png_url"], "../favicon-32.png")
         self.assertEqual(data["alternate_url"], "../es/index.html")
         self.assertIn({"label": "API", "url": "../fox_framework/index.html"}, data["links"])
         self.assertNotIn("/main/", data["source_url"])
@@ -226,6 +237,16 @@ class WebsiteTests(unittest.TestCase):
         self.assertNotIn('<p class="eyebrow">', home)
         self.assertIn("Input::title: string;\n<p>$title</p>", home)
         self.assertFalse(list(project.rglob("*.html")))
+
+    def test_published_brand_svgs_are_inert(self):
+        for name in ("fox-mark.svg", "favicon.svg", "fox-logo.svg"):
+            verify_website.verify_static_svg(
+                name, (website.ROOT / "website/assets" / name).read_text(encoding="utf-8"))
+        for active in ('<svg><script>alert(1)</script></svg>', '<svg onload="x()"></svg>',
+                       '<svg><image href="https://example.test/a.png"/></svg>',
+                       '<svg><rect style="fill:url(#a)"/></svg>'):
+            with self.assertRaises(ValueError):
+                verify_website.verify_static_svg("bad.svg", active)
 
     def test_subpath_navigation_at_nested_api_and_guide_routes(self):
         for route in ("/en/reference/types.html", "/fox_framework/template/struct.Engine.html"):

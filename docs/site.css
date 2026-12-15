@@ -17,6 +17,7 @@ a:focus-visible { outline: 3px solid #b74820; outline-offset: 5px; border-radius
 .site-header { background: #1b2b23; color: #fff; border-bottom: 4px solid #e2894d; }
 .header-inner { max-width: 80rem; margin: auto; padding: 1.25rem 2rem; display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; }
 .brand { display: inline-flex; align-items: center; gap: .65rem; font-size: 1.5rem; font-weight: 850; text-decoration: none; }
+.brand-logo { display: block; width: 2.2rem; height: 2.2rem; }
 .brand-mark { display: inline-grid; place-items: center; width: 2.2rem; height: 2.2rem; border-radius: .6rem .6rem .2rem .6rem; color: #1b2b23; background: #f1ad79; }
 .brand-tag { color: #c5d0c8; font: 500 .75rem ui-monospace, monospace; }
 .site-header nav { display: flex; flex-wrap: wrap; gap: 1.25rem; align-items: center; }

@@ -1,5 +1,30 @@
 # Fox Framework
 
+**A Rust web framework that people and models understand the same way.**
+
+Fox started as a framework to help people automate work and write code faster.
+Its direction now is to help **language models build software faster and more
+safely**, with code, contracts and errors that humans and machines read the
+same way. One rule drives every design decision: each API, error, contract and
+page of documentation must be readable **and verifiable** by a person and by a
+model.
+
+- **Explicit by default:** typed configuration with `validate()`, no hidden
+  environment reads, typed errors.
+- **Bounded and checkable:** explicit limits on size, time, concurrency,
+  retries and render budgets; JSON Schema and OpenAPI 3.1 contracts.
+- **A clear AI boundary:** models never run inside the template engine;
+  generated data is validated before rendering, and agents act under budgets
+  and approval.
+
+Read the [vision](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/vision.md)
+([español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/vision.md))
+and the planned [H13: AI + human](https://github.com/lnavarrocarter/fox-framework/milestone/13)
+work: `llms.txt`, `fox inspect --json`, fixable diagnostics, an MCP server, safe
+generators and a benchmark that measures the result.
+
+## Status
+
 Fox 2.0.0-beta.1 is a **breaking Rust replacement** for the former TypeScript
 framework. It is not feature-compatible with Fox 1.x and has not been released
 to crates.io. The npm packages are not Rust bindings. The beta adds health,

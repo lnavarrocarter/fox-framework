@@ -12,6 +12,9 @@ Input::nav_label: string = () => data.nav_label;
 Input::status: string = () => data.status;
 Input::generator: string = () => data.generator;
 Input::source_url: string = () => data.source_url;
+Input::logo_url: string = () => data.logo_url;
+Input::favicon_url: string = () => data.favicon_url;
+Input::favicon_png_url: string = () => data.favicon_png_url;
 Slot::body: flow;
 <!doctype html>
 <html lang="$language">
@@ -22,12 +25,14 @@ Slot::body: flow;
 <meta name="description" content="$description">
 <title>$title</title>
 <link rel="stylesheet" href="$css_url">
+<link rel="icon" type="image/svg+xml" href="$favicon_url">
+<link rel="icon" type="image/png" sizes="32x32" href="$favicon_png_url">
 <link rel="alternate" hreflang="$alternate_language" href="$alternate_url">
 </head>
 <body>
 <a class="skip-link" href="#main-content">$skip_label</a>
 <header class="site-header"><div class="header-inner">
-<a class="brand" href="$home_url"><span class="brand-mark" aria-hidden="true">F</span>Fox<span class="brand-tag">Rust / beta</span></a>
+<a class="brand" href="$home_url"><img class="brand-logo" src="$logo_url" alt="" width="36" height="36">Fox<span class="brand-tag">Rust / beta</span></a>
 <nav aria-label="$nav_label">
 <fox:each items="data.links" as="link"><fox:component name="link" props='{"label":locals.link.label,"url":locals.link.url}'></fox:component></fox:each>
 <a class="language-switch" href="$alternate_url" lang="$alternate_language" hreflang="$alternate_language">$alternate_label</a>

@@ -80,6 +80,7 @@ class DocumentationTests(unittest.TestCase):
                     self.assertIn(prefix + "index.html", parser.links)
                     self.assertIn(prefix + "examples.html", parser.links)
                     self.assertIn(prefix + "../site.css", parser.links)
+                    self.assertIn(prefix + "../fox-mark.svg", parser.links)
                     self.assertIn(prefix + "../fox_framework/index.html", parser.links)
                     self.assertIn(prefix + f"../{other}/" + path.replace(".md", ".html"), parser.links)
                     self.assertIn('href="#main-content"', before)

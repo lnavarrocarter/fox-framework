@@ -27,7 +27,13 @@ JOURNAL = ".fox-website-files.pending.json"
 PAGE_FIELDS = (
     "title", "language", "description", "css_url", "home_url", "alternate_url",
     "alternate_language", "alternate_label", "skip_label", "nav_label", "status",
-    "generator", "source_url",
+    "generator", "source_url", "logo_url", "favicon_url", "favicon_png_url",
+)
+# Brand assets copied verbatim from website/assets: (source name, public route).
+BRAND_ASSETS = (
+    ("fox-mark.svg", "/fox-mark.svg"),
+    ("favicon.svg", "/favicon.svg"),
+    ("favicon-32.png", "/favicon-32.png"),
 )
 ROUTE_KINDS = {
     "struct": "struct", "enum": "enum", "union": "union", "trait": "trait",
@@ -949,14 +955,17 @@ def page_data(route, title, language, commit):
         "description": ("Documentación y referencia pública de Fox Framework."
                         if spanish else "Fox Framework documentation and public API reference."),
         "css_url": relative_url(route, "/site.css"),
+        "logo_url": relative_url(route, "/fox-mark.svg"),
+        "favicon_url": relative_url(route, "/favicon.svg"),
+        "favicon_png_url": relative_url(route, "/favicon-32.png"),
         "home_url": relative_url(route, f"/{language}/home.html"),
         "alternate_url": relative_url(route, alternate),
         "alternate_language": other,
         "alternate_label": "English" if spanish else "Español",
         "skip_label": "Saltar al contenido" if spanish else "Skip to content",
         "nav_label": "Navegación principal" if spanish else "Main navigation",
-        "status": ("Experimental: sin release ni garantía de producción." if spanish
-                   else "Experimental: not released or production-ready."),
+        "status": ("Beta 2.0.0-beta.1: fuera de crates.io y sin garantía de producción." if spanish
+                   else "Beta 2.0.0-beta.1: not on crates.io, no production guarantee."),
         "generator": ("Guías y API compiladas con Fox. Sin JavaScript obligatorio." if spanish
                       else "Guides and API compiled with Fox. No JavaScript required."),
         "source_url": f"{REPOSITORY}/tree/{commit}/",
@@ -971,7 +980,7 @@ def prepare(root=ROOT, metadata=None, commit=None, project=None):
     for source in [*pages, root / "docs/site.css", *(
         root / "website/templates" / name
         for name in ("page.fox", "layout.fox", "link.fox")
-    )]:
+    ), *(root / "website/assets" / name for name, _ in BRAND_ASSETS)]:
         confined(root, source.relative_to(root).as_posix())
     docs.check(root)
     if commit is None:
@@ -1009,12 +1018,15 @@ def prepare(root=ROOT, metadata=None, commit=None, project=None):
         "templates": {name: "templates/" + name
                       for name in ("page.fox", "layout.fox", "link.fox")},
         "pages": [],
-        "assets": [{"source": "assets/site.css", "route": "/site.css"}],
+        "assets": [{"source": "assets/site.css", "route": "/site.css"},
+                   *({"source": "assets/" + name, "route": route} for name, route in BRAND_ASSETS)],
         "output": "dist",
     }
     for name in manifest["templates"]:
         files["templates/" + name] = (root / "website/templates" / name).read_bytes()
     files["assets/site.css"] = (root / "docs/site.css").read_bytes()
+    for name, _ in BRAND_ASSETS:
+        files["assets/" + name] = (root / "website/assets" / name).read_bytes()
 
     def add_page(route, title, language, markdown):
         stem = route.lstrip("/").removesuffix(".html")

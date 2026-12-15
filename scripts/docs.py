@@ -132,11 +132,11 @@ def page_chrome(source, root):
     alternate = Path(os.path.relpath(Path(other, *page.parts[1:]), page.parent)).as_posix()
     labels = (
         ("Inicio", "Guías", "Ejemplos", "Saltar al contenido", "Navegación principal",
-         "Experimental: sin release ni garantía de producción.",
+         "Beta 2.0.0-beta.1: fuera de crates.io y sin garantía de producción.",
          "Website estática con Python y rustdoc. Migración a Fox planificada.")
         if spanish else
         ("Home", "Guides", "Examples", "Skip to content", "Main navigation",
-         "Experimental: not released or production-ready.",
+         "Beta 2.0.0-beta.1: not on crates.io, no production guarantee.",
          "Static website built with Python and rustdoc. Migration to Fox is planned.")
     )
     home, guides_label, examples, skip, navigation, status, generator = labels
@@ -161,7 +161,7 @@ def page_chrome(source, root):
     before = (
         f'<a class="skip-link" href="#main-content">{escape(skip)}</a>\n'
         '<header class="site-header"><div class="header-inner">'
-        f'<a class="brand" href="{prefix}home.html"><span class="brand-mark" aria-hidden="true">F</span>'
+        f'<a class="brand" href="{prefix}home.html"><img class="brand-logo" src="{prefix}../fox-mark.svg" alt="" width="36" height="36">'
         'Fox<span class="brand-tag">Rust / beta</span></a>'
         f'<nav aria-label="{escape(navigation)}">{"".join(links)}'
         f'<a href="{prefix}../fox_framework/index.html">API</a>'
