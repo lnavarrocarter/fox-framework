@@ -313,6 +313,22 @@ jobs:
         run: |
           cargo test -p fox-redis --all-features --all-targets --locked
           cargo test -p fox-events --all-features --locked --test redis
+      # Service containers take no arguments, and JetStream needs `-js`, so
+      # the NATS server starts here; /healthz answers once JetStream is up.
+      - name: Start NATS 2.15 with JetStream
+        run: |
+          docker run -d --name nats -p 4222:4222 -p 8222:8222 nats:2.15 -js -m 8222
+          for attempt in $(seq 1 30); do
+            curl -fsS "http://127.0.0.1:8222/healthz?js-enabled-only=true" > /dev/null && exit 0
+            sleep 1
+          done
+          docker logs nats
+          exit 1
+      - name: fox-events integration tests against NATS JetStream
+        env:
+          FOX_IT_NATS: "1"
+          FOX_IT_NATS_URL: nats://127.0.0.1:4222
+        run: cargo test -p fox-events --all-features --locked --test nats
 
   # Vector stores against real servers (docs/en/vectors.md). Qdrant and Chroma
   # images ship no HTTP client for a health-cmd, so the runner waits for them.

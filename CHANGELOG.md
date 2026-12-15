@@ -13,6 +13,14 @@
 - The documentation site root shows the English landing page (hero, buttons
   and feature cards) instead of a list of links; its language switch opens
   the Spanish landing.
+- `fox-events` feature `nats` ([#129](https://github.com/lnavarrocarter/fox-framework/issues/129)):
+  NATS JetStream publisher with publish acknowledgements and `Nats-Msg-Id`
+  deduplication (usable by the outbox relay), a durable pull consumer that
+  acknowledges only handled envelopes and dead-letters them after
+  `max_deliver`, an at-most-once core NATS publisher, a JetStream health
+  check and a draining close. rustls with `ring`, no OpenSSL. Token and
+  user/password authentication; nkeys wait for an `async-nats` release
+  without RUSTSEC-2026-0620.
 
 ### Pluggable auth session store (#124)
 

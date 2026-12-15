@@ -10,7 +10,9 @@ applications:
   dead-letter sink and a shutdown that drains;
 - a transactional outbox over `fox-sql` (features `postgres`, `mysql`) with a
   relay that claims bounded batches with `SKIP LOCKED`;
-- Redis Streams with consumer groups (feature `redis`) through `fox-redis`.
+- Redis Streams with consumer groups (feature `redis`) through `fox-redis`;
+- NATS JetStream with durable pull consumers (feature `nats`) through
+  `async-nats` (rustls, no OpenSSL).
 
 Delivery is **at least once** everywhere: handlers must be idempotent.
 
@@ -41,4 +43,5 @@ bus.shutdown().await?;
 See the guide: [English](../../docs/en/events.md) · [Español](../../docs/es/events.md).
 
 Outbox tests run against real databases only with `FOX_IT_POSTGRES=1` /
-`FOX_IT_MYSQL=1` (plus `*_URL`); Redis Streams tests with `FOX_IT_REDIS=1`.
+`FOX_IT_MYSQL=1` (plus `*_URL`); Redis Streams tests with `FOX_IT_REDIS=1`;
+NATS tests with `FOX_IT_NATS=1` against a server started with `-js`.

@@ -1,6 +1,7 @@
 //! Typed events for Fox applications: an in-process bus with bounded queues,
 //! retries and a dead-letter sink, a transactional outbox over `fox-sql`
-//! (features `postgres`, `mysql`) and Redis Streams (feature `redis`).
+//! (features `postgres`, `mysql`), Redis Streams (feature `redis`) and NATS
+//! JetStream (feature `nats`).
 //!
 //! Events are serde types with a stable [`Event::NAME`] and
 //! [`Event::VERSION`]. They travel as an [`Envelope`] whose `id` doubles as
@@ -36,6 +37,8 @@
 
 mod bus;
 mod envelope;
+#[cfg(feature = "nats")]
+pub mod nats;
 #[cfg(feature = "outbox")]
 pub mod outbox;
 #[cfg(feature = "redis")]
