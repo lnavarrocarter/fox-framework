@@ -122,9 +122,9 @@ class LlmsTests(unittest.TestCase):
         for internal in ("press-kit.md", "release-readiness.md"):
             self.assertIn(internal, catalog["excluded"])
             self.assertNotIn(internal, listed)
-        self.assertEqual(
-            {entry["status"] for _, entry in llms.entries(catalog)
-             if entry["guide"] == "plugins.md"}, {"planned"})
+        statuses = {entry["guide"]: entry["status"] for _, entry in llms.entries(catalog)}
+        self.assertEqual(statuses["plugins.md"], "design")
+        self.assertEqual(statuses["plugin-api.md"], "experimental")
         files = llms.generate(website.ROOT, COMMIT)
         self.assertLessEqual(len(files[llms.FULL_ROUTE]), llms.FULL_BUDGET)
         self.assertNotIn(b"# Press kit", files[llms.FULL_ROUTE])
