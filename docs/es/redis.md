@@ -184,7 +184,9 @@ let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).awa
   llegan a Redis.
 - La caducidad es el TTL de Redis de cada clave (`PX`), así que nunca se
   devuelve una sesión caducada. Los índices descartan miembros caducados cada
-  vez que se escriben.
+  vez que se escriben; sus puntuaciones usan el reloj del cliente (los scripts
+  que llaman a `TIME` antes de escribir requieren Redis 5), que solo ordena y
+  poda entradas.
 - Crear un desafío, promoverlo a sesión, revocar una sesión y revocar las de
   un usuario son scripts Lua, así que cada uno es atómico. Un desafío inicia
   sesión como mucho una vez, incluso con logins concurrentes en varias
@@ -197,7 +199,11 @@ let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).awa
   de cadenas. `Auth` ya los comparó en tiempo constante, y son digests de los
   secretos, no los secretos.
 - Las consultas y revocaciones se reintentan ante fallos de transporte; los
-  scripts de desafío y promoción no. Los spans se llaman `SESSION_GET`,
+  scripts de desafío y promoción no. Si una promoción falla, por ejemplo por
+  timeout después de que Redis la recibiera, el almacén borra la sesión nueva
+  con comandos `DEL` y `ZREM` simples, que Redis ejecuta después del script,
+  así que ninguna sesión huérfana cuenta para el límite por usuario; el
+  desafío queda consumido y el usuario vuelve a iniciar sesión. Los spans se llaman `SESSION_GET`,
   `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_REVOKE` y
   `SESSION_REVOKE_USER`, sin claves. Los fallos llegan a `Auth` como
   `AuthError::Busy` (bulkhead lleno) o `AuthError::Internal`.

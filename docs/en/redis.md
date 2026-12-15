@@ -177,7 +177,9 @@ let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).awa
   challenge, `pending` (sorted set of challenges) and `u:<id>` (sorted set of
   a user's sessions). Raw tokens, names and passwords never reach Redis.
 - Expiry is the Redis TTL of each key (`PX`), so expired sessions are never
-  returned. The indexes drop expired members whenever they are written.
+  returned. The indexes drop expired members whenever they are written; their
+  scores use the client's clock (scripts that call `TIME` before writing need
+  Redis 5), which only orders and prunes entries.
 - Creating a challenge, promoting it to a session, revoking one session and
   revoking a user's sessions are Lua scripts, so each is atomic. A challenge
   signs in at most once, even with concurrent logins on several instances.
@@ -189,7 +191,11 @@ let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).awa
   equality. `Auth` has already compared them in constant time, and they are
   digests of secrets rather than the secrets themselves.
 - Lookups and revocations are retried on transport failures; challenge and
-  promotion scripts are not. Spans are named `SESSION_GET`,
+  promotion scripts are not. When a promotion fails, for example by timing out
+  after Redis received it, the store deletes the new session with plain `DEL`
+  and `ZREM` commands, which Redis runs after the script, so no orphan session
+  counts toward the per-user bound; the challenge is consumed and the user
+  signs in again. Spans are named `SESSION_GET`,
   `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_REVOKE` and
   `SESSION_REVOKE_USER`, with no keys. Failures reach `Auth` as
   `AuthError::Busy` (bulkhead full) or `AuthError::Internal`.

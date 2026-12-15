@@ -23,9 +23,14 @@
   keys made only of token digests and user ids.
 - A shared conformance suite (`tests/support/session_conformance.rs`) runs
   against SQLite, an in-memory store and, with `FOX_IT_REDIS=1`, Redis.
+- With the SQLite default, session checks and changes stay in the same
+  transaction as the user, and every login or operation takes one `max_work`
+  permit. With an external store, login re-checks the account after creating
+  the session; disabling revokes sessions after the commit (best effort,
+  logged) and enabling revokes them before and after, re-disabling the
+  account if that fails. `TokenDigest` equality is constant-time.
 - No breaking change: existing `AuthConfig` constructors and `Auth` methods
-  keep their signatures. Login now re-checks the account after creating the
-  session, and re-enabling a disabled account revokes its sessions first.
+  keep their signatures.
 
 ## 2.0.0-beta.1 - Operations, data, AI, events and deployment (2026-12-15)
 

@@ -112,12 +112,27 @@ challenges bounded, and must make `promote` (consume the challenge and create
 the session) atomic so a challenge signs in at most once. Backend failures map
 to `AuthError::Internal`, or `Busy` when overloaded.
 
-Login checks the challenge's CSRF digest in constant time before verifying the
-password; the store then re-checks it atomically while promoting. After the
-session is created, `Auth` reloads the account and drops the session if it was
-disabled or its password changed meanwhile. Disabling an account revokes its
-sessions after the change commits, and re-enabling revokes them again first,
-so a session created during the change cannot come back.
+With the SQLite default, the session check, the user reload and any session
+change (rotation at login, logout, revocation, disabling) share one database
+transaction, as before. Every login, session check and operation takes one
+`AuthLimits::max_work` permit, whichever store is used, so a login cannot fail
+with `Busy` after its challenge was consumed.
+
+With an external store, login checks the challenge's CSRF digest in constant
+time before verifying the password; the store re-checks it atomically while
+promoting. After the session is created, `Auth` reloads the account and drops
+the session if it was disabled or its password changed meanwhile. Revocation
+cannot share the SQLite transaction, so:
+
+- disabling commits first and then revokes the user's sessions (one retry). If
+  that still fails, `set_user` returns `Ok`: the account is disabled and every
+  request reloads it, so its sessions are refused, and a later warning event
+  (target `fox::auth`) records the failure;
+- enabling revokes the user's sessions before the change, then commits, then
+  revokes them again, which also removes a session that a login racing the
+  disable created in between. If the first revocation fails nothing changes;
+  if the last one fails twice, the account is disabled again and `set_user`
+  returns `AuthError::Internal`.
 
 `tests/support/session_conformance.rs` is a shared suite that drives a real
 `Auth` against a store: rotation, CSRF, one-time challenges under concurrency,

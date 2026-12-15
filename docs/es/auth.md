@@ -115,12 +115,28 @@ registros caducados, debe acotar los desafíos pendientes y debe hacer atómico
 inicie sesión como mucho una vez. Los fallos del backend se traducen a
 `AuthError::Internal`, o `Busy` si está saturado.
 
-El login compara en tiempo constante el digest CSRF del desafío antes de
-verificar la contraseña; el almacén lo vuelve a comprobar de forma atómica al
-promoverlo. Creada la sesión, `Auth` recarga la cuenta y descarta la sesión si
-entretanto se deshabilitó o cambió su contraseña. Deshabilitar una cuenta
-revoca sus sesiones después de confirmar el cambio, y rehabilitarla las revoca
-otra vez antes, para que una sesión creada durante el cambio no reaparezca.
+Con SQLite por defecto, la comprobación de la sesión, la recarga del usuario y
+cualquier cambio de sesiones (rotación en el login, logout, revocación,
+deshabilitar) comparten una transacción, como antes. Cada login, comprobación
+de sesión y operación toma un permiso de `AuthLimits::max_work`, sea cual sea
+el almacén, así que un login no puede fallar con `Busy` después de consumir su
+desafío.
+
+Con un almacén externo, el login compara en tiempo constante el digest CSRF
+del desafío antes de verificar la contraseña; el almacén lo vuelve a comprobar
+de forma atómica al promoverlo. Creada la sesión, `Auth` recarga la cuenta y
+descarta la sesión si entretanto se deshabilitó o cambió su contraseña. La
+revocación no puede compartir la transacción de SQLite, así que:
+
+- deshabilitar confirma primero y luego revoca las sesiones del usuario (con un
+  reintento). Si aun así falla, `set_user` devuelve `Ok`: la cuenta está
+  deshabilitada y cada solicitud la recarga, así que sus sesiones se rechazan,
+  y un evento de aviso (target `fox::auth`) registra el fallo;
+- habilitar revoca las sesiones del usuario antes del cambio, confirma y las
+  revoca otra vez, lo que también elimina una sesión que un login en carrera
+  con la deshabilitación haya creado entremedio. Si falla la primera
+  revocación no cambia nada; si la última falla dos veces, la cuenta vuelve a
+  deshabilitarse y `set_user` devuelve `AuthError::Internal`.
 
 `tests/support/session_conformance.rs` es una suite compartida que ejercita un
 `Auth` real contra un almacén: rotación, CSRF, desafíos de un solo uso con
