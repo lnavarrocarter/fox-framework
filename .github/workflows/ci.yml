@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install pinned toolchain
         run: rustup show
       - name: Formatting
@@ -58,7 +58,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install pinned dependency auditor
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Audit locked dependencies
@@ -109,7 +109,7 @@ jobs:
           --health-cmd "mysqladmin ping -h 127.0.0.1 -pfox" --health-interval 2s
           --health-timeout 5s --health-retries 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install pinned toolchain
         run: rustup show
       - name: Build the integration tests
@@ -147,7 +147,7 @@ jobs:
       # pull_request events the default checkout is GitHub's synthetic merge
       # commit, so check out the PR head instead; push and workflow_dispatch
       # keep github.sha.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Install pinned WASM target
@@ -250,7 +250,7 @@ jobs:
       FOX_IT_DYNAMODB: "1"
       FOX_DYNAMODB_ENDPOINT: http://127.0.0.1:8000
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install pinned toolchain
         run: rustup show
       - name: Wait for DynamoDB Local
@@ -270,7 +270,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install isolated pinned fuzz toolchain
         working-directory: fuzz
         run: rustup show
@@ -303,7 +303,7 @@ jobs:
           --health-timeout 2s
           --health-retries 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install pinned toolchain
         run: rustup show
       - name: fox-redis and fox-events integration tests against Redis 7
@@ -339,7 +339,7 @@ jobs:
         image: chromadb/chroma:1.0.20
         ports: ["8000:8000"]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install pinned toolchain
         run: rustup show
       - name: Build the integration tests
@@ -381,7 +381,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build the image
         run: docker build --file deploy/docker/Dockerfile --tag localhost/fox-app:dev .
       - name: Compose stack becomes ready and drains on SIGTERM
