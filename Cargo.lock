@@ -1382,6 +1382,8 @@ version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
  "futures-util",
+ "http",
+ "http-body-util",
  "redis",
  "serde",
  "serde_json",
