@@ -77,7 +77,11 @@ fn with_cookie(session: fox_framework::auth::Session) -> Result<Response, HttpEr
 impl Harness {
     pub async fn open(config: AuthConfig) -> Self {
         let auth = Auth::open(config).await.expect("open auth");
-        auth.bootstrap_owner("owner", PASSWORD).await.unwrap();
+        // Reopening a database that already has its owner is fine.
+        match auth.bootstrap_owner("owner", PASSWORD).await {
+            Ok(_) | Err(AuthError::Conflict) => {}
+            Err(error) => panic!("bootstrap failed: {error:?}"),
+        }
         let routes = auth.clone();
         let dispatcher = FoxFactory::create(ServerConfig::default())
             .unwrap()
@@ -133,7 +137,8 @@ impl Harness {
                             auth.set_user(
                                 &mutation,
                                 data["id"].as_i64().unwrap(),
-                                Role::Editor,
+                                serde_json::from_value(data["role"].clone())
+                                    .unwrap_or(Role::Editor),
                                 data["disabled"].as_bool().unwrap(),
                             )
                             .await

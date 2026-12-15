@@ -9,10 +9,14 @@ mod conformance;
 use fox_framework::auth::{
     AuthConfig, AuthError, SessionFuture, SessionRecord, SessionStore, TokenDigest,
 };
+use serde_json::json;
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -53,10 +57,11 @@ impl SessionStore for MemorySessions {
                 for (_, key) in pending.into_iter().take(excess) {
                     map.remove(&key);
                 }
-                let order = ORDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let order = ORDER.fetch_add(1, Ordering::Relaxed);
                 let record = SessionRecord {
                     csrf,
                     user_id: None,
+                    epoch: 0,
                 };
                 map.insert(*token.as_bytes(), (record, Instant::now() + ttl, order));
             })
@@ -121,7 +126,7 @@ async fn the_sqlite_default_passes_the_session_store_conformance_suite() {
         let path = PathBuf::from(format!(
             "target/auth-tests/sessions-{}-{}.sqlite",
             std::process::id(),
-            ORDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ORDER.fetch_add(1, Ordering::Relaxed)
         ));
         let mut config = AuthConfig::loopback_development(&path, conformance::ORIGIN);
         config.limits = limits;
@@ -158,18 +163,12 @@ fn token_digests_do_not_print_their_bytes() {
     assert!(!digest.ct_eq(&TokenDigest::from_bytes([8; 32])));
 }
 
-/// Challenge, its CSRF digest, the user and the session token of a racing login.
-type Race = (TokenDigest, TokenDigest, i64, TokenDigest);
-
-/// `MemorySessions` with scripted `revoke_user` failures and a hook that
-/// promotes a challenge right after a `revoke_user`, like a login racing an
-/// owner who disables and enables an account again.
+/// `MemorySessions` whose `revoke_user` can fail or never finish.
 #[derive(Clone, Default)]
 struct Hooked {
     inner: MemorySessions,
-    /// One entry per `revoke_user` call: `true` fails it. Empty: succeed.
-    failures: Arc<Mutex<std::collections::VecDeque<bool>>>,
-    race: Arc<Mutex<Option<Race>>>,
+    failing: Arc<AtomicBool>,
+    hanging: Arc<AtomicBool>,
 }
 
 impl SessionStore for Hooked {
@@ -204,22 +203,13 @@ impl SessionStore for Hooked {
 
     fn revoke_user(&self, user_id: i64) -> SessionFuture<'_, ()> {
         Box::pin(async move {
-            if self.failures.lock().unwrap().pop_front() == Some(true) {
+            if self.hanging.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            if self.failing.load(Ordering::SeqCst) {
                 return Err(AuthError::Internal);
             }
-            self.inner.revoke_user(user_id).await?;
-            let race = self.race.lock().unwrap().take();
-            if let Some((challenge, csrf, user, token)) = race {
-                let session = SessionRecord {
-                    csrf: TokenDigest::from_bytes([9; 32]),
-                    user_id: Some(user),
-                };
-                let ttl = Duration::from_secs(60);
-                self.inner
-                    .promote(challenge, csrf, session, token, ttl)
-                    .await?;
-            }
-            Ok(())
+            self.inner.revoke_user(user_id).await
         })
     }
 }
@@ -232,90 +222,190 @@ async fn hooked() -> (Hooked, conformance::Harness, conformance::Browser, i64) {
     .await;
     let owner = h.login("owner").await;
     let created = h
-        .call(
-            "create_user",
-            serde_json::json!({"name": "editor"}),
-            Some(&owner),
-        )
+        .call("create_user", json!({"name": "editor"}), Some(&owner))
         .await;
     let id = created.body["id"].as_i64().unwrap();
     (store, h, owner, id)
 }
 
-async fn set_disabled(
+async fn set_user(
     h: &conformance::Harness,
     owner: &conformance::Browser,
     id: i64,
+    role: &str,
     disabled: bool,
 ) -> conformance::Reply {
-    let data = serde_json::json!({"id": id, "disabled": disabled});
+    let data = json!({"id": id, "role": role, "disabled": disabled});
     h.call("set_user", data, Some(owner)).await
 }
 
-async fn editor_login_error(h: &conformance::Harness) -> Option<String> {
-    let challenge = h.challenge().await;
-    let data = serde_json::json!({"name": "editor", "password": conformance::PASSWORD});
-    let reply = h.call("login", data, Some(&challenge)).await;
-    reply.error().map(str::to_owned)
+/// The digest `Auth` stores for a raw cookie or CSRF token.
+fn digest_of(raw: &str) -> TokenDigest {
+    use sha2::Digest as _;
+    TokenDigest::from_bytes(sha2::Sha256::digest(raw.as_bytes()).into())
 }
 
-#[tokio::test]
-async fn a_failed_revocation_after_disabling_still_reports_success() {
-    let (store, h, owner, id) = hooked().await;
-    let editor = h.login("editor").await;
-    store.failures.lock().unwrap().extend([true, true]);
-    // The account is disabled even though its sessions could not be deleted,
-    // so the owner sees success and the session is refused.
-    assert_eq!(set_disabled(&h, &owner, id, true).await.status, 200);
-    assert_eq!(h.whoami(&editor).await.error(), Some("Unauthenticated"));
-    // Enabling first revokes what was left; if that fails nothing changes.
-    store.failures.lock().unwrap().push_back(true);
-    let reply = set_disabled(&h, &owner, id, false).await;
-    assert_eq!(reply.error(), Some("Internal"));
-    assert_eq!(
-        editor_login_error(&h).await.as_deref(),
-        Some("BadCredentials")
-    );
-    // Once the store works again, enabling succeeds without reviving it.
-    assert_eq!(set_disabled(&h, &owner, id, false).await.status, 200);
-    assert_eq!(h.whoami(&editor).await.error(), Some("Unauthenticated"));
-    assert_eq!(editor_login_error(&h).await, None);
+fn cookie_token(browser: &conformance::Browser) -> &str {
+    browser.cookie.split_once('=').unwrap().1
 }
 
-#[tokio::test]
-async fn a_session_created_while_the_account_was_disabled_does_not_survive_enabling() {
-    let (store, h, owner, id) = hooked().await;
-    assert_eq!(set_disabled(&h, &owner, id, true).await.status, 200);
-    // A login that verified the password before the account was disabled
-    // promotes its challenge just after the pre-enable revocation.
-    let (challenge, csrf, token) = (
-        TokenDigest::from_bytes([1; 32]),
-        TokenDigest::from_bytes([2; 32]),
-        TokenDigest::from_bytes([3; 32]),
-    );
+fn raw_token(byte: u8) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([byte; 32])
+}
+
+/// Store a session directly, as a login that verified its password earlier
+/// would, and return the browser that uses it.
+async fn planted(store: &Hooked, record: SessionRecord, byte: u8) -> conformance::Browser {
+    let (token, csrf) = (raw_token(byte), raw_token(byte + 100));
+    let challenge = TokenDigest::from_bytes([byte; 32]);
+    let ttl = Duration::from_secs(60);
     store
-        .insert_challenge(challenge, csrf, Duration::from_secs(60), 10)
+        .insert_challenge(challenge, digest_of("challenge"), ttl, 100)
         .await
         .unwrap();
-    *store.race.lock().unwrap() = Some((challenge, csrf, id, token));
-    assert_eq!(set_disabled(&h, &owner, id, false).await.status, 200);
-    assert!(
-        store.race.lock().unwrap().is_none(),
-        "the race was injected"
-    );
-    assert_eq!(store.get(token).await.unwrap(), None);
+    let session = SessionRecord {
+        csrf: digest_of(&csrf),
+        ..record
+    };
+    store
+        .promote(
+            challenge,
+            digest_of("challenge"),
+            session,
+            digest_of(&token),
+            ttl,
+        )
+        .await
+        .unwrap();
+    conformance::Browser {
+        cookie: format!("fox-dev-session={token}"),
+        csrf,
+    }
 }
 
 #[tokio::test]
-async fn enabling_stays_undone_when_the_window_cannot_be_closed() {
+async fn revocation_holds_when_the_store_cleanup_fails() {
     let (store, h, owner, id) = hooked().await;
-    assert_eq!(set_disabled(&h, &owner, id, true).await.status, 200);
-    // The pre-enable revocation works; both tries after the commit fail.
-    store.failures.lock().unwrap().extend([false, true, true]);
-    let reply = set_disabled(&h, &owner, id, false).await;
-    assert_eq!(reply.error(), Some("Internal"));
+    let editor = h.login("editor").await;
+    store.failing.store(true, Ordering::SeqCst);
+    // The owner sees success: the account is disabled and its sessions are
+    // revoked in SQLite even though the store still holds them.
+    assert_eq!(set_user(&h, &owner, id, "editor", true).await.status, 200);
+    let left = store.get(digest_of(cookie_token(&editor))).await.unwrap();
+    assert!(left.is_some(), "the cleanup really failed");
+    assert_eq!(h.whoami(&editor).await.error(), Some("Unauthenticated"));
+    assert_eq!(set_user(&h, &owner, id, "editor", false).await.status, 200);
+    assert_eq!(h.whoami(&editor).await.error(), Some("Unauthenticated"));
+    // revoke_sessions too, and the account itself still works.
+    let again = h.login("editor").await;
+    let revoked = h.call("revoke", json!({"id": id}), Some(&owner)).await;
+    assert_eq!(revoked.status, 200);
+    assert_eq!(h.whoami(&again).await.error(), Some("Unauthenticated"));
+    let fresh = h.login("editor").await;
+    assert_eq!(h.whoami(&fresh).await.body["name"], "editor");
+}
+
+#[tokio::test]
+async fn a_session_promoted_while_the_account_was_disabled_stays_refused() {
+    let (store, h, owner, id) = hooked().await;
+    let editor = h.login("editor").await;
+    let record = store
+        .get(digest_of(cookie_token(&editor)))
+        .await
+        .unwrap()
+        .unwrap();
+    // Control: a planted session with the current epoch is accepted.
+    let current = planted(&store, record, 1).await;
+    assert_eq!(h.whoami(&current).await.body["name"], "editor");
+    assert_eq!(set_user(&h, &owner, id, "editor", true).await.status, 200);
+    // A login that read the account before it was disabled promotes now.
+    let racing = planted(&store, record, 2).await;
+    assert_eq!(set_user(&h, &owner, id, "editor", false).await.status, 200);
+    for session in [&editor, &current, &racing] {
+        assert_eq!(h.whoami(session).await.error(), Some("Unauthenticated"));
+    }
+}
+
+#[tokio::test]
+async fn cancelling_set_user_after_its_commit_still_revokes() {
+    let (store, h, owner, id) = hooked().await;
+    let editor = h.login("editor").await;
+    let record = store
+        .get(digest_of(cookie_token(&editor)))
+        .await
+        .unwrap()
+        .unwrap();
+    store.hanging.store(true, Ordering::SeqCst);
+    let disable = set_user(&h, &owner, id, "editor", true);
+    let cancelled = tokio::time::timeout(Duration::from_millis(500), disable).await;
+    assert!(cancelled.is_err(), "the cleanup was still pending");
+    // Nothing was deleted from the store, a racing login promotes now, and
+    // the store keeps failing while the account is enabled again.
+    let racing = planted(&store, record, 3).await;
+    store.hanging.store(false, Ordering::SeqCst);
+    store.failing.store(true, Ordering::SeqCst);
+    assert_eq!(h.whoami(&editor).await.error(), Some("Unauthenticated"));
+    assert_eq!(set_user(&h, &owner, id, "editor", false).await.status, 200);
+    for session in [&editor, &racing] {
+        assert_eq!(h.whoami(session).await.error(), Some("Unauthenticated"));
+    }
+}
+
+#[tokio::test]
+async fn owner_changes_with_a_failing_store_keep_an_enabled_owner() {
+    let (store, h, owner, id) = hooked().await;
+    store.failing.store(true, Ordering::SeqCst);
+    assert_eq!(set_user(&h, &owner, id, "owner", true).await.status, 200);
+    assert_eq!(set_user(&h, &owner, id, "owner", false).await.status, 200);
+    // The second owner is enabled, so the first may step down...
+    assert_eq!(set_user(&h, &owner, 1, "editor", false).await.status, 200);
+    let create = json!({"name": "third"});
+    let refused = h.call("create_user", create.clone(), Some(&owner)).await;
+    assert_eq!(refused.error(), Some("Forbidden"));
+    // ...and the new one is the last enabled owner, who cannot.
+    let second = h.login("editor").await;
     assert_eq!(
-        editor_login_error(&h).await.as_deref(),
-        Some("BadCredentials")
+        h.call("create_user", create, Some(&second)).await.status,
+        200
     );
+    let last = set_user(&h, &second, id, "editor", false).await;
+    assert_eq!(last.error(), Some("Conflict"));
+}
+
+#[tokio::test]
+async fn going_back_to_the_default_store_revives_no_session() {
+    std::fs::create_dir_all("target/auth-tests").unwrap();
+    let path = PathBuf::from(format!(
+        "target/auth-tests/switch-{}-{}.sqlite",
+        std::process::id(),
+        ORDER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _database = Database(path.clone());
+    let config = || AuthConfig::loopback_development(&path, conformance::ORIGIN);
+    let sqlite = conformance::Harness::open(config()).await;
+    let session = sqlite.login("owner").await;
+    assert_eq!(sqlite.whoami(&session).await.body["name"], "owner");
+    drop(sqlite);
+    let version = || -> i64 {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    };
+    // The default store keeps schema 1, which older releases can open.
+    assert_eq!(version(), 1);
+    // Switching to another store migrates the schema and clears the rows.
+    let external =
+        conformance::Harness::open(config().session_store(MemorySessions::default())).await;
+    assert_eq!(
+        external.whoami(&session).await.error(),
+        Some("Unauthenticated")
+    );
+    drop(external);
+    assert_eq!(version(), 2);
+    let back = conformance::Harness::open(config()).await;
+    assert_eq!(back.whoami(&session).await.error(), Some("Unauthenticated"));
+    let again = back.login("owner").await;
+    assert_eq!(back.whoami(&again).await.body["name"], "owner");
 }
