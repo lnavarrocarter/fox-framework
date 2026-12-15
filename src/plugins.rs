@@ -1190,7 +1190,7 @@ impl crate::Dispatcher {
             .await
     }
 
-    /// Like [`Dispatcher::start`], but every plugin must also have started
+    /// Like [`Dispatcher::start`](crate::Dispatcher::start), but every plugin must also have started
     /// by `deadline`; a plugin still starting then fails with
     /// [`PluginErrorKind::StartTimeout`] (reporting the time it was given)
     /// and the others are rolled back. Use it when the transport bounds
@@ -1206,7 +1206,7 @@ impl crate::Dispatcher {
     /// [`ServerConfig::shutdown_timeout`](crate::ServerConfig::shutdown_timeout)
     /// from now. Later requests get `503`.
     ///
-    /// While [`Dispatcher::start`] is still running, the plugin being started
+    /// While [`Dispatcher::start`](crate::Dispatcher::start) is still running, the plugin being started
     /// is cancelled and the others are rolled back before the deadline (that
     /// start then fails with [`PluginErrorKind::StartCancelled`]). Called
     /// before any start, it closes the app: a later start fails with
@@ -1217,7 +1217,7 @@ impl crate::Dispatcher {
             .await
     }
 
-    /// Like [`Dispatcher::shutdown`], with an explicit deadline, for
+    /// Like [`Dispatcher::shutdown`](crate::Dispatcher::shutdown), with an explicit deadline, for
     /// transports that allow less time than `shutdown_timeout` (Lambda gives
     /// a few hundred milliseconds after `SIGTERM`).
     pub async fn shutdown_until(&self, deadline: Instant) -> Result<(), PluginError> {
@@ -1225,7 +1225,7 @@ impl crate::Dispatcher {
     }
 
     /// Whether the app has any plugins, so a transport can tell if
-    /// [`Dispatcher::start`] has work to do.
+    /// [`Dispatcher::start`](crate::Dispatcher::start) has work to do.
     pub fn has_plugins(&self) -> bool {
         self.app.plugins.has_plugins()
     }
