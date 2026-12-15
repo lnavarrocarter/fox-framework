@@ -29,7 +29,11 @@ journal y sus copias fuera de las raíces públicas/estáticas. El adaptador no
 cifra SQLite ni protege frente a quien pueda modificar sus archivos. Usa un
 sistema de archivos persistente con bloqueo SQLite correcto. La versión de
 esquema 1 es explícita: se rechazan versiones desconocidas, tablas incompatibles
-y bases no vacías sin versión. No hay migraciones destructivas implícitas.
+y bases no vacías sin versión. No hay migraciones destructivas implícitas. Abrir
+una base con un [almacén de sesiones](#almacenes-de-sesiones) externo aplica la
+única migración, aditiva, a la versión 2 (una columna `users.session_epoch`);
+las versiones anteriores de Fox no pueden abrir una base en versión 2. SQLite
+por defecto nunca migra.
 
 ## Flujo de solicitudes
 
@@ -122,21 +126,28 @@ de sesión y operación toma un permiso de `AuthLimits::max_work`, sea cual sea
 el almacén, así que un login no puede fallar con `Busy` después de consumir su
 desafío.
 
-Con un almacén externo, el login compara en tiempo constante el digest CSRF
-del desafío antes de verificar la contraseña; el almacén lo vuelve a comprobar
-de forma atómica al promoverlo. Creada la sesión, `Auth` recarga la cuenta y
-descarta la sesión si entretanto se deshabilitó o cambió su contraseña. La
-revocación no puede compartir la transacción de SQLite, así que:
+Con un almacén externo, la revocación sigue siendo autoritativa en SQLite
+mediante una época de sesión por usuario:
 
-- deshabilitar confirma primero y luego revoca las sesiones del usuario (con un
-  reintento). Si aun así falla, `set_user` devuelve `Ok`: la cuenta está
-  deshabilitada y cada solicitud la recarga, así que sus sesiones se rechazan,
-  y un evento de aviso (target `fox::auth`) registra el fallo;
-- habilitar revoca las sesiones del usuario antes del cambio, confirma y las
-  revoca otra vez, lo que también elimina una sesión que un login en carrera
-  con la deshabilitación haya creado entremedio. Si falla la primera
-  revocación no cambia nada; si la última falla dos veces, la cuenta vuelve a
-  deshabilitarse y `set_user` devuelve `AuthError::Internal`.
+- cada sesión guarda la época del usuario, leída junto con el hash de la
+  contraseña en el login, y cada solicitud recarga el usuario desde SQLite y
+  rechaza una sesión cuya época no sea la actual;
+- deshabilitar una cuenta y `revoke_sessions` avanzan la época en la misma
+  transacción que el cambio. Un login que leyó la cuenta antes termina con una
+  sesión rechazada desde su primer uso, y rehabilitar la cuenta no recupera
+  ninguna sesión antigua;
+- borrar después las sesiones del usuario del almacén es solo limpieza. Si
+  falla, o la solicitud se cancela tras confirmar, `set_user` y
+  `revoke_sessions` siguen teniendo éxito (un evento de aviso con target
+  `fox::auth` registra el fallo), y las entradas caducan solas;
+- `logout` borra la sesión del almacén activo. Abrir una base con un almacén
+  externo también borra todas las filas de la tabla `sessions` de SQLite, que
+  esa configuración nunca lee, para que volver al almacén por defecto no pueda
+  revivir una sesión revocada entretanto.
+
+El login compara en tiempo constante el digest CSRF del desafío antes de
+verificar la contraseña, y el almacén lo vuelve a comprobar de forma atómica al
+promoverlo.
 
 `tests/support/session_conformance.rs` es una suite compartida que ejercita un
 `Auth` real contra un almacén: rotación, CSRF, desafíos de un solo uso con

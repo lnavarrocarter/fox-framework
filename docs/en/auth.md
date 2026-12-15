@@ -28,7 +28,10 @@ its journal and backups out of public/static roots. The adapter does not encrypt
 SQLite content or protect against an administrator who can modify the database.
 Use a persistent local filesystem with correct SQLite locking. Schema version 1
 is explicit: unknown versions, incompatible table shapes and nonempty unversioned
-databases are refused. There are no implicit destructive migrations.
+databases are refused. There are no implicit destructive migrations. Opening a
+database with an external [session store](#session-stores) applies the one
+additive migration to version 2 (a `users.session_epoch` column); releases
+before it cannot open a version 2 database. The SQLite default never migrates.
 
 ## Request flow
 
@@ -118,21 +121,27 @@ transaction, as before. Every login, session check and operation takes one
 `AuthLimits::max_work` permit, whichever store is used, so a login cannot fail
 with `Busy` after its challenge was consumed.
 
-With an external store, login checks the challenge's CSRF digest in constant
-time before verifying the password; the store re-checks it atomically while
-promoting. After the session is created, `Auth` reloads the account and drops
-the session if it was disabled or its password changed meanwhile. Revocation
-cannot share the SQLite transaction, so:
+With an external store, revocation stays authoritative in SQLite through a
+per-user session epoch:
 
-- disabling commits first and then revokes the user's sessions (one retry). If
-  that still fails, `set_user` returns `Ok`: the account is disabled and every
-  request reloads it, so its sessions are refused, and a later warning event
-  (target `fox::auth`) records the failure;
-- enabling revokes the user's sessions before the change, then commits, then
-  revokes them again, which also removes a session that a login racing the
-  disable created in between. If the first revocation fails nothing changes;
-  if the last one fails twice, the account is disabled again and `set_user`
-  returns `AuthError::Internal`.
+- every session records the user's epoch, read together with the password
+  hash at login, and every request reloads the user from SQLite and refuses a
+  session whose epoch is not the current one;
+- disabling an account and `revoke_sessions` move the epoch in the same
+  transaction as the change. A login that read the account before that ends
+  with a session that is refused from its first use, and enabling the account
+  again does not bring any old session back;
+- deleting the user's sessions from the store afterwards is cleanup only. If it
+  fails, or the request is cancelled after the commit, `set_user` and
+  `revoke_sessions` still succeed (a warning event with target `fox::auth`
+  records a failure), and the entries expire on their own;
+- `logout` deletes the session from the active store. Opening a database with
+  an external store also deletes every row of the SQLite `sessions` table,
+  which that configuration never reads, so going back to the default store
+  cannot revive a session that was revoked meanwhile.
+
+Login checks the challenge's CSRF digest in constant time before verifying the
+password, and the store re-checks it atomically while promoting.
 
 `tests/support/session_conformance.rs` is a shared suite that drives a real
 `Auth` against a store: rotation, CSRF, one-time challenges under concurrency,

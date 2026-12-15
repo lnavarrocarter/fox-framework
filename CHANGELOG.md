@@ -24,11 +24,18 @@
 - A shared conformance suite (`tests/support/session_conformance.rs`) runs
   against SQLite, an in-memory store and, with `FOX_IT_REDIS=1`, Redis.
 - With the SQLite default, session checks and changes stay in the same
-  transaction as the user, and every login or operation takes one `max_work`
-  permit. With an external store, login re-checks the account after creating
-  the session; disabling revokes sessions after the commit (best effort,
-  logged) and enabling revokes them before and after, re-disabling the
-  account if that fails. `TokenDigest` equality is constant-time.
+  transaction as the user, the schema stays at version 1, and every login or
+  operation takes one `max_work` permit.
+- With an external store, revocation is a per-user session epoch in SQLite:
+  `SessionRecord::epoch` is checked on every request, and disabling or
+  `revoke_sessions` moves it in the same transaction; deleting sessions from
+  the store is best-effort cleanup. Opening a database with an external store
+  migrates it additively to schema version 2 (`users.session_epoch`), which
+  earlier releases cannot open, and clears the SQLite `sessions` table.
+- `RedisSessionStore` never reads a clock in its scripts (sequence-ordered,
+  existence-pruned indexes with relative TTLs), gives a promoted session a
+  provisional 30 s TTL until confirmed, and deletes it after a failed
+  promotion. `TokenDigest` equality is constant-time.
 - No breaking change: existing `AuthConfig` constructors and `Auth` methods
   keep their signatures.
 

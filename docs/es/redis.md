@@ -179,34 +179,44 @@ let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).awa
 
 - Las claves viven bajo `{key_prefix}s:{namespace}:` y solo contienen digests
   SHA-256 en hex de los tokens e ids numéricos de usuario: `t:<digest>` por
-  sesión o desafío, `pending` (sorted set de desafíos) y `u:<id>` (sorted set
-  de las sesiones de un usuario). Tokens en claro, nombres y contraseñas nunca
-  llegan a Redis.
-- La caducidad es el TTL de Redis de cada clave (`PX`), así que nunca se
-  devuelve una sesión caducada. Los índices descartan miembros caducados cada
-  vez que se escriben; sus puntuaciones usan el reloj del cliente (los scripts
-  que llaman a `TIME` antes de escribir requieren Redis 5), que solo ordena y
-  poda entradas.
-- Crear un desafío, promoverlo a sesión, revocar una sesión y revocar las de
-  un usuario son scripts Lua, así que cada uno es atómico. Un desafío inicia
+  sesión o desafío, `pending` (sorted set de desafíos), `u:<id>` (sorted set
+  de las sesiones de un usuario) y `seq` (un contador). Tokens en claro,
+  nombres y contraseñas nunca llegan a Redis. El valor de una sesión guarda su
+  digest CSRF, el id de usuario y la época de sesión.
+- Ningún script lee un reloj. Cada clave caduca con su propio TTL de Redis
+  (`PX`), así que nunca se devuelve una sesión caducada; los índices se ordenan
+  por `seq`, caducan en relativo al servidor (al menos tanto como su miembro
+  más largo) y descartan miembros cuya clave ya no existe. Toda sesión o
+  desafío vivo sigue en su índice hasta que se borra su clave, así que la
+  limpieza nunca se salta ninguno.
+- Crear un desafío, promoverlo a sesión, revocar una sesión y borrar las de un
+  usuario son scripts Lua, así que cada uno es atómico. Un desafío inicia
   sesión como mucho una vez, incluso con logins concurrentes en varias
   instancias.
 - Los desafíos pendientes están acotados por `AuthLimits::pending_challenges`
   y las sesiones de cada usuario por `max_sessions_per_user` (1–10.000, por
-  defecto 64). Ambos expulsan la entrada más antigua. El límite por usuario es
-  propio de este almacén; el de SQLite por defecto no lo tiene.
+  defecto 64). Ambos expulsan la entrada más antigua, primero las caducadas.
+  El límite por usuario es propio de este almacén; el de SQLite por defecto no
+  lo tiene.
+- Una sesión promovida vive primero `PROVISIONAL_TTL` (30 s) y recibe su TTL
+  completo cuando el cliente la confirma. Si una promoción falla, por ejemplo
+  por timeout después de que Redis la recibiera, el almacén borra la sesión
+  nueva con comandos `DEL` y `ZREM` simples, que Redis ejecuta después del
+  script; si esa limpieza también falla (queda registrado), el TTL provisional
+  termina la huérfana. El desafío queda consumido en todo caso, y una sesión
+  que la promoción expulsó por el límite por usuario no vuelve.
 - El script que promueve un desafío compara digests CSRF con igualdad simple
   de cadenas. `Auth` ya los comparó en tiempo constante, y son digests de los
   secretos, no los secretos.
-- Las consultas y revocaciones se reintentan ante fallos de transporte; los
-  scripts de desafío y promoción no. Si una promoción falla, por ejemplo por
-  timeout después de que Redis la recibiera, el almacén borra la sesión nueva
-  con comandos `DEL` y `ZREM` simples, que Redis ejecuta después del script,
-  así que ninguna sesión huérfana cuenta para el límite por usuario; el
-  desafío queda consumido y el usuario vuelve a iniciar sesión. Los spans se llaman `SESSION_GET`,
+- Las consultas, confirmaciones y revocaciones se reintentan ante fallos de
+  transporte; los scripts de desafío y promoción no. Los spans se llaman
+  `SESSION_GET`, `SESSION_CONFIRM`,
   `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_REVOKE` y
   `SESSION_REVOKE_USER`, sin claves. Los fallos llegan a `Auth` como
   `AuthError::Busy` (bulkhead lleno) o `AuthError::Internal`.
+- La revocación en sí es la época de sesión en SQLite (ver
+  [auth](auth.md#almacenes-de-sesiones)); borrar aquí las sesiones de un
+  usuario es limpieza.
 - Los scripts tocan claves derivadas de sus argumentos, así que el almacén
   necesita un único primario (standalone o Sentinel), no Redis Cluster. La
   salud es el `redis.health_check()` que ya tiene el cliente.
