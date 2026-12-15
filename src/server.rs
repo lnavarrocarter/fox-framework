@@ -87,6 +87,9 @@ pub async fn shutdown_signal() {
 pub struct Server {
     pub(crate) listener: TcpListener,
     pub(crate) app: Arc<App>,
+    /// Shuts plugins down if the server is dropped before `serve_until` did.
+    #[cfg(feature = "plugins")]
+    pub(crate) _plugin_guard: crate::plugins::ShutdownGuard,
 }
 
 impl Server {

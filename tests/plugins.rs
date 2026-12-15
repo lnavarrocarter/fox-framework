@@ -22,6 +22,8 @@ enum Start {
     Fail,
     Hang,
     Panic,
+    /// Panics in `start` itself, before returning a future.
+    PanicEarly,
 }
 
 /// A plugin that records its start and shutdown in a shared log.
@@ -31,6 +33,7 @@ struct Probe {
     log: Log,
     start: Start,
     hang_on_shutdown: bool,
+    panic_early_on_shutdown: bool,
 }
 
 fn probe(name: &'static str, log: &Log) -> Probe {
@@ -40,6 +43,7 @@ fn probe(name: &'static str, log: &Log) -> Probe {
         log: log.clone(),
         start: Start::Ok,
         hang_on_shutdown: false,
+        panic_early_on_shutdown: false,
     }
 }
 
@@ -77,12 +81,20 @@ impl Plugin for Probe {
     }
 
     fn start<'a>(&'a self, _ctx: &'a StartContext) -> BoxFuture<'a, Result<(), PluginError>> {
+        if let Start::PanicEarly = self.start {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("start {}", self.name));
+            panic!("start panicked before returning a future");
+        }
         Box::pin(async move {
             self.log
                 .lock()
                 .unwrap()
                 .push(format!("start {}", self.name));
             match self.start {
+                Start::PanicEarly => unreachable!(),
                 Start::Ok => Ok(()),
                 Start::Fail => Err(PluginError::new("connection refused")),
                 Start::Hang => std::future::pending().await,
@@ -92,6 +104,10 @@ impl Plugin for Probe {
     }
 
     fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
+        if self.panic_early_on_shutdown {
+            self.log.lock().unwrap().push(format!("stop {}", self.name));
+            panic!("shutdown panicked before returning a future");
+        }
         Box::pin(async move {
             self.log.lock().unwrap().push(format!("stop {}", self.name));
             if self.hang_on_shutdown {
@@ -458,6 +474,245 @@ async fn a_start_panic_rolls_back() {
     assert!(matches!(error.kind(), PluginErrorKind::StartPanicked));
     assert_eq!(error.plugin(), Some("c"));
     assert_rolled_back(&log, &snapshot);
+}
+
+#[tokio::test]
+async fn a_panic_before_the_start_future_exists_rolls_back() {
+    let (error, log, snapshot) = failed_start(Start::PanicEarly).await;
+    assert!(matches!(error.kind(), PluginErrorKind::StartPanicked));
+    assert_eq!(error.plugin(), Some("c"));
+    assert_rolled_back(&log, &snapshot);
+}
+
+#[tokio::test]
+async fn a_panic_before_the_shutdown_future_exists_does_not_skip_the_others() {
+    let log = log();
+    let mut broken = probe("broken", &log);
+    broken.panic_early_on_shutdown = true;
+    let dispatcher = app()
+        .plugin(probe("first", &log))
+        .unwrap()
+        .plugin(broken)
+        .unwrap()
+        .into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let error = dispatcher.shutdown().await.unwrap_err();
+    assert!(
+        matches!(error.kind(), PluginErrorKind::ShutdownIncomplete { plugins } if plugins == &["broken"])
+    );
+    assert_eq!(
+        entries(&log),
+        ["start first", "start broken", "stop broken", "stop first"]
+    );
+    assert_eq!(
+        states(&dispatcher.plugins()),
+        [
+            ("first", PluginState::Stopped),
+            ("broken", PluginState::Failed)
+        ]
+    );
+}
+
+/// Wait until `name` is in `state`.
+async fn until_state(dispatcher: &fox_framework::Dispatcher, name: &str, state: PluginState) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !states(&dispatcher.plugins()).contains(&(name, state)) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("plugin reached the state");
+}
+
+#[tokio::test]
+async fn shutdown_during_start_cancels_it_and_stops_the_started_plugins() {
+    let log = log();
+    let dispatcher = app()
+        .plugin(probe("a", &log))
+        .unwrap()
+        .plugin(probe("b", &log).start_with(Start::Hang))
+        .unwrap()
+        .plugin(probe("c", &log))
+        .unwrap()
+        .into_dispatcher();
+    let starting = tokio::spawn({
+        let dispatcher = dispatcher.clone();
+        async move { dispatcher.start().await }
+    });
+    until_state(&dispatcher, "b", PluginState::Starting).await;
+
+    dispatcher.shutdown().await.unwrap();
+    assert_eq!(entries(&log), ["start a", "start b", "stop a"]);
+    assert_eq!(
+        states(&dispatcher.plugins()),
+        [
+            ("a", PluginState::Stopped),
+            ("b", PluginState::Stopped),
+            ("c", PluginState::Registered),
+        ]
+    );
+    let error = starting.await.unwrap().unwrap_err();
+    assert!(matches!(error.kind(), PluginErrorKind::StartCancelled));
+    let response = dispatcher.dispatch(request("/"), peer()).await;
+    assert_eq!(response.status(), 503);
+}
+
+#[tokio::test]
+async fn shutdown_before_start_closes_the_app() {
+    let log = log();
+    let dispatcher = app().plugin(probe("a", &log)).unwrap().into_dispatcher();
+    dispatcher.shutdown().await.unwrap();
+    let error = dispatcher.start().await.unwrap_err();
+    assert!(matches!(error.kind(), PluginErrorKind::AlreadyStarted));
+    assert!(entries(&log).is_empty());
+}
+
+#[tokio::test]
+async fn a_cancelled_start_refuses_requests_and_shutdown_stops_what_started() {
+    let log = log();
+    let dispatcher = app()
+        .plugin(probe("a", &log))
+        .unwrap()
+        .plugin(probe("b", &log).start_with(Start::Hang))
+        .unwrap()
+        .into_dispatcher();
+    // The caller gives up on start: its future is dropped mid-way.
+    let gave_up = tokio::time::timeout(Duration::from_millis(50), dispatcher.start()).await;
+    assert!(gave_up.is_err());
+    assert_eq!(
+        states(&dispatcher.plugins()),
+        [("a", PluginState::Running), ("b", PluginState::Failed)]
+    );
+    let response = dispatcher.dispatch(request("/"), peer()).await;
+    assert_eq!(response.status(), 503);
+    dispatcher.shutdown().await.unwrap();
+    assert_eq!(entries(&log), ["start a", "start b", "stop a"]);
+    assert_eq!(
+        states(&dispatcher.plugins())[0],
+        ("a", PluginState::Stopped)
+    );
+}
+
+/// Counts the request spans it creates.
+#[derive(Clone, Default)]
+struct CountingTelemetry(Arc<std::sync::atomic::AtomicUsize>);
+
+impl fox_framework::telemetry::Telemetry for CountingTelemetry {
+    fn start(&self, request: &fox_framework::telemetry::RequestStart<'_>) -> tracing::Span {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        fox_framework::telemetry::request_span(request)
+    }
+}
+
+fn telemetry_plugin(hook: CountingTelemetry) -> impl Plugin {
+    custom("otel", move |app| {
+        app.telemetry(hook.clone())?;
+        Ok(())
+    })
+}
+
+#[tokio::test]
+async fn the_application_telemetry_hook_wins_in_either_order() {
+    for app_first in [true, false] {
+        let (app_hook, plugin_hook) = (CountingTelemetry::default(), CountingTelemetry::default());
+        let app = if app_first {
+            app()
+                .telemetry(app_hook.clone())
+                .plugin(telemetry_plugin(plugin_hook.clone()))
+                .unwrap()
+        } else {
+            app()
+                .plugin(telemetry_plugin(plugin_hook.clone()))
+                .unwrap()
+                .telemetry(app_hook.clone())
+        };
+        assert!(
+            !app.plugins().plugins[0].registered.telemetry,
+            "app_first={app_first}"
+        );
+        let dispatcher = app.into_dispatcher();
+        dispatcher.start().await.unwrap();
+        dispatcher.dispatch(request("/"), peer()).await;
+        let count = |hook: &CountingTelemetry| hook.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(count(&app_hook), 1, "app_first={app_first}");
+        assert_eq!(count(&plugin_hook), 0, "app_first={app_first}");
+    }
+    // Without an application hook, the plugin's is installed and reported.
+    let plugin_hook = CountingTelemetry::default();
+    let dispatcher = app()
+        .plugin(telemetry_plugin(plugin_hook.clone()))
+        .unwrap()
+        .into_dispatcher();
+    assert!(dispatcher.plugins().plugins[0].registered.telemetry);
+    dispatcher.start().await.unwrap();
+    dispatcher.dispatch(request("/"), peer()).await;
+    assert_eq!(plugin_hook.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn dropping_a_bound_server_shuts_its_plugins_down() {
+    let log = log();
+    let server = app()
+        .plugin(probe("a", &log))
+        .unwrap()
+        .plugin(probe("b", &log))
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    drop(server);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while entries(&log).len() < 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("plugins were shut down in the background");
+    assert_eq!(entries(&log), ["start a", "start b", "stop b", "stop a"]);
+}
+
+#[tokio::test]
+async fn cancelling_serve_until_shuts_plugins_down() {
+    let log = log();
+    let server = app()
+        .plugin(probe("a", &log))
+        .unwrap()
+        .bind()
+        .await
+        .unwrap();
+    let serving = tokio::spawn(server.serve_until(std::future::pending()));
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    serving.abort();
+    let _ = serving.await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while entries(&log).len() < 2 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("plugins were shut down in the background");
+    assert_eq!(entries(&log), ["start a", "stop a"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn start_until_bounds_the_whole_start() {
+    let log = log();
+    let dispatcher = app()
+        .plugin(probe("a", &log))
+        .unwrap()
+        .plugin(probe("b", &log).start_with(Start::Hang))
+        .unwrap()
+        .into_dispatcher();
+    assert!(dispatcher.has_plugins());
+    let limit = std::time::Instant::now() + Duration::from_millis(100);
+    let error = dispatcher.start_until(limit).await.unwrap_err();
+    // The plugin's own timeout is 1 s; the shared limit cut it shorter.
+    assert!(
+        matches!(error.kind(), PluginErrorKind::StartTimeout { timeout } if *timeout <= Duration::from_millis(100)),
+        "{error}"
+    );
+    assert_eq!(error.plugin(), Some("b"));
+    assert_eq!(entries(&log), ["start a", "start b", "stop a"]);
 }
 
 #[tokio::test(start_paused = true)]

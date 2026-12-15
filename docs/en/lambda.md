@@ -115,6 +115,8 @@ REST APIs only deliver binary responses when the API lists binary media types
 | `LambdaConfig::base_path` | none | Prefix removed before routing |
 | `LambdaConfig::max_response_bytes` | 6 MiB | Larger serialized responses become `500 response too large` |
 | `LambdaConfig::deadline_margin` | 1 s | Requests end this long before the invocation deadline (at most 60 s) |
+| `LambdaConfig::start_timeout` | 8 s | Total time plugins get to start during init (1 ms to 15 min) |
+| `LambdaConfig::shutdown_timeout` | 300 ms | Time plugins get to shut down after `SIGTERM` (1 ms to 2 s) |
 | `ServerConfig::max_body_bytes` | 1 MiB | Larger decoded request bodies get 413 |
 | `ServerConfig::request_timeout` | 30 s | Handler deadline (408); set it below the function timeout |
 
@@ -133,11 +135,32 @@ budgets still apply. WebSockets
 need a connection and fail with 500; API Gateway WebSocket APIs are a
 different event model and are not supported.
 
+## Plugins
+
+An app with [plugins](plugin-api.md) works unchanged. `FoxLambda::run` starts
+them in order during Lambda's init phase, before polling for the first event,
+within `LambdaConfig::start_timeout` in total (each plugin also keeps its own
+`Plugin::start_timeout`). If one fails, the plugins already started are shut
+down, the error is logged and `run` returns `LambdaError::Plugin` without
+polling: init fails loudly instead of answering 503. Call `FoxLambda::start`
+yourself if you drive events through `handle` instead of `run`; until plugins
+have started, every request gets 503.
+
+`run` then listens for `SIGTERM` with `fox_framework::shutdown_signal` and, on
+the signal, shuts plugins down in reverse order within
+`LambdaConfig::shutdown_timeout` before returning. Lambda only sends `SIGTERM`
+when at least one extension is registered (for example a telemetry layer).
+Without one, the environment is frozen and then killed without a signal, so
+plugin shutdown cannot run: plugins must not rely on it for correctness (flush
+per invocation if data must not be lost). Apps without plugins install no
+signal handler.
+
 ## Errors
 
-`LambdaError` is `Config` (invalid `LambdaConfig`), `UnsupportedEvent` and
-`Runtime` (the runtime client failed). Function errors are reported to Lambda
-with the types `Fox.Config`, `Fox.UnsupportedEvent` and `Fox.Runtime`.
+`LambdaError` is `Config` (invalid `LambdaConfig`), `UnsupportedEvent`,
+`Runtime` (the runtime client failed) and `Plugin` (a plugin failed to start or
+stop). Function errors are reported to Lambda with the types `Fox.Config`,
+`Fox.UnsupportedEvent`, `Fox.Runtime` and `Fox.Plugin`.
 Handler errors are not function errors: they are HTTP responses (`500` with
 the usual generic body for `HttpError::internal`).
 

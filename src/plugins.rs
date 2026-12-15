@@ -81,12 +81,10 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU8, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use tokio::sync::watch;
 
 /// Boxed future returned by [`Plugin::start`] and [`Plugin::shutdown`].
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -217,8 +215,13 @@ impl PluginRegistrar<'_> {
 
     /// Install the request telemetry hook, like
     /// [`App::telemetry`](crate::App::telemetry). Only one plugin may do so;
-    /// a second one gets [`PluginErrorKind::TelemetryConflict`]. A later
-    /// call to `App::telemetry` by the application still replaces it.
+    /// a second one gets [`PluginErrorKind::TelemetryConflict`].
+    ///
+    /// The application's own hook always wins, whatever the order: if the
+    /// app called `App::telemetry` before this plugin was registered, the
+    /// plugin's hook is not installed (and logged); if it calls it later, it
+    /// replaces the plugin's. [`Registered::telemetry`] reports whether the
+    /// plugin's hook is the installed one.
     pub fn telemetry(
         &mut self,
         telemetry: impl crate::telemetry::Telemetry,
@@ -231,9 +234,16 @@ impl PluginRegistrar<'_> {
                 },
             ));
         }
-        self.app.telemetry = Arc::new(telemetry);
         self.app.plugins.telemetry_owner = Some(self.plugin);
-        self.registered.telemetry = true;
+        if self.app.plugins.app_telemetry {
+            tracing::info!(
+                plugin = self.plugin,
+                "the application installed a telemetry hook; keeping it instead of the plugin's"
+            );
+        } else {
+            self.app.telemetry = Arc::new(telemetry);
+            self.registered.telemetry = true;
+        }
         Ok(self)
     }
 
@@ -414,8 +424,11 @@ pub enum PluginErrorKind {
         /// The plugin's start timeout.
         timeout: Duration,
     },
-    /// [`Plugin::start`] panicked.
+    /// [`Plugin::start`] panicked, while building its future or polling it.
     StartPanicked,
+    /// A shutdown was requested while plugins were starting: the plugin
+    /// being started was cancelled and the others were shut down.
+    StartCancelled,
     /// Some plugins did not finish [`Plugin::shutdown`] before the deadline,
     /// or panicked in it. Every other plugin was still shut down.
     ShutdownIncomplete {
@@ -520,6 +533,9 @@ impl fmt::Display for PluginErrorKind {
             Self::StartPanicked => {
                 f.write_str("start panicked; plugins already started were shut down")
             }
+            Self::StartCancelled => f.write_str(
+                "shutdown was requested during start; plugins already started were shut down",
+            ),
             Self::ShutdownIncomplete { plugins } => write!(
                 f,
                 "shutdown timed out or panicked for: {}",
@@ -563,7 +579,8 @@ pub enum PluginState {
     Running,
     /// [`Plugin::shutdown`] is running.
     Stopping,
-    /// Shut down, including after a rollback.
+    /// Shut down, including after a rollback, or whose start was cancelled
+    /// by a shutdown request.
     Stopped,
     /// Start failed, timed out or panicked, or shutdown timed out or panicked.
     Failed,
@@ -621,7 +638,9 @@ pub struct Registered {
     /// Rust type names of the services provided. Diagnostic only: type
     /// names are not guaranteed stable across compiler versions.
     pub services: Vec<String>,
-    /// Whether the plugin installed the telemetry hook.
+    /// Whether the plugin's telemetry hook is the installed one. It is
+    /// `false` when the application installed its own with `App::telemetry`,
+    /// before or after the plugin, because the application's hook wins.
     pub telemetry: bool,
 }
 
@@ -699,14 +718,66 @@ const STARTING: u8 = 1;
 const RUNNING: u8 = 2;
 const STOPPING: u8 = 3;
 const STOPPED: u8 = 4;
+/// A start future was dropped before it finished: some plugins may be
+/// running, requests are refused and shutdown stops whatever runs.
+const ABORTED: u8 = 5;
 
 /// The plugins of one app, their services and their lifecycle.
-#[derive(Default)]
 pub(crate) struct Registry {
     entries: Vec<Entry>,
     pub(crate) services: Arc<Services>,
+    /// First plugin that called [`PluginRegistrar::telemetry`].
     telemetry_owner: Option<&'static str>,
-    phase: AtomicU8,
+    /// Whether the application called `App::telemetry`; its hook always wins.
+    pub(crate) app_telemetry: bool,
+    phase: watch::Sender<u8>,
+    /// Set by a shutdown that arrives while plugins are starting; start
+    /// stops early and rolls back before this deadline.
+    shutdown_request: watch::Sender<Option<Instant>>,
+    /// Plugins whose shutdown timed out or panicked during the last rollback.
+    rollback_incomplete: Mutex<Vec<&'static str>>,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            services: Arc::default(),
+            telemetry_owner: None,
+            app_telemetry: false,
+            phase: watch::channel(IDLE).0,
+            shutdown_request: watch::channel(None).0,
+            rollback_incomplete: Mutex::default(),
+        }
+    }
+}
+
+/// Marks the start as aborted if its future is dropped before it finished.
+struct StartGuard<'a> {
+    registry: &'a Registry,
+    finished: bool,
+}
+
+impl Drop for StartGuard<'_> {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        for entry in &self.registry.entries {
+            if entry.state() == PluginState::Starting {
+                entry.set_state(PluginState::Failed);
+            }
+        }
+        self.registry.phase.send_replace(ABORTED);
+        tracing::error!(
+            "plugin start was cancelled before it finished; requests are refused and plugins already started run until shutdown"
+        );
+    }
+}
+
+enum Started {
+    Done(Result<Result<Result<(), PluginError>, ()>, tokio::time::error::Elapsed>),
+    ShutdownRequested,
 }
 
 impl Registry {
@@ -747,9 +818,40 @@ impl Registry {
         Ok(())
     }
 
+    fn phase(&self) -> u8 {
+        *self.phase.borrow()
+    }
+
+    /// Move from `from` to `to` atomically; false if the phase was not `from`.
+    fn transition(&self, from: u8, to: u8) -> bool {
+        self.phase.send_if_modified(|phase| {
+            if *phase == from {
+                *phase = to;
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    pub(crate) fn has_plugins(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    /// Whether plugins may need a shutdown: started (fully or partly) and
+    /// not stopped yet.
+    pub(crate) fn needs_shutdown(&self) -> bool {
+        matches!(self.phase(), STARTING | RUNNING | ABORTED)
+    }
+
     /// Whether requests may be dispatched: no plugins, or all running.
     pub(crate) fn ready(&self) -> bool {
-        self.entries.is_empty() || self.phase.load(Ordering::Acquire) == RUNNING
+        self.entries.is_empty() || self.phase() == RUNNING
+    }
+
+    /// The hook a plugin may install, unless the application installed one.
+    pub(crate) fn telemetry_installed_by(&self, plugin: &str) -> bool {
+        !self.app_telemetry && self.telemetry_owner == Some(plugin)
     }
 
     pub(crate) fn snapshot(&self) -> PluginSnapshot {
@@ -758,99 +860,188 @@ impl Registry {
             plugins: self
                 .entries
                 .iter()
-                .map(|entry| PluginInfo {
-                    name: entry.name.to_owned(),
-                    version: entry.plugin.version().to_owned(),
-                    depends_on: entry
-                        .plugin
-                        .depends_on()
-                        .iter()
-                        .map(|name| (*name).to_owned())
-                        .collect(),
-                    state: entry.state(),
-                    start_timeout_ms: u64::try_from(entry.start_timeout.as_millis())
-                        .unwrap_or(u64::MAX),
-                    registered: entry.registered.clone(),
+                .map(|entry| {
+                    let mut registered = entry.registered.clone();
+                    registered.telemetry = self.telemetry_installed_by(entry.name);
+                    PluginInfo {
+                        name: entry.name.to_owned(),
+                        version: entry.plugin.version().to_owned(),
+                        depends_on: entry
+                            .plugin
+                            .depends_on()
+                            .iter()
+                            .map(|name| (*name).to_owned())
+                            .collect(),
+                        state: entry.state(),
+                        start_timeout_ms: u64::try_from(entry.start_timeout.as_millis())
+                            .unwrap_or(u64::MAX),
+                        registered,
+                    }
                 })
                 .collect(),
         }
     }
 
-    /// Start every plugin in order. On failure, shut down those already
-    /// started (in reverse, within `rollback_timeout`) and return the error.
-    pub(crate) async fn start(&self, rollback_timeout: Duration) -> Result<(), PluginError> {
-        if self
-            .phase
-            .compare_exchange(IDLE, STARTING, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+    /// Start every plugin in order, each before its own start timeout and
+    /// before `limit`, if given. On failure, shut down those already started
+    /// (in reverse, within `rollback_timeout`) and return the error. A
+    /// shutdown requested meanwhile cancels the plugin being started and
+    /// rolls back the others before the shutdown's deadline.
+    pub(crate) async fn start(
+        &self,
+        rollback_timeout: Duration,
+        limit: Option<Instant>,
+    ) -> Result<(), PluginError> {
+        if !self.transition(IDLE, STARTING) {
             return Err(PluginError::without_plugin(PluginErrorKind::AlreadyStarted));
         }
+        let mut guard = StartGuard {
+            registry: self,
+            finished: false,
+        };
+        let mut requested = self.shutdown_request.subscribe();
         let runtime = tokio::runtime::Handle::current();
         for (index, entry) in self.entries.iter().enumerate() {
+            if requested.borrow().is_some() {
+                return self.cancel_start(index, &mut guard).await;
+            }
             entry.set_state(PluginState::Starting);
-            let deadline = Instant::now() + entry.start_timeout;
+            let begun = Instant::now();
+            let mut deadline = begun + entry.start_timeout;
+            if let Some(limit) = limit {
+                deadline = deadline.min(limit);
+            }
             let context = StartContext {
                 plugin: entry.name,
                 services: self.services.clone(),
                 runtime: runtime.clone(),
                 deadline,
             };
-            let started = tokio::time::timeout(
-                entry.start_timeout,
-                crate::server::CatchPanic(Box::pin(entry.plugin.start(&context))),
-            )
-            .await;
+            // The call itself is inside the polled future, so a panic while
+            // building the plugin's future is caught too.
+            let start = async { entry.plugin.start(&context).await };
+            let started = tokio::select! {
+                biased;
+                _ = requested.wait_for(Option::is_some) => Started::ShutdownRequested,
+                started = tokio::time::timeout_at(
+                    tokio::time::Instant::from_std(deadline),
+                    crate::server::CatchPanic(Box::pin(start)),
+                ) => Started::Done(started),
+            };
             let error = match started {
-                Ok(Ok(Ok(()))) => {
+                Started::ShutdownRequested => {
+                    entry.set_state(PluginState::Stopped);
+                    return self.cancel_start(index, &mut guard).await;
+                }
+                Started::Done(Ok(Ok(Ok(())))) => {
                     entry.set_state(PluginState::Running);
                     tracing::info!(plugin = entry.name, "plugin started");
                     continue;
                 }
-                Ok(Ok(Err(error))) => error.attributed(entry.name),
-                Ok(Err(())) => PluginError::for_plugin(entry.name, PluginErrorKind::StartPanicked),
-                Err(_) => PluginError::for_plugin(
+                Started::Done(Ok(Ok(Err(error)))) => error.attributed(entry.name),
+                Started::Done(Ok(Err(()))) => {
+                    PluginError::for_plugin(entry.name, PluginErrorKind::StartPanicked)
+                }
+                Started::Done(Err(_)) => PluginError::for_plugin(
                     entry.name,
                     PluginErrorKind::StartTimeout {
-                        timeout: entry.start_timeout,
+                        timeout: deadline.saturating_duration_since(begun),
                     },
                 ),
             };
             entry.set_state(PluginState::Failed);
             tracing::error!(plugin = entry.name, %error, "plugin start failed; rolling back");
-            let deadline = Instant::now() + rollback_timeout;
-            let incomplete = stop(&self.entries[..index], deadline).await;
-            if !incomplete.is_empty() {
-                tracing::warn!(plugins = ?incomplete, "rollback shutdown incomplete");
-            }
-            self.phase.store(STOPPED, Ordering::Release);
+            let deadline = (*requested.borrow()).unwrap_or(Instant::now() + rollback_timeout);
+            self.roll_back(index, deadline, &mut guard).await;
             return Err(error);
         }
-        self.phase.store(RUNNING, Ordering::Release);
+        guard.finished = true;
+        self.phase.send_replace(RUNNING);
         Ok(())
     }
 
-    /// Shut down running plugins in reverse order before `deadline`. Does
-    /// nothing unless the plugins are running.
+    async fn cancel_start(
+        &self,
+        started: usize,
+        guard: &mut StartGuard<'_>,
+    ) -> Result<(), PluginError> {
+        tracing::info!("shutdown requested while plugins were starting; rolling back");
+        let deadline = (*self.shutdown_request.borrow()).unwrap_or_else(Instant::now);
+        self.roll_back(started, deadline, guard).await;
+        Err(PluginError::without_plugin(PluginErrorKind::StartCancelled))
+    }
+
+    /// Stop the first `started` entries in reverse and end in `STOPPED`.
+    async fn roll_back(&self, started: usize, deadline: Instant, guard: &mut StartGuard<'_>) {
+        let incomplete = stop(&self.entries[..started], deadline).await;
+        if !incomplete.is_empty() {
+            tracing::warn!(plugins = ?incomplete, "rollback shutdown incomplete");
+        }
+        *self
+            .rollback_incomplete
+            .lock()
+            .expect("plugin rollback poisoned") = incomplete;
+        guard.finished = true;
+        self.phase.send_replace(STOPPED);
+    }
+
+    /// Shut down every running plugin in reverse order before `deadline`.
+    ///
+    /// While plugins are starting, the start is asked to stop and roll back
+    /// before `deadline`, and this waits for it. Before any start, the
+    /// registry is closed so a later start fails. A concurrent shutdown waits
+    /// for the first one. It only returns `Ok` once no plugin runs.
     pub(crate) async fn shutdown(&self, deadline: Instant) -> Result<(), PluginError> {
-        if self
-            .phase
-            .compare_exchange(RUNNING, STOPPING, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return Ok(());
+        let mut phase = self.phase.subscribe();
+        let mut waited_for_start = false;
+        loop {
+            let current = *phase.borrow_and_update();
+            match current {
+                IDLE => {
+                    if self.transition(IDLE, STOPPED) {
+                        return Ok(());
+                    }
+                }
+                STARTING => {
+                    self.shutdown_request.send_replace(Some(deadline));
+                    waited_for_start = true;
+                    let _ = phase.wait_for(|phase| *phase != STARTING).await;
+                }
+                RUNNING | ABORTED => {
+                    if self.transition(current, STOPPING) {
+                        let incomplete = stop(&self.entries, deadline).await;
+                        self.phase.send_replace(STOPPED);
+                        return incomplete_result(incomplete);
+                    }
+                }
+                STOPPING => {
+                    let _ = phase.wait_for(|phase| *phase != STOPPING).await;
+                }
+                _ => {
+                    if !waited_for_start {
+                        return Ok(());
+                    }
+                    let incomplete = self
+                        .rollback_incomplete
+                        .lock()
+                        .expect("plugin rollback poisoned")
+                        .clone();
+                    return incomplete_result(incomplete);
+                }
+            }
         }
-        let incomplete = stop(&self.entries, deadline).await;
-        self.phase.store(STOPPED, Ordering::Release);
-        if incomplete.is_empty() {
-            Ok(())
-        } else {
-            Err(PluginError::without_plugin(
-                PluginErrorKind::ShutdownIncomplete {
-                    plugins: incomplete.into_iter().map(str::to_owned).collect(),
-                },
-            ))
-        }
+    }
+}
+
+fn incomplete_result(incomplete: Vec<&'static str>) -> Result<(), PluginError> {
+    if incomplete.is_empty() {
+        Ok(())
+    } else {
+        Err(PluginError::without_plugin(
+            PluginErrorKind::ShutdownIncomplete {
+                plugins: incomplete.into_iter().map(str::to_owned).collect(),
+            },
+        ))
     }
 }
 
@@ -868,9 +1059,12 @@ async fn stop(entries: &[Entry], deadline: Instant) -> Vec<&'static str> {
             plugin: entry.name,
             deadline,
         };
+        // Called inside the polled future, so a panic while building the
+        // plugin's future is caught too.
+        let shutdown = async { entry.plugin.shutdown(&context).await };
         let stopped = tokio::time::timeout_at(
             tokio::time::Instant::from_std(deadline),
-            crate::server::CatchPanic(Box::pin(entry.plugin.shutdown(&context))),
+            crate::server::CatchPanic(Box::pin(shutdown)),
         )
         .await;
         match stopped {
@@ -891,6 +1085,36 @@ async fn stop(entries: &[Entry], deadline: Instant) -> Vec<&'static str> {
         }
     }
     incomplete
+}
+
+/// Shuts plugins down if the server is dropped, or `serve_until` cancelled,
+/// while they still run: a bounded, best-effort shutdown spawned on the
+/// current Tokio runtime.
+pub(crate) struct ShutdownGuard(pub(crate) Arc<App>);
+
+impl Drop for ShutdownGuard {
+    fn drop(&mut self) {
+        let app = &self.0;
+        if !app.plugins.needs_shutdown() {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(
+                "server dropped outside a Tokio runtime while plugins run; they were not shut down"
+            );
+            return;
+        };
+        tracing::warn!(
+            "server dropped before serve_until finished; shutting plugins down in the background"
+        );
+        let app = app.clone();
+        runtime.spawn(async move {
+            let deadline = Instant::now() + app.config.shutdown_timeout;
+            if let Err(error) = app.plugins.shutdown(deadline).await {
+                tracing::warn!(%error, "background plugin shutdown incomplete");
+            }
+        });
+    }
 }
 
 fn valid_name(name: &str) -> bool {
@@ -962,18 +1186,48 @@ impl crate::Dispatcher {
     pub async fn start(&self) -> Result<(), PluginError> {
         self.app
             .plugins
-            .start(self.app.config.shutdown_timeout)
+            .start(self.app.config.shutdown_timeout, None)
+            .await
+    }
+
+    /// Like [`Dispatcher::start`], but every plugin must also have started
+    /// by `deadline`; a plugin still starting then fails with
+    /// [`PluginErrorKind::StartTimeout`] (reporting the time it was given)
+    /// and the others are rolled back. Use it when the transport bounds
+    /// initialization, such as Lambda's init phase.
+    pub async fn start_until(&self, deadline: Instant) -> Result<(), PluginError> {
+        self.app
+            .plugins
+            .start(self.app.config.shutdown_timeout, Some(deadline))
             .await
     }
 
     /// Shut the plugins down in reverse order within
     /// [`ServerConfig::shutdown_timeout`](crate::ServerConfig::shutdown_timeout)
-    /// from now. Does nothing if they are not running. Later requests get `503`.
+    /// from now. Later requests get `503`.
+    ///
+    /// While [`Dispatcher::start`] is still running, the plugin being started
+    /// is cancelled and the others are rolled back before the deadline (that
+    /// start then fails with [`PluginErrorKind::StartCancelled`]). Called
+    /// before any start, it closes the app: a later start fails with
+    /// [`PluginErrorKind::AlreadyStarted`]. Returns `Ok` only when no plugin
+    /// is left running.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
-        self.app
-            .plugins
-            .shutdown(Instant::now() + self.app.config.shutdown_timeout)
+        self.shutdown_until(Instant::now() + self.app.config.shutdown_timeout)
             .await
+    }
+
+    /// Like [`Dispatcher::shutdown`], with an explicit deadline, for
+    /// transports that allow less time than `shutdown_timeout` (Lambda gives
+    /// a few hundred milliseconds after `SIGTERM`).
+    pub async fn shutdown_until(&self, deadline: Instant) -> Result<(), PluginError> {
+        self.app.plugins.shutdown(deadline).await
+    }
+
+    /// Whether the app has any plugins, so a transport can tell if
+    /// [`Dispatcher::start`] has work to do.
+    pub fn has_plugins(&self) -> bool {
+        self.app.plugins.has_plugins()
     }
 
     /// Describe every plugin and its current state. See [`PluginSnapshot`].

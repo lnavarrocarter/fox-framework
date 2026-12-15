@@ -159,11 +159,15 @@ impl App {
     }
 
     /// Install a request telemetry hook such as `fox_otel`'s; replaces the
-    /// default [`crate::telemetry::Conventions`], or any hook installed
-    /// earlier, including by a plugin. Handlers always run inside the
-    /// conventional `http.request` span.
+    /// default [`crate::telemetry::Conventions`] and any hook installed by a
+    /// plugin, whether that plugin was registered before or after this call.
+    /// Handlers always run inside the conventional `http.request` span.
     pub fn telemetry(mut self, telemetry: impl crate::telemetry::Telemetry) -> Self {
         self.telemetry = Arc::new(telemetry);
+        #[cfg(feature = "plugins")]
+        {
+            self.plugins.app_telemetry = true;
+        }
         self
     }
 
@@ -228,16 +232,25 @@ impl App {
     /// are shut down, the listener is closed and the
     /// [`PluginError`](crate::plugins::PluginError) is returned inside an
     /// [`io::Error`] (kind `Other`; use `get_ref` and `downcast_ref` to read it).
+    ///
+    /// If the returned `Server` is dropped, or its `serve_until` future is
+    /// cancelled, before plugins were shut down, a bounded best-effort
+    /// shutdown (within `shutdown_timeout`) is spawned on the current Tokio
+    /// runtime and a warning is logged. It cannot run once the runtime
+    /// itself is shutting down, so prefer awaiting `serve_until`.
     pub async fn bind(self) -> io::Result<Server> {
         let listener = TcpListener::bind(self.config.listen_addr).await?;
         #[cfg(feature = "plugins")]
         self.plugins
-            .start(self.config.shutdown_timeout)
+            .start(self.config.shutdown_timeout, None)
             .await
             .map_err(io::Error::other)?;
+        let app = Arc::new(self);
         Ok(Server {
             listener,
-            app: Arc::new(self),
+            #[cfg(feature = "plugins")]
+            _plugin_guard: crate::plugins::ShutdownGuard(app.clone()),
+            app,
         })
     }
 

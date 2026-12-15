@@ -121,6 +121,8 @@ necesitan nada.
 | `LambdaConfig::base_path` | ninguno | Prefijo que se quita antes de enrutar |
 | `LambdaConfig::max_response_bytes` | 6 MiB | Respuestas serializadas mayores pasan a `500 response too large` |
 | `LambdaConfig::deadline_margin` | 1 s | Las peticiones terminan este tiempo antes del plazo de la invocación (máximo 60 s) |
+| `LambdaConfig::start_timeout` | 8 s | Tiempo total que tienen los plugins para arrancar durante el init (1 ms a 15 min) |
+| `LambdaConfig::shutdown_timeout` | 300 ms | Tiempo que tienen los plugins para apagarse tras `SIGTERM` (1 ms a 2 s) |
 | `ServerConfig::max_body_bytes` | 1 MiB | Cuerpos de petición decodificados mayores reciben 413 |
 | `ServerConfig::request_timeout` | 30 s | Plazo del handler (408); ponlo por debajo del timeout de la función |
 
@@ -140,11 +142,32 @@ normales. Los presupuestos de bytes y eventos del stream siguen aplicando. Los W
 500; las APIs WebSocket de API Gateway son otro modelo de eventos y no están
 soportadas.
 
+## Plugins
+
+Una app con [plugins](plugin-api.md) funciona sin cambios. `FoxLambda::run` los
+arranca en orden durante la fase init de Lambda, antes de pedir el primer
+evento, dentro de `LambdaConfig::start_timeout` en total (cada plugin conserva
+además su propio `Plugin::start_timeout`). Si uno falla, los ya arrancados se
+apagan, el error se registra en el log y `run` devuelve `LambdaError::Plugin`
+sin pedir eventos: el init falla de forma visible en vez de responder 503.
+Llama tú a `FoxLambda::start` si procesas eventos con `handle` en lugar de
+`run`; hasta que los plugins arrancan, cada petición recibe 503.
+
+Después `run` escucha `SIGTERM` con `fox_framework::shutdown_signal` y, al
+recibirlo, apaga los plugins en orden inverso dentro de
+`LambdaConfig::shutdown_timeout` antes de volver. Lambda solo envía `SIGTERM`
+si hay al menos una extensión registrada (por ejemplo una capa de
+telemetría). Sin ninguna, el entorno se congela y luego se termina sin señal,
+así que el apagado de plugins no puede ejecutarse: los plugins no deben
+depender de él para ser correctos (vacía los datos en cada invocación si no se
+pueden perder). Las apps sin plugins no instalan ningún manejador de señales.
+
 ## Errores
 
-`LambdaError` es `Config` (`LambdaConfig` inválida), `UnsupportedEvent` y
-`Runtime` (falló el cliente del runtime). Los errores de función se informan a
-Lambda con los tipos `Fox.Config`, `Fox.UnsupportedEvent` y `Fox.Runtime`. Los
+`LambdaError` es `Config` (`LambdaConfig` inválida), `UnsupportedEvent`,
+`Runtime` (falló el cliente del runtime) y `Plugin` (un plugin no pudo arrancar
+o apagarse). Los errores de función se informan a Lambda con los tipos
+`Fox.Config`, `Fox.UnsupportedEvent`, `Fox.Runtime` y `Fox.Plugin`. Los
 errores de los handlers no son errores de función: son respuestas HTTP (`500`
 con el cuerpo genérico habitual para `HttpError::internal`).
 

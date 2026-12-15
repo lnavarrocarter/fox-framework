@@ -81,8 +81,19 @@ Shutdown is called only for plugins that started. Every one is called, even
 when an earlier one used up the deadline; a shutdown still running at the
 deadline is cancelled and reported in `ShutdownIncomplete`, and
 `serve_until` then returns `TimedOut`. Plugins stop after the connections
-drain, so in-flight requests can still use their services. A `Server` that
-is dropped without `serve_until` does not shut its plugins down.
+drain, so in-flight requests can still use their services.
+
+If a `Server` is dropped, or its `serve_until` future is cancelled, while
+plugins run, a bounded best-effort shutdown (within `shutdown_timeout`) is
+spawned on the current Tokio runtime and a warning is logged. It cannot run
+once the runtime itself is shutting down, so await `serve_until`.
+
+A shutdown requested while plugins are still starting cancels the plugin
+being started, shuts down those already started before its deadline and makes
+the start fail with `StartCancelled`. A shutdown before any start closes the
+app, so a later start fails with `AlreadyStarted`. Shutdown only reports
+success once no plugin is running; a panic in `start` or `shutdown`, even
+before the plugin's future exists, is caught like any other failure.
 
 ## Order and registration errors
 
@@ -106,14 +117,16 @@ dependency order, and it is the start order. Every check fails at once, with a
 | `Failed` | The plugin's own error (`PluginError::new`). |
 
 At runtime: `MissingService` (no plugin provided that type), `AlreadyStarted`,
-`StartTimeout`, `StartPanicked` and `ShutdownIncomplete`.
+`StartTimeout`, `StartPanicked`, `StartCancelled` and `ShutdownIncomplete`.
 
 ## What a plugin may register
 
 Through `PluginRegistrar`: `route` (as `App::route`), `middleware` (appended
 to the global chain, after any middleware added before the plugin),
-`health_check` (with the `health` feature), `telemetry` (one plugin at most;
-the application's own `App::telemetry` still replaces it) and `provide`. A
+`health_check` (with the `health` feature), `telemetry` (one plugin at most)
+and `provide`. The application's own `App::telemetry` always wins, whether it
+is called before or after the plugin is registered; the snapshot's
+`telemetry` field says whether the plugin's hook is the installed one. A
 plugin cannot see or change the server config, other plugins' routes and
 middleware, or the template engine.
 
@@ -129,6 +142,9 @@ transient factories: per-request state stays in the handler.
 stops plugins explicitly. With plugins registered, every request is answered
 with `503` until `Dispatcher::start` succeeds, and again after
 `Dispatcher::shutdown`. An app without plugins needs neither call.
+`start_until` and `shutdown_until` take an explicit deadline for transports
+that bound initialization or shutdown; `fox-lambda` uses them (see
+[AWS Lambda](lambda.md#plugins)).
 
 ```rust,ignore
 let dispatcher = app.into_dispatcher();
@@ -184,5 +200,6 @@ fields may appear within a version. Service type names come from
   cycle.
 - Shutdown starts after the connection drain rather than alongside it, so
   requests in flight keep their services; it shares the same deadline.
-- `Dispatcher` gains `start`, `shutdown` and `plugins`, and answers `503`
-  while plugins are not running.
+- `Dispatcher` gains `start`, `start_until`, `shutdown`, `shutdown_until`,
+  `has_plugins` and `plugins`, and answers `503` while plugins are not
+  running. `fox-lambda` starts plugins during init and stops them on `SIGTERM`.

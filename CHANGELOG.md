@@ -15,7 +15,16 @@
   `plugins` and answers `503` while plugins are not running.
   `App::plugins()` returns a serializable `PluginSnapshot`
   (`format_version: 1`) with each plugin's version, dependencies, state and
-  contributions, never config values.
+  contributions, never config values. A shutdown during start cancels it and
+  rolls back (`StartCancelled`); a dropped `Server` shuts its plugins down in
+  the background; the application's `App::telemetry` always wins over a
+  plugin's hook. `Dispatcher` also gains `start_until`, `shutdown_until` and
+  `has_plugins`.
+- `fox-lambda` starts the app's plugins during init within the new
+  `LambdaConfig::start_timeout` (8 s), fails init with `LambdaError::Plugin`
+  (`Fox.Plugin`) when one cannot start, and shuts them down on `SIGTERM`
+  within `LambdaConfig::shutdown_timeout` (300 ms). `FoxLambda::start` and
+  `FoxLambda::shutdown` are public for custom event loops.
 - HTML parsing moves to html5ever 0.40. The parser now pauses at
   `<meta charset>`; Fox keeps feeding it, so documents with that tag keep all
   of their content.
