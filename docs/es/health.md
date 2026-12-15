@@ -64,6 +64,11 @@ deje de enviar tráfico, y después cierra el listener y drena las conexiones
 con `ServerConfig::shutdown_timeout`. Liveness sigue en `200` durante todo el
 proceso.
 
+El apagado se pide cuando se resuelve el future pasado a
+`Server::serve_until`. `fox_framework::shutdown_signal()` se resuelve con
+`SIGTERM` (Docker, Kubernetes, systemd) o `SIGINT`; ver
+[despliegue](deploy.md).
+
 ## Límites
 
 Los checks son código de la aplicación: un check que ignora la cancelación

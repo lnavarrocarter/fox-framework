@@ -30,6 +30,7 @@ HTTP alpha implements the server and project CLI. The H2 branch adds the
 - [Document stores: MongoDB and DynamoDB](documents.md)
 - [Vector stores: pgvector, Qdrant, Chroma and Pinecone](vectors.md)
 - [Events: typed bus, transactional outbox and brokers](events.md)
+- [Deployment: Docker, Compose, Kubernetes, systemd and LXC](deploy.md)
 - [Real iPhone/Android acceptance artifact](mobile-acceptance.md)
 - [Real browser render: WebAssembly MVP and mobile limits](wasm.md)
 - [Bounded engine fuzzing and reproduction](fuzzing.md)

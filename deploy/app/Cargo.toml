@@ -1,0 +1,23 @@
+[package]
+name = "fox-deploy-example"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The service the deploy/ templates (Docker, Helm, systemd, LXC) build and run"
+publish = false
+
+[[bin]]
+name = "fox-app"
+path = "src/main.rs"
+
+[dependencies]
+fox-framework = { path = "../..", features = ["health"] }
+fox-otel = { path = "../../crates/fox-otel" }
+fox-redis = { path = "../../crates/fox-redis" }
+fox-sql = { path = "../../crates/fox-sql" }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

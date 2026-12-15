@@ -3,3 +3,5 @@ target
 .dev
 .env
 .env.*
+**/.env
+website

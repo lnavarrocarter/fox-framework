@@ -79,9 +79,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
     let server = app.bind().await?;
     println!("Ready at {}", server.local_addr()?);
-    server.serve_until(async {
-        tokio::signal::ctrl_c().await.expect("cannot receive Ctrl-C");
-    }).await?;
+    // SIGTERM or Ctrl-C: stop accepting and drain connections.
+    server.serve_until(fox_framework::shutdown_signal()).await?;
     Ok(())
 }
 # }

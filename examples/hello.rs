@@ -32,17 +32,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })?;
     let server = app.bind().await?;
     tracing::info!(address = %server.local_addr()?, "Fox is ready");
-    let (shutdown, receiver) = tokio::sync::oneshot::channel();
-    let mut task = tokio::spawn(server.serve_until(async {
-        let _ = receiver.await;
-    }));
-    tokio::select! {
-        result = &mut task => result??,
-        result = tokio::signal::ctrl_c() => {
-            result?;
-            shutdown.send(()).map_err(|_| "server stopped before shutdown")?;
-            task.await??;
-        }
-    }
+    // Stops on SIGTERM (Docker, Kubernetes, systemd) or Ctrl-C, draining
+    // connections first.
+    server.serve_until(fox_framework::shutdown_signal()).await?;
     Ok(())
 }

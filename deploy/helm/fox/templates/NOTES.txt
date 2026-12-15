@@ -1,0 +1,11 @@
+{{ include "fox.fullname" . }} is deployed.
+
+Readiness: {{ .Values.probes.readiness.path }}   Liveness: {{ .Values.probes.liveness.path }}
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "fox.fullname" . }} 8080:{{ .Values.service.port }}
+  curl -s http://127.0.0.1:8080{{ .Values.probes.readiness.path }}
+{{- if and (not .Values.existingSecret) (not .Values.secrets) }}
+
+No Secret is configured: set existingSecret (recommended) or secrets to give
+the app DATABASE_URL / REDIS_URL.
+{{- end }}

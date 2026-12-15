@@ -1,0 +1,34 @@
+# Production overlay: secrets from an existing Secret, autoscaling, ingress.
+#   helm upgrade --install fox deploy/helm/fox -f deploy/helm/fox/values-prod.yaml \
+#     --set image.tag=<release>
+replicaCount: 3
+existingSecret: fox-app-secrets   # keys: DATABASE_URL, REDIS_URL
+config:
+  FOX_SERVICE_NAME: fox-app
+  RUST_LOG: info
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.observability:4318
+autoscaling:
+  enabled: true
+  minReplicas: 3
+  maxReplicas: 20
+  targetCPUUtilizationPercentage: 65
+podDisruptionBudget:
+  enabled: true
+  maxUnavailable: 1
+resources:
+  requests:
+    cpu: 250m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: fox.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: fox-example-com-tls
+      hosts: [fox.example.com]

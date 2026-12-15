@@ -50,7 +50,7 @@ jobs:
       - name: Verify packaged engine conformance
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          cargo test --all-features --lib --test template --test composition --test site --test web --test api --test auth --test ai --test models --test streaming --test rooms --test health --test resilience --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
+          cargo test --all-features --lib --test template --test composition --test site --test web --test api --test auth --test ai --test models --test streaming --test rooms --test health --test resilience --test shutdown --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
       - name: Build example container
         run: docker build --tag fox-example:ci .
 
@@ -368,3 +368,64 @@ jobs:
           FOX_IT_CHROMA: "1"
           FOX_IT_CHROMA_URL: http://127.0.0.1:8000
         run: cargo test -p fox-chroma --locked --test integration
+
+  # Deployment templates (docs/en/deploy.md): build the image, run the Compose
+  # stack until the app is ready and stops cleanly on SIGTERM, render and
+  # validate the Helm chart, and verify the systemd unit and LXC script.
+  deploy-templates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Explicit bash runs steps with -eo pipefail (the default shell has no
+    # pipefail), so a failure anywhere in a pipeline fails the step.
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build --file deploy/docker/Dockerfile --tag localhost/fox-app:dev .
+      - name: Compose stack becomes ready and drains on SIGTERM
+        run: |
+          compose="docker compose -f deploy/docker/compose.yaml"
+          trap '$compose logs --no-color app; $compose down -v' EXIT
+          $compose up --detach --no-build --wait --wait-timeout 120
+          curl --fail --silent --show-error http://127.0.0.1:8080/readyz
+          $compose stop app
+          code=$(docker inspect --format '{{.State.ExitCode}}' "$($compose ps --all --quiet app)")
+          echo "app exit status: $code"
+          test "$code" = 0
+          # Not a pipe into grep -q: under pipefail, an early grep exit fails it.
+          logs=$($compose logs --no-color app)
+          grep -q 'shutdown signal received signal="SIGTERM"' <<< "$logs"
+          grep -q 'server drained' <<< "$logs"
+      - name: Helm lint and render
+        run: |
+          helm lint --strict deploy/helm/fox
+          mkdir -p target/helm
+          helm template fox deploy/helm/fox > target/helm/default.yaml
+          helm template fox deploy/helm/fox -f deploy/helm/fox/values-dev.yaml > target/helm/dev.yaml
+          helm template fox deploy/helm/fox -f deploy/helm/fox/values-prod.yaml > target/helm/prod.yaml
+          helm template fox deploy/helm/fox --set secrets.DATABASE_URL=postgres://ci --set shutdown.preStopSleep=3 > target/helm/secret.yaml
+      - name: Kubernetes schema validation
+        run: |
+          # The chart's minimum (1.30: native preStop sleep) and a newer release.
+          for version in 1.30.0 1.31.0; do
+            docker run --rm -v "$PWD/target/helm:/manifests:ro" ghcr.io/yannh/kubeconform:v0.7.0 \
+              -strict -summary -kubernetes-version "$version" /manifests
+          done
+      - name: systemd unit and LXC script
+        run: |
+          id=$(docker create localhost/fox-app:dev)
+          docker cp "$id:/usr/local/bin/app" target/fox-app
+          docker rm "$id"
+          sudo install -m 0755 target/fox-app /usr/local/bin/fox-app
+          sudo install -d -m 0750 /etc/fox
+          sudo install -m 0640 deploy/systemd/fox-app.env /etc/fox/fox-app.env
+          systemd-analyze verify --man=no deploy/systemd/fox-app.service
+          systemd-analyze security --offline=yes --threshold=20 --no-pager deploy/systemd/fox-app.service
+          # The gate itself: an unhardened unit must exceed the threshold.
+          printf '[Service]\nExecStart=/usr/bin/true\n' > target/unhardened.service
+          if systemd-analyze security --offline=yes --threshold=20 --no-pager target/unhardened.service > /dev/null; then
+            echo "the security threshold did not reject an unhardened unit"; exit 1
+          fi
+          shellcheck deploy/lxc/proxmox-create.sh
