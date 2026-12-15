@@ -299,9 +299,10 @@ nats.close().await?;
   rest of the batch is neither delivered nor acknowledged and the server
   redelivers it after `ack_wait`. Only messages whose known delivery count
   reached `max_deliver` (which the server will not deliver again) are
-  dead-lettered, so there are no duplicates. `run` stops at the next
-  envelope when `shutdown` completes, so a stalled server cannot hold a
-  shutdown. A batch's first progress acknowledgement goes out as soon as
+  dead-lettered, so there are no duplicates. When `shutdown`
+  completes, `run` stops delivering at the next envelope: the rest of the
+  batch is nak'd, except envelopes on their last delivery, which are still
+  handed to the open bus. A stalled server cannot hold a shutdown. A batch's first progress acknowledgement goes out as soon as
   it is read.
 - Messages the consumer never saw, for example pulled by a fetch that hit
   its deadline or held by a process that died, are redelivered by the

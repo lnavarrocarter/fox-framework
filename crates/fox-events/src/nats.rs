@@ -772,8 +772,12 @@ impl Outcome {
 enum Mode {
     /// Hand envelopes to the bus and acknowledge the outcome.
     Deliver,
-    /// The bus closed or shutdown was asked: hand envelopes back (nak, or
-    /// dead-letter and term on the last delivery) and acknowledge that.
+    /// Shutdown was asked while the bus is open: deliver only envelopes on
+    /// their last delivery (the server would not bring them back) and nak
+    /// the others.
+    Drain,
+    /// The bus closed: hand envelopes back (nak, or dead-letter and term on
+    /// the last delivery) and acknowledge that.
     HandBack,
     /// An acknowledgement failed: leave the rest of the batch to the
     /// server, dead-lettering only what is on its last delivery.
@@ -928,6 +932,13 @@ impl JetStreamConsumer {
         config: JetStreamConsumerConfig,
     ) -> Result<Self, EventError> {
         config.validate()?;
+        // Checked before anything is created, so a bad setting never
+        // reaches the server; an existing consumer is checked below.
+        if config.ack_wait <= config.max_wait + nats.request_timeout {
+            return Err(EventError::Invalid(
+                "ack_wait must exceed max_wait + request_timeout",
+            ));
+        }
         let stream = nats
             .bounded(async {
                 nats.jetstream
@@ -1063,9 +1074,9 @@ impl JetStreamConsumer {
             }
             if !shut && (&mut *shutdown).now_or_never().is_some() {
                 shut = true;
-                mode = mode.max(Mode::HandBack);
+                mode = mode.max(Mode::Drain);
             }
-            let (outcome, closing) = self.settle(message, mode == Mode::Deliver).await;
+            let (outcome, closing) = self.settle(message, mode).await;
             if closing {
                 mode = mode.max(Mode::HandBack);
             }
@@ -1113,9 +1124,9 @@ impl JetStreamConsumer {
         }
     }
 
-    /// Decide one message, handing it to the bus only if `deliver`; also
+    /// Decide one message, handing it to the bus as `mode` allows; also
     /// says whether the bus is closing.
-    async fn settle(&self, message: &jetstream::Message, deliver: bool) -> (Outcome, bool) {
+    async fn settle(&self, message: &jetstream::Message, mode: Mode) -> (Outcome, bool) {
         let span = tracing::info_span!(
             target: "fox::events",
             "messaging",
@@ -1148,6 +1159,12 @@ impl JetStreamConsumer {
                 tracing::warn!(target: TARGET, "NATS message without delivery info");
                 None
             }
+        };
+        let last = delivered.is_some_and(|count| self.max_deliver.is_some_and(|max| count >= max));
+        let deliver = match mode {
+            Mode::Deliver => true,
+            Mode::Drain => last,
+            Mode::HandBack | Mode::Detached => false,
         };
         let (taken, error) = match delivered {
             None => (
@@ -1200,14 +1217,16 @@ impl JetStreamConsumer {
     /// Consume until `shutdown` completes or the bus closes.
     ///
     /// Each batch is a small state machine over its messages, in order,
-    /// with three modes that only move forward:
+    /// with four modes that only move forward:
     ///
     /// - **deliver**: hand the envelope to the bus, then acknowledge the
     ///   outcome (ack when handled, nak with `redeliver_backoff` when
     ///   refused, term after dead-lettering on the last delivery);
-    /// - **hand back**, once the bus closes or `shutdown` completes (checked
-    ///   between envelopes): do not deliver; nak, or dead-letter and term
-    ///   on the last delivery;
+    /// - **drain**, once `shutdown` completes (checked between envelopes)
+    ///   while the bus is open: deliver only envelopes on their last
+    ///   delivery, which the server would not bring back, and nak the rest;
+    /// - **hand back**, once the bus closes: do not deliver; nak, or
+    ///   dead-letter and term on the last delivery;
     /// - **detached**, once an acknowledgement fails: stop. The rest of the
     ///   batch is neither delivered nor acknowledged and the server
     ///   redelivers it after `ack_wait`; only messages whose known delivery

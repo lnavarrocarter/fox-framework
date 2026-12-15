@@ -875,6 +875,15 @@ async fn ack_wait_must_cover_a_fetch_and_its_deadline() {
     let dead = || Arc::new(MemoryDeadLetters::new(1));
     let refused = JetStreamConsumer::new(slow.clone(), bus(), dead(), config.clone()).await;
     assert!(matches!(refused, Err(fox_events::EventError::Invalid(_))));
+    // Refused before anything was created on the server.
+    let raw = async_nats::jetstream::new(async_nats::connect(url().unwrap()).await.unwrap());
+    let created = raw
+        .get_stream(&stream)
+        .await
+        .unwrap()
+        .get_consumer::<async_nats::jetstream::consumer::pull::Config>("billing")
+        .await;
+    assert!(created.is_err(), "the bad consumer reached the server");
     JetStreamConsumer::new(nats.clone(), bus(), dead(), config)
         .await
         .unwrap();
@@ -940,5 +949,55 @@ async fn a_detached_batch_dead_letters_only_last_deliveries_once() {
     );
     ids.sort_unstable();
     assert_eq!(ids, vec![1, 2, 3]);
+    nats.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn shutdown_still_delivers_last_deliveries_to_an_open_bus() {
+    let Some((nats, stream, prefix)) = setup("drain").await else {
+        return;
+    };
+    publish_orders(&nats, &prefix, &[1, 2]).await;
+    let (stop, shutdown) = tokio::sync::oneshot::channel::<()>();
+    let stop = Arc::new(Mutex::new(Some(stop)));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
+    let handled = seen.clone();
+    bus.subscribe("billing", move |order: OrderPlaced, _| {
+        // Shutdown is asked while the first envelope is handled.
+        if let Some(stop) = stop.lock().unwrap().take() {
+            let _ = stop.send(());
+        }
+        let handled = handled.clone();
+        async move {
+            handled.lock().unwrap().push(order.id);
+            Ok(())
+        }
+    })
+    .unwrap();
+    let dead = Arc::new(MemoryDeadLetters::new(8));
+    let consumer = JetStreamConsumer::new(
+        nats.clone(),
+        bus,
+        dead.clone(),
+        JetStreamConsumerConfig {
+            max_deliver: 1,
+            ..fast(&stream, "billing")
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        consumer.run(async {
+            let _ = shutdown.await;
+        }),
+    )
+    .await
+    .unwrap();
+    // Both were on their last delivery: the second is still handled rather
+    // than dead-lettered.
+    assert_eq!(*seen.lock().unwrap(), vec![1, 2]);
+    assert!(dead.is_empty());
     nats.close().await.unwrap();
 }

@@ -303,9 +303,11 @@ nats.close().await?;
   falla, el resto del lote no se entrega ni se confirma y el servidor lo
   reentrega tras `ack_wait`. Solo los mensajes cuyo número de entregas
   conocido alcanzó `max_deliver` (que el servidor no volverá a entregar) van
-  a dead letters, así que no hay duplicados. `run` se detiene en el
-  siguiente sobre cuando `shutdown` termina, así que un servidor detenido no
-  retiene el cierre. La primera confirmación de progreso de un lote sale en
+  a dead letters, así que no hay duplicados. Cuando `shutdown`
+  termina, `run` deja de entregar en el siguiente sobre: el resto del lote
+  recibe una confirmación negativa, salvo los sobres en su última entrega,
+  que aún se entregan al bus abierto. Un servidor detenido no retiene el
+  cierre. La primera confirmación de progreso de un lote sale en
   cuanto se lee.
 - Los mensajes que el consumidor nunca vio, por ejemplo traídos por un
   fetch que llegó a su plazo o retenidos por un proceso que murió, los
