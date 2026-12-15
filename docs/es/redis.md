@@ -177,44 +177,53 @@ let store = RedisSessionStore::new(redis.clone(), "auth")?
 let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).await?;
 ```
 
-- Las claves viven bajo `{key_prefix}s:{namespace}:` y solo contienen digests
-  SHA-256 en hex de los tokens e ids numéricos de usuario: `t:<digest>` por
-  sesión o desafío, `pending` (sorted set de desafíos), `u:<id>` (sorted set
-  de las sesiones de un usuario) y `seq` (un contador). Tokens en claro,
-  nombres y contraseñas nunca llegan a Redis. El valor de una sesión guarda su
-  digest CSRF, el id de usuario y la época de sesión.
-- Ningún script lee un reloj. Cada clave caduca con su propio TTL de Redis
-  (`PX`), así que nunca se devuelve una sesión caducada; los índices se ordenan
-  por `seq`, caducan en relativo al servidor (al menos tanto como su miembro
-  más largo) y descartan miembros cuya clave ya no existe. Toda sesión o
-  desafío vivo sigue en su índice hasta que se borra su clave, así que la
-  limpieza nunca se salta ninguno.
+- Requiere Redis 7. Las claves viven bajo `{key_prefix}s:{namespace}:` y solo
+  contienen digests SHA-256 en hex de los tokens e ids numéricos de usuario:
+  `t:<digest>` por sesión o desafío, `pending` (sorted set de desafíos),
+  `u:<id>` (sorted set de las sesiones de un usuario) y `x:<digest>` (una
+  lápida de diez minutos, ver abajo). Tokens en claro, nombres y contraseñas
+  nunca llegan a Redis. El valor de una sesión guarda su digest CSRF, el id de
+  usuario y la época de sesión.
+- Cada clave caduca con su propio TTL de Redis (`PX`), así que nunca se
+  devuelve una sesión caducada. Las puntuaciones de los índices son instantes
+  de caducidad del reloj del servidor, el mismo de los TTL, así que los
+  scripts descartan exactamente los miembros caducados antes de contar,
+  aunque un índice mezcle TTL distintos (por ejemplo durante un cambio de
+  `session_ttl`). Los índices caducan en relativo al servidor, al menos tanto
+  como su miembro más largo.
 - Crear un desafío, promoverlo a sesión, revocar una sesión y borrar las de un
   usuario son scripts Lua, así que cada uno es atómico. Un desafío inicia
   sesión como mucho una vez, incluso con logins concurrentes en varias
   instancias.
+- Los scripts Lua no se deshacen, así que los que añaden datos declaran flags
+  `#!lua` sin `allow-oom`: si Redis no tiene memoria, los rechaza antes de que
+  expulsen o consuman nada. Los scripts de revocación solo borran y siguen
+  ejecutándose entonces.
 - Los desafíos pendientes están acotados por `AuthLimits::pending_challenges`
   y las sesiones de cada usuario por `max_sessions_per_user` (1–10.000, por
-  defecto 64). Ambos expulsan la entrada más antigua, primero las caducadas.
-  El límite por usuario es propio de este almacén; el de SQLite por defecto no
-  lo tiene.
+  defecto 64). Solo cuentan las entradas vivas; al llenarse se expulsa la que
+  caduca antes. El límite por usuario es propio de este almacén; el de SQLite
+  por defecto no lo tiene.
 - El script de promoción escribe la sesión con su TTL completo, así que una vez
   ejecutado nada más puede hacer fallar el login. Un bulkhead lleno lo rechaza
   antes de enviarlo (`AuthError::Busy`, el desafío sigue pendiente). Cualquier
   otro fallo es ambiguo, por ejemplo un timeout después de que Redis recibiera
-  el script: el desafío puede quedar consumido, y el almacén borra la sesión
-  nueva con comandos `DEL` y `ZREM` simples, que Redis ejecuta después del
-  script. Si esa limpieza también falla (queda registrado), la sesión sobrante
-  es inerte, porque su token nunca llegó a un navegador, y ocupa un hueco por
-  usuario hasta que se expulsa o caduca. Una sesión que la promoción expulsó
-  por el límite por usuario no vuelve.
+  el script, que incluso puede ejecutarse después de comandos más nuevos si la
+  conexión se restablece. El almacén ejecuta entonces una transacción `MULTI`
+  que borra y desindexa la sesión nueva y escribe una lápida que el script
+  comprueba primero, así que cualquier orden termina sin la sesión. Si esa
+  limpieza también falla (queda registrado), la sesión sobrante es inerte,
+  porque su token nunca llegó a un navegador, y ocupa un hueco por usuario
+  hasta que se expulsa o caduca. El desafío puede quedar consumido en ambos
+  casos, y una sesión que la promoción expulsó por el límite por usuario no
+  vuelve.
 - El script que promueve un desafío compara digests CSRF con igualdad simple
   de cadenas. `Auth` ya los comparó en tiempo constante, y son digests de los
   secretos, no los secretos.
 - Las consultas y revocaciones se reintentan ante fallos de transporte; los
   scripts de desafío y promoción no. Los spans se llaman `SESSION_GET`,
-  `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_REVOKE` y
-  `SESSION_REVOKE_USER`, sin claves. Los fallos llegan a `Auth` como
+  `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_CLEANUP`, `SESSION_REVOKE`
+  y `SESSION_REVOKE_USER`, sin claves. Los fallos llegan a `Auth` como
   `AuthError::Busy` (bulkhead lleno) o `AuthError::Internal`.
 - La revocación en sí es la época de sesión en SQLite (ver
   [auth](auth.md#almacenes-de-sesiones)); borrar aquí las sesiones de un

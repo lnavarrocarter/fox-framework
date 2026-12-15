@@ -14,29 +14,35 @@ pub const DEFAULT_SESSIONS_PER_USER: usize = 64;
 /// Largest accepted [`RedisSessionStore::max_sessions_per_user`].
 pub const MAX_SESSIONS_PER_USER: usize = 10_000;
 
+/// How long a promotion is refused after its cleanup ran. Longer than the
+/// five-minute challenge lifetime, so a promotion that reaches Redis late
+/// (for example buffered across a reconnect) finds the tombstone or no
+/// challenge.
+const TOMBSTONE_TTL: Duration = Duration::from_secs(600);
+
 // Values are `<csrf digest hex>|` for a pending challenge and
 // `<csrf digest hex>|<user id>|<epoch>` for a session. Every key name is a
-// hex SHA-256 digest, a user id, `pending` or `seq`; raw tokens never reach
-// Redis.
+// hex SHA-256 digest, a user id or `pending`; raw tokens never reach Redis.
 //
-// No script reads a clock. Index scores come from the `seq` counter, so they
-// only order entries; the indexes expire relative to the server (`PEXPIRE`
-// to at least the longest TTL they hold) and drop members whose key no longer
-// exists instead of comparing times. Every live session or challenge key is
-// in its index until the key itself is deleted, so revocation never misses
-// one, and expired members (always the oldest, as every member of an index
-// has the same TTL) are what eviction removes first.
+// Index scores are expiry times from the server clock (`TIME` in the script
+// plus the TTL), the same clock that expires the keys themselves (`PX`), so
+// pruning by score drops exactly the expired members and `cap` counts and
+// evicts only live ones, whatever TTLs are mixed in one index. Redis 7
+// freezes the clock while a script runs.
+//
+// The `#!lua` shebang (Redis 7) makes Redis refuse the scripts that add data
+// up front when it is out of memory, instead of failing halfway after
+// deleting or consuming something: Lua scripts are not rolled back. The
+// scripts that only delete allow running out of memory.
 
 /// Shared helpers, prepended to the scripts that index.
 const PRELUDE: &str = r#"
-local function prune(index, base)
-  for _, member in ipairs(redis.call('ZRANGE', index, 0, 7)) do
-    if redis.call('EXISTS', base .. member) == 0 then
-      redis.call('ZREM', index, member)
-    end
-  end
+local function now()
+  local clock = redis.call('TIME')
+  return tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 end
-local function cap(index, base, max)
+local function cap(index, base, max, clock)
+  redis.call('ZREMRANGEBYSCORE', index, '-inf', clock)
   local count = redis.call('ZCARD', index)
   if count >= max then
     local evicted = redis.call('ZPOPMIN', index, count - max + 1)
@@ -52,33 +58,37 @@ local function extend(index, ttl)
 end
 "#;
 
-/// KEYS: pending index, challenge key, sequence.
+/// KEYS: pending index, challenge key.
 /// ARGV: csrf hex, ttl ms, max pending, token hex, token key base.
 const INSERT_CHALLENGE: &str = r#"
-prune(KEYS[1], ARGV[5])
-cap(KEYS[1], ARGV[5], tonumber(ARGV[3]))
+local clock = now()
+cap(KEYS[1], ARGV[5], tonumber(ARGV[3]), clock)
 local ttl = tonumber(ARGV[2])
 redis.call('SET', KEYS[2], ARGV[1] .. '|', 'PX', ttl)
-redis.call('ZADD', KEYS[1], redis.call('INCR', KEYS[3]), ARGV[4])
+redis.call('ZADD', KEYS[1], clock + ttl, ARGV[4])
 extend(KEYS[1], ttl)
 return 1
 "#;
 
-/// KEYS: challenge key, session key, pending index, user index, sequence.
+/// KEYS: challenge key, session key, pending index, user index, tombstone.
 /// ARGV: expected csrf hex, session value, session ttl ms, challenge hex,
 /// session hex, max per user, token key base.
 const PROMOTE: &str = r#"
+if redis.call('EXISTS', KEYS[5]) == 1 then
+  return 0
+end
 local value = redis.call('GET', KEYS[1])
 if not value or value ~= ARGV[1] .. '|' then
   return 0
 end
 redis.call('DEL', KEYS[1])
 redis.call('ZREM', KEYS[3], ARGV[4])
-prune(KEYS[4], ARGV[7])
-cap(KEYS[4], ARGV[7], tonumber(ARGV[6]))
-redis.call('SET', KEYS[2], ARGV[2], 'PX', tonumber(ARGV[3]))
-redis.call('ZADD', KEYS[4], redis.call('INCR', KEYS[5]), ARGV[5])
-extend(KEYS[4], tonumber(ARGV[3]))
+local clock = now()
+local ttl = tonumber(ARGV[3])
+cap(KEYS[4], ARGV[7], tonumber(ARGV[6]), clock)
+redis.call('SET', KEYS[2], ARGV[2], 'PX', ttl)
+redis.call('ZADD', KEYS[4], clock + ttl, ARGV[5])
+extend(KEYS[4], ttl)
 return 1
 "#;
 
@@ -106,12 +116,17 @@ redis.call('DEL', KEYS[1])
 return #members
 "#;
 
+/// Scripts that add data: refused while Redis is out of memory.
+const ADDS: &str = "#!lua\n";
+/// Scripts that only delete: allowed while Redis is out of memory.
+const DELETES: &str = "#!lua flags=allow-oom\n";
+
 static SCRIPTS: LazyLock<[Script; 4]> = LazyLock::new(|| {
     [
-        Script::new(&format!("{PRELUDE}{INSERT_CHALLENGE}")),
-        Script::new(&format!("{PRELUDE}{PROMOTE}")),
-        Script::new(REVOKE),
-        Script::new(REVOKE_USER),
+        Script::new(&format!("{ADDS}{PRELUDE}{INSERT_CHALLENGE}")),
+        Script::new(&format!("{ADDS}{PRELUDE}{PROMOTE}")),
+        Script::new(&format!("{DELETES}{REVOKE}")),
+        Script::new(&format!("{DELETES}{REVOKE_USER}")),
     ]
 });
 
@@ -124,11 +139,15 @@ static SCRIPTS: LazyLock<[Script; 4]> = LazyLock::new(|| {
 ///
 /// - `t:<digest>`: one session or challenge, expiring with Redis `PX`;
 /// - `pending`: sorted set of pending challenges, bounded by
-///   `AuthLimits::pending_challenges` (oldest evicted first);
+///   `AuthLimits::pending_challenges` (soonest to expire evicted first);
 /// - `u:<user id>`: sorted set of a user's sessions, bounded by
-///   [`max_sessions_per_user`](Self::max_sessions_per_user) (oldest evicted
-///   first) and used to delete them;
-/// - `seq`: a counter that orders both indexes. No script reads a clock.
+///   [`max_sessions_per_user`](Self::max_sessions_per_user) (soonest to
+///   expire evicted first) and used to delete them;
+/// - `x:<digest>`: a short-lived tombstone that refuses a promotion after
+///   its cleanup ran.
+///
+/// Requires Redis 7: the scripts declare flags so that Redis refuses them up
+/// front when out of memory, and index scores use the server clock.
 ///
 /// Creating a challenge, promoting it to a session (with its full TTL) and
 /// revoking run as Lua scripts, so each is atomic: once the promotion has
@@ -200,8 +219,8 @@ impl RedisSessionStore {
         format!("{}u:", self.base)
     }
 
-    fn sequence(&self) -> String {
-        format!("{}seq", self.base)
+    fn tombstone(&self, token: &TokenDigest) -> String {
+        format!("{}x:{}", self.base, hex(token))
     }
 
     async fn script(
@@ -231,6 +250,45 @@ impl RedisSessionStore {
             }
         });
         record(&span, call.instrument(span.clone()).await).map_err(auth_error)
+    }
+}
+
+impl RedisSessionStore {
+    /// `MULTI`: tombstone, delete and unindex a session. Idempotent.
+    async fn clean_up(
+        &self,
+        tombstone: &str,
+        session: &str,
+        index: &str,
+        member: &str,
+    ) -> Result<(), RedisError> {
+        let span = self.redis.span("SESSION_CLEANUP");
+        let manager = self.redis.0.manager.clone();
+        let tombstone_ms = TOMBSTONE_TTL.as_millis().to_string();
+        let call = self.redis.guarded(true, || {
+            let mut manager = manager.clone();
+            let mut pipe = redis::pipe();
+            pipe.atomic()
+                .cmd("SET")
+                .arg(tombstone)
+                .arg(1)
+                .arg("PX")
+                .arg(&tombstone_ms)
+                .ignore()
+                .cmd("DEL")
+                .arg(session)
+                .ignore()
+                .cmd("ZREM")
+                .arg(index)
+                .arg(member)
+                .ignore();
+            async move {
+                pipe.query_async::<()>(&mut manager)
+                    .await
+                    .map_err(RedisError::Redis)
+            }
+        });
+        record(&span, call.instrument(span.clone()).await)
     }
 }
 
@@ -294,7 +352,7 @@ impl SessionStore for RedisSessionStore {
         max_pending: usize,
     ) -> SessionFuture<'_, ()> {
         Box::pin(async move {
-            let keys = vec![self.pending(), self.token(&token), self.sequence()];
+            let keys = vec![self.pending(), self.token(&token)];
             let args = vec![
                 hex(&csrf),
                 millis(ttl)?,
@@ -341,7 +399,7 @@ impl SessionStore for RedisSessionStore {
                 session_key.clone(),
                 self.pending(),
                 index.clone(),
-                self.sequence(),
+                self.tombstone(&token),
             ];
             let args = vec![
                 hex(&csrf),
@@ -362,25 +420,19 @@ impl SessionStore for RedisSessionStore {
                 Err(AuthError::Busy) => return Err(AuthError::Busy),
                 Err(error) => error,
             };
-            // Redis runs commands on one connection in order, so deleting the
-            // new session now leaves no orphan; plain commands, so a cold
-            // script cache cannot drop the cleanup. If the cleanup fails too,
-            // the orphan is inert (its token never reached a browser) and
-            // holds one per-user slot until it is evicted or expires. A
-            // session the promotion evicted to respect the bound stays gone.
-            let deleted: Result<i64, _> = self
-                .redis
-                .run("DEL", true, redis::cmd("DEL").arg(&session_key))
-                .await;
-            let unindexed: Result<i64, _> = self
-                .redis
-                .run(
-                    "ZREM",
-                    true,
-                    redis::cmd("ZREM").arg(&index).arg(hex(&token)),
-                )
-                .await;
-            if deleted.is_err() || unindexed.is_err() {
+            // The script may still run later, even after this cleanup (a
+            // reconnect can replay it after newer commands). One transaction
+            // writes a tombstone the script refuses, deletes the session and
+            // unindexes it, so the outcome does not depend on the order. If
+            // the cleanup fails too, the orphan is inert (its token never
+            // reached a browser) and holds one per-user slot until it is
+            // evicted or expires. A session the promotion evicted to respect
+            // the bound stays gone.
+            if self
+                .clean_up(&self.tombstone(&token), &session_key, &index, &hex(&token))
+                .await
+                .is_err()
+            {
                 tracing::warn!(
                     target: TARGET,
                     "cleanup after a failed session promotion failed; the unused session expires on its own"
@@ -430,22 +482,24 @@ mod tests {
     }
 
     #[test]
-    fn scripts_never_read_a_clock_and_bound_their_indexes() {
-        for script in [PRELUDE, INSERT_CHALLENGE, PROMOTE, REVOKE, REVOKE_USER] {
-            assert!(!script.contains("'TIME'"));
-            assert!(!script.contains("PEXPIREAT"));
-            assert!(!script.contains("ZREMRANGEBYSCORE"));
-        }
+    fn scripts_count_only_live_members_and_are_refused_when_out_of_memory() {
+        // Scores are server expiry times: expired members are pruned exactly
+        // before counting, whatever their position in the index.
+        assert!(PRELUDE.contains("redis.call('ZREMRANGEBYSCORE', index, '-inf', clock)"));
         for script in [INSERT_CHALLENGE, PROMOTE] {
-            assert!(script.contains("cap("));
-            assert!(script.contains("prune("));
-            assert!(script.contains("'INCR'"));
+            assert!(script.contains("cap(KEYS["));
+            assert!(script.contains("clock + ttl"));
+            assert!(!script.contains("'INCR'"));
         }
-        assert!(PRELUDE.contains("'EXISTS'"));
-        // The promotion alone gives the session its full TTL: no second
-        // command can fail a login whose challenge is already consumed.
-        assert!(PROMOTE.contains("redis.call('SET', KEYS[2], ARGV[2], 'PX', tonumber(ARGV[3]))"));
-        assert!(!PROMOTE.contains("ARGV[8]"));
+        // Flagged scripts: no partial writes under maxmemory.
+        assert_eq!(ADDS, "#!lua\n");
+        assert!(DELETES.starts_with("#!lua flags=allow-oom"));
+        // The promotion refuses a tombstoned session before touching anything.
+        let tombstone = PROMOTE.find("EXISTS', KEYS[5]").unwrap();
+        assert!(tombstone < PROMOTE.find("'DEL'").unwrap());
+        // It writes the full TTL itself: nothing else can fail the login.
+        assert!(PROMOTE.contains("redis.call('SET', KEYS[2], ARGV[2], 'PX', ttl)"));
         assert!(REVOKE_USER.contains("redis.call('DEL', KEYS[1])"));
+        assert!(TOMBSTONE_TTL > Duration::from_secs(300));
     }
 }

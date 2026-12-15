@@ -172,41 +172,48 @@ let store = RedisSessionStore::new(redis.clone(), "auth")?
 let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).await?;
 ```
 
-- Keys live under `{key_prefix}s:{namespace}:` and contain only hex SHA-256
-  digests of tokens and numeric user ids: `t:<digest>` per session or
-  challenge, `pending` (sorted set of challenges), `u:<id>` (sorted set of a
-  user's sessions) and `seq` (a counter). Raw tokens, names and passwords
-  never reach Redis. A session's value holds its CSRF digest, user id and
-  session epoch.
-- No script reads a clock. Each key expires with its own Redis TTL (`PX`), so
-  expired sessions are never returned; the indexes are ordered by `seq`, expire
-  relative to the server (at least as long as their longest member) and drop
-  members whose key no longer exists. Every live session or challenge stays in
-  its index until its key is deleted, so cleanup never misses one.
+- Requires Redis 7. Keys live under `{key_prefix}s:{namespace}:` and contain
+  only hex SHA-256 digests of tokens and numeric user ids: `t:<digest>` per
+  session or challenge, `pending` (sorted set of challenges), `u:<id>` (sorted
+  set of a user's sessions) and `x:<digest>` (a ten-minute tombstone, see
+  below). Raw tokens, names and passwords never reach Redis. A session's value
+  holds its CSRF digest, user id and session epoch.
+- Each key expires with its own Redis TTL (`PX`), so expired sessions are never
+  returned. Index scores are expiry times from the server clock, the same
+  clock as the TTLs, so the scripts drop exactly the expired members before
+  counting, whatever TTLs one index mixes (for example during a
+  `session_ttl` rollout). The indexes expire relative to the server, at least
+  as long as their longest member.
 - Creating a challenge, promoting it to a session, revoking one session and
   deleting a user's sessions are Lua scripts, so each is atomic. A challenge
   signs in at most once, even with concurrent logins on several instances.
+- Lua scripts are not rolled back, so the scripts that add data declare
+  `#!lua` flags without `allow-oom`: when Redis is out of memory it refuses
+  them before they evict or consume anything. Revocation scripts only delete
+  and still run then.
 - Pending challenges are bounded by `AuthLimits::pending_challenges`, and each
-  user's sessions by `max_sessions_per_user` (1–10,000, default 64). Both
-  evict the oldest entry, expired ones first. The per-user bound is specific
-  to this store; the SQLite default has none.
+  user's sessions by `max_sessions_per_user` (1–10,000, default 64). Only live
+  entries count; when full, the one that expires soonest is evicted. The
+  per-user bound is specific to this store; the SQLite default has none.
 - The promotion script writes the session with its full TTL, so once it has
   run nothing else can fail the login. A full bulkhead refuses it before it is
   sent (`AuthError::Busy`, challenge still pending). Any other failure is
-  ambiguous, for example a timeout after Redis received the script: the
-  challenge may be consumed, and the store deletes the new session with plain
-  `DEL` and `ZREM` commands, which Redis runs after the script. If that
-  cleanup fails too (logged), the leftover session is inert, because its token
-  never reached a browser, and holds one per-user slot until it is evicted or
-  expires. A session the promotion evicted to respect the per-user bound
-  stays gone.
+  ambiguous, for example a timeout after Redis received the script, and the
+  script may even run after newer commands if the connection is
+  re-established. The store then runs one `MULTI` transaction that deletes and
+  unindexes the new session and writes a tombstone the script checks first,
+  so either order ends without the session. If that cleanup fails too
+  (logged), the leftover session is inert, because its token never reached a
+  browser, and holds one per-user slot until it is evicted or expires. The
+  challenge may be consumed either way, and a session the promotion evicted
+  to respect the per-user bound stays gone.
 - The script that promotes a challenge compares CSRF digests with plain string
   equality. `Auth` has already compared them in constant time, and they are
   digests of secrets rather than the secrets themselves.
 - Lookups and revocations are retried on transport failures; challenge and
   promotion scripts are not. Spans are named `SESSION_GET`,
-  `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_REVOKE` and
-  `SESSION_REVOKE_USER`, with no keys. Failures reach `Auth` as
+  `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_CLEANUP`, `SESSION_REVOKE`
+  and `SESSION_REVOKE_USER`, with no keys. Failures reach `Auth` as
   `AuthError::Busy` (bulkhead full) or `AuthError::Internal`.
 - Revocation itself is the session epoch in SQLite (see
   [auth](auth.md#session-stores)); deleting a user's sessions here is cleanup.

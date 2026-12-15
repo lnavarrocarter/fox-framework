@@ -32,10 +32,12 @@
   the store is best-effort cleanup. Opening a database with an external store
   migrates it additively to schema version 2 (`users.session_epoch`), which
   earlier releases cannot open, and clears the SQLite `sessions` table.
-- `RedisSessionStore` never reads a clock in its scripts (sequence-ordered,
-  existence-pruned indexes with relative TTLs), writes a promoted session
-  with its full TTL in the promotion script itself, and deletes it after an
-  ambiguous promotion failure. `TokenDigest` equality is constant-time.
+- `RedisSessionStore` requires Redis 7. Its indexes are scored by server-side
+  expiry time (the clock of the key TTLs), so only live entries count toward
+  the bounds; scripts that add data are flagged so Redis refuses them when out
+  of memory instead of failing halfway; the promotion script writes the
+  session with its full TTL; and an ambiguous promotion failure is cleaned up
+  with a tombstone the script refuses, whatever order the two reach Redis. `TokenDigest` equality is constant-time.
 - No breaking change: existing `AuthConfig` constructors and `Auth` methods
   keep their signatures.
 

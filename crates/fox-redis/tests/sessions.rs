@@ -23,9 +23,9 @@ fn url() -> String {
 
 static CASE: AtomicU64 = AtomicU64::new(0);
 
-/// `CLIENT PAUSE` stops every client of the server, so tests that pause run
-/// one at a time.
-static PAUSES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// `CLIENT PAUSE` and `CONFIG SET maxmemory` affect every client of the
+/// server: tests that use them hold this exclusively, the others shared.
+static SERVER: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
 
 async fn redis() -> Redis {
     redis_with(Duration::from_secs(2)).await
@@ -48,7 +48,7 @@ async fn a_promotion_that_times_out_leaves_no_orphan_session() {
     if !enabled() {
         return;
     }
-    let _paused = PAUSES.lock().await;
+    let _server = SERVER.write().await;
     let redis = redis_with(Duration::from_millis(60)).await;
     let prefix = redis.config().key_prefix.clone();
     let store = RedisSessionStore::new(redis, "auth").unwrap();
@@ -99,6 +99,7 @@ async fn redis_store_passes_the_session_store_conformance_suite() {
     if !enabled() {
         return;
     }
+    let _server = SERVER.read().await;
     conformance::run_all(|limits| async move {
         let store = RedisSessionStore::new(redis().await, "auth").unwrap();
         conformance::memory_config(limits).session_store(store)
@@ -131,6 +132,7 @@ async fn per_user_sessions_are_bounded_and_keys_hold_no_raw_tokens() {
     if !enabled() {
         return;
     }
+    let _server = SERVER.read().await;
     let redis = redis().await;
     let prefix = redis.config().key_prefix.clone();
     let store = RedisSessionStore::new(redis.clone(), "auth")
@@ -180,7 +182,7 @@ async fn per_user_sessions_are_bounded_and_keys_hold_no_raw_tokens() {
             .strip_prefix("t:")
             .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(
-            rest == "pending" || rest == "seq" || rest == "u:7" || digest,
+            rest == "pending" || rest == "u:7" || digest,
             "unexpected key {key}"
         );
     }
@@ -188,12 +190,7 @@ async fn per_user_sessions_are_bounded_and_keys_hold_no_raw_tokens() {
     assert_eq!(store.get(digest(13)).await.unwrap(), None);
     store.revoke(digest(4)).await.unwrap();
     let left = keys(&mut connection, &prefix).await;
-    // Only the ordering counter remains.
-    assert_eq!(
-        left,
-        vec![format!("{namespace}seq")],
-        "revocation left {left:?}"
-    );
+    assert!(left.is_empty(), "revocation left {left:?}");
 }
 
 async fn raw() -> redis::aio::MultiplexedConnection {
@@ -209,6 +206,7 @@ async fn a_promoted_session_has_its_full_ttl_at_once() {
     if !enabled() {
         return;
     }
+    let _server = SERVER.read().await;
     let redis = redis().await;
     let prefix = redis.config().key_prefix.clone();
     let store = RedisSessionStore::new(redis, "auth").unwrap();
@@ -249,7 +247,7 @@ async fn a_full_bulkhead_refuses_the_promotion_before_consuming_the_challenge() 
     if !enabled() {
         return;
     }
-    let _paused = PAUSES.lock().await;
+    let _server = SERVER.write().await;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -296,10 +294,11 @@ async fn a_full_bulkhead_refuses_the_promotion_before_consuming_the_challenge() 
 }
 
 #[tokio::test]
-async fn expired_challenges_are_pruned_by_existence_and_live_ones_stay_indexed() {
+async fn expired_challenges_are_pruned_by_expiry_and_live_ones_stay_indexed() {
     if !enabled() {
         return;
     }
+    let _server = SERVER.read().await;
     let redis = redis().await;
     let prefix = redis.config().key_prefix.clone();
     let store = RedisSessionStore::new(redis, "auth").unwrap();
@@ -337,4 +336,144 @@ async fn expired_challenges_are_pruned_by_existence_and_live_ones_stay_indexed()
     for n in 11..=13 {
         assert!(store.get(digest(n)).await.unwrap().is_some(), "live {n}");
     }
+}
+
+fn hex(digest: TokenDigest) -> String {
+    digest
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[tokio::test]
+async fn expired_sessions_anywhere_in_the_index_do_not_count_toward_the_bound() {
+    if !enabled() {
+        return;
+    }
+    let _server = SERVER.read().await;
+    let store = RedisSessionStore::new(redis().await, "auth")
+        .unwrap()
+        .max_sessions_per_user(10)
+        .unwrap();
+    let long = Duration::from_secs(60);
+    // Nine live sessions, then a short one above them (a rollout that
+    // lowered session_ttl): it expires while the older ones live on.
+    for n in 1..=10u8 {
+        let ttl = if n == 10 {
+            Duration::from_millis(50)
+        } else {
+            long
+        };
+        store
+            .insert_challenge(digest(n), digest(100), long, 100)
+            .await
+            .unwrap();
+        store
+            .promote(digest(n), digest(100), session(4), digest(n + 20), ttl)
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    store
+        .insert_challenge(digest(11), digest(100), long, 100)
+        .await
+        .unwrap();
+    store
+        .promote(digest(11), digest(100), session(4), digest(31), long)
+        .await
+        .unwrap();
+    // Ten live sessions fit the bound of ten: none was evicted.
+    for n in 1..=9u8 {
+        assert!(store.get(digest(n + 20)).await.unwrap().is_some(), "{n}");
+    }
+    assert!(store.get(digest(31)).await.unwrap().is_some());
+}
+
+#[tokio::test]
+async fn a_tombstoned_promotion_is_refused_whatever_the_order() {
+    if !enabled() {
+        return;
+    }
+    let _server = SERVER.read().await;
+    let redis = redis().await;
+    let prefix = redis.config().key_prefix.clone();
+    let store = RedisSessionStore::new(redis, "auth").unwrap();
+    let ttl = Duration::from_secs(60);
+    store
+        .insert_challenge(digest(1), digest(100), ttl, 10)
+        .await
+        .unwrap();
+    // The cleanup of an ambiguous promotion ran first, as after a
+    // reconnect that replays the buffered script behind newer commands.
+    let mut connection = raw().await;
+    let _: () = redis::cmd("SET")
+        .arg(format!("{prefix}s:auth:x:{}", hex(digest(11))))
+        .arg(1)
+        .arg("PX")
+        .arg(60_000)
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    let late = store
+        .promote(digest(1), digest(100), session(3), digest(11), ttl)
+        .await;
+    assert!(matches!(late, Err(AuthError::Forbidden)), "{late:?}");
+    assert_eq!(store.get(digest(11)).await.unwrap(), None);
+    let indexed: usize = redis::cmd("ZCARD")
+        .arg(format!("{prefix}s:auth:u:3"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(indexed, 0);
+}
+
+#[tokio::test]
+async fn out_of_memory_refuses_scripts_before_they_delete_anything() {
+    if !enabled() {
+        return;
+    }
+    let _server = SERVER.write().await;
+    let store = RedisSessionStore::new(redis().await, "auth").unwrap();
+    let ttl = Duration::from_secs(60);
+    store
+        .insert_challenge(digest(1), digest(100), ttl, 1)
+        .await
+        .unwrap();
+    store
+        .insert_challenge(digest(2), digest(100), ttl, 2)
+        .await
+        .unwrap();
+    store.revoke(digest(2)).await.unwrap();
+    store
+        .insert_challenge(digest(3), digest(100), ttl, 2)
+        .await
+        .unwrap();
+    let mut connection = raw().await;
+    let config = |value: &str| {
+        redis::cmd("CONFIG")
+            .arg("SET")
+            .arg("maxmemory")
+            .arg(value)
+            .clone()
+    };
+    let _: () = config("1").query_async(&mut connection).await.unwrap();
+    // With a bound of one, a new challenge would evict challenge 1 before
+    // failing to write; a promotion would consume challenge 3.
+    let challenge = store.insert_challenge(digest(4), digest(100), ttl, 1).await;
+    let promotion = store
+        .promote(digest(3), digest(100), session(2), digest(13), ttl)
+        .await;
+    // Deleting still works while out of memory.
+    let revoked = store.revoke_user(2).await;
+    let _: () = config("0").query_async(&mut connection).await.unwrap();
+    assert!(
+        challenge.is_err() && promotion.is_err(),
+        "{challenge:?} {promotion:?}"
+    );
+    revoked.unwrap();
+    assert!(store.get(digest(1)).await.unwrap().is_some(), "not evicted");
+    let pending = store.get(digest(3)).await.unwrap().unwrap();
+    assert_eq!(pending.user_id, None, "not consumed");
+    assert_eq!(store.get(digest(13)).await.unwrap(), None);
 }
