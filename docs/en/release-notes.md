@@ -2,8 +2,8 @@
 
 [Guide](index.md) | [Español](../es/release-notes.md)
 
-**Status:** prepared, not tagged or published. The owner approves the tag
-separately; nothing is published to crates.io.
+**Status:** tagged `v2.0.0-beta.1` and released as a GitHub pre-release on
+2026-12-15; nothing is published to crates.io.
 
 The beta completes the H8–H12 plan that followed the alpha: operations, data,
 models and agents, vectors, events and sockets, and deployment. Every
@@ -14,9 +14,8 @@ the [changelog](../../CHANGELOG.md).
 
 ## Install
 
-The crates are not on crates.io. Depend on the Git tag once it exists (until
-then, use `branch = "main"` or a `rev`), and pick the same source for every
-Fox crate so their exact versions match:
+The crates are not on crates.io. Depend on the Git tag `v2.0.0-beta.1`, and pick
+the same source for every Fox crate so their exact versions match:
 
 ```toml
 [dependencies]

@@ -409,7 +409,9 @@ impl HtmlPlan {
                 end -= 1;
             }
             queue.push_back(StrTendril::from_slice(&expanded[start..end]));
-            while let html5ever::TokenizerResult::Script(_) = tokenizer.feed(&queue) {}
+            // Script and encoding hints (`<meta charset>`) only pause the
+            // tokenizer; templates are always UTF-8, so keep feeding.
+            while !matches!(tokenizer.feed(&queue), html5ever::TokenizerResult::Done) {}
             state.borrow_mut().check()?;
             start = end;
         }
@@ -431,7 +433,7 @@ impl HtmlPlan {
             let node = &nodes[index];
             let synthetic = fragment.is_some()
                 && node.parent == Some(0)
-                && matches!(&node.kind, Kind::Element(name, _) if name.local.as_ref() == "html");
+                && matches!(&node.kind, Kind::Element(name, _) if &*name.local == "html");
             if closing {
                 if let Kind::Element(name, _) = &node.kind
                     && !synthetic
@@ -543,6 +545,14 @@ impl HtmlPlan {
                     // the content model of their parent, so the context is that
                     // of the nearest non-transparent ancestor.
                     let tag = name.local.as_ref();
+                    // Browsers disagree on other content inside `<select>`
+                    // (customizable select keeps it, older parsers drop it),
+                    // so the rendered tree would differ by browser.
+                    if let Some(Kind::Element(parent, _)) = node.parent.map(|p| &nodes[p].kind)
+                        && !select_child_allowed(parent.local.as_ref(), tag)
+                    {
+                        return Err(Diagnostic::new("unsupported_html_element", Some(span)));
+                    }
                     contains = contains.union(Nesting::of(tag));
                     let context =
                         content_context(&nodes, node.parent, fragment.is_some(), state.budget)?;
@@ -887,7 +897,7 @@ fn reject_encoded_markers(source: &str, budget: &mut Budget) -> Result<(), Diagn
     );
     let queue = BufferQueue::default();
     queue.push_back(StrTendril::from_slice(source));
-    let _ = tokenizer.feed(&queue);
+    while !matches!(tokenizer.feed(&queue), html5ever::TokenizerResult::Done) {}
     tokenizer.end();
     match tokenizer.sink.state.into_inner().2 {
         Some(error) => Err(error),
@@ -1043,7 +1053,7 @@ fn url_kind(tag: &str, attrs: &[Attribute], name: &str) -> Option<UrlKind> {
 fn link_url_kind(attrs: &[Attribute]) -> Option<UrlKind> {
     let rel = attrs
         .iter()
-        .find(|attr| attr.name.ns.is_empty() && attr.name.local.as_ref() == "rel")?;
+        .find(|attr| attr.name.ns.is_empty() && &*attr.name.local == "rel")?;
     if rel.value.contains(MARKER) {
         return None;
     }
@@ -1071,7 +1081,7 @@ fn dynamic_attribute_context(tag: &str, attrs: &[Attribute], name: &str, compose
                 ("meta", "content") => {
                     attrs.iter().any(|attr| {
                         attr.name.ns.is_empty()
-                            && attr.name.local.as_ref() == "name"
+                            && &*attr.name.local == "name"
                             && attr.value.eq_ignore_ascii_case("description")
                     }) && !attrs
                         .iter()
@@ -1099,6 +1109,18 @@ fn void_element(name: &str) -> bool {
             | "track"
             | "wbr"
     )
+}
+
+/// Elements every supported browser keeps in a `<select>`: options, groups
+/// and separators. Anything else is parsed differently by customizable-select
+/// browsers and older ones, so templates may not rely on it.
+fn select_child_allowed(parent: &str, child: &str) -> bool {
+    match parent {
+        "select" => matches!(child, "option" | "optgroup" | "hr"),
+        "optgroup" => child == "option",
+        "option" => false,
+        _ => true,
+    }
 }
 
 fn banned_element(name: &str) -> bool {
@@ -1206,7 +1228,7 @@ impl TokenSink for Guard<'_, '_> {
                         if !state.charge(attr.name.local.len() + attr.value.len()) {
                             return TokenSinkResult::Continue;
                         }
-                        let name = attr.name.local.as_ref();
+                        let name: &str = &attr.name.local;
                         if name.contains(MARKER)
                             || (attr.value.contains(MARKER)
                                 && (name.starts_with("on")
@@ -1574,6 +1596,25 @@ mod tests {
     }
 
     #[test]
+    fn content_after_meta_charset_is_kept() {
+        // html5ever pauses on encoding hints; the parser must keep going.
+        let output = render(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>$x</title></head><body><p>$y</p></body></html>",
+            Some(json!("T")),
+            Some(json!("after")),
+        )
+        .unwrap();
+        assert!(output.contains("<title>T</title>"), "{output}");
+        assert!(output.contains("<p>after</p>"), "{output}");
+        let output = render(
+            "<!DOCTYPE html><html><head><meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\"></head><body><p>$x</p></body></html>",
+            Some(json!("kept")),
+            None,
+        );
+        assert!(output.is_err() || output.unwrap().contains("<p>kept</p>"));
+    }
+
+    #[test]
     fn html_plan_is_send_and_sync() {
         fn assert_traits<T: Send + Sync>() {}
         assert_traits::<HtmlPlan>();
@@ -1634,6 +1675,26 @@ mod tests {
         ] {
             assert_eq!(compile(source).err().unwrap().code, "reserved_html_marker");
         }
+    }
+
+    #[test]
+    fn select_keeps_only_markup_every_browser_parses_alike() {
+        for source in [
+            "<select><img></select>",
+            "<select><div>x</div></select>",
+            "<select><option><b>x</b></option></select>",
+            "<select><optgroup label='g'><span>x</span></optgroup></select>",
+        ] {
+            assert_eq!(
+                compile(source).err().unwrap().code,
+                "unsupported_html_element",
+                "{source}"
+            );
+        }
+        assert!(
+            compile("<select><option>a</option><hr><optgroup label='g'><option>$x</option></optgroup></select>")
+                .is_ok()
+        );
     }
 
     #[test]

@@ -2,8 +2,8 @@
 
 [Guía](index.md) | [English](../en/release-notes.md)
 
-**Estado:** preparada, sin tag ni publicación. El tag lo aprueba el
-propietario por separado; no se publica nada en crates.io.
+**Estado:** tag `v2.0.0-beta.1` publicado como pre-release de GitHub el
+2026-12-15; no se publica nada en crates.io.
 
 La beta completa el plan H8–H12 que siguió a la alpha: operaciones, datos,
 modelos y agentes, vectores, eventos y sockets, y despliegue. Cada integración
@@ -14,9 +14,9 @@ producción, ni rendimiento ni SLA. La lista completa de cambios está en el
 
 ## Instalación
 
-Los crates no están en crates.io. Usa el tag de Git cuando exista (mientras
-tanto, `branch = "main"` o un `rev`), con el mismo origen para todos los
-crates de Fox, para que sus versiones exactas coincidan:
+Los crates no están en crates.io. Usa el tag de Git `v2.0.0-beta.1`, con el
+mismo origen para todos los crates de Fox, para que sus versiones exactas
+coincidan:
 
 ```toml
 [dependencies]
