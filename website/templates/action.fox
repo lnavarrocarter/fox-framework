@@ -1,0 +1,5 @@
+Fragment::phrasing;
+Input::label: string;
+Input::url: string;
+Input::variant: string;
+<a class="$variant" href="$url">$label</a>

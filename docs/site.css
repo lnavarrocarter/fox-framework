@@ -31,11 +31,15 @@ a:focus-visible { outline: 3px solid #b74820; outline-offset: 5px; border-radius
 .landing { max-width: 80rem; padding-top: 5rem; }
 h1, h2, h3 { line-height: 1.18; letter-spacing: -.035em; }
 h1.title { font-size: clamp(2.2rem, 5vw, 3.4rem); margin: 0 0 1.5rem; }
-.landing h1.title { max-width: 19ch; font-size: clamp(2.8rem, 6vw, 5.2rem); }
+.landing h1.title { max-width: 22ch; font-size: clamp(2.4rem, 5vw, 4rem); }
 .landing > p { max-width: 52rem; font-size: 1.15rem; }
 h2 { font-size: 1.75rem; margin-top: 3rem; }
 h3 { font-size: 1.25rem; margin-top: 2rem; }
 .doc-anchor { padding-right: .35em; font-weight: 400; font-size: .75em; text-decoration: none; }
+.hero { margin-bottom: 1rem; }
+.hero .eyebrow { margin: 0 0 1rem; }
+.hero h1.title { margin: 0 0 1.5rem; }
+.lead { max-width: 52rem; margin: 0; font-size: 1.2rem; color: #33443a; }
 .eyebrow { color: #7d321b; font-size: .8rem !important; font-weight: 750; text-transform: uppercase; letter-spacing: .12em; }
 .actions { display: flex; flex-wrap: wrap; gap: .8rem; margin: 2rem 0 3rem; }
 .button { display: inline-block; padding: .8rem 1.25rem; border: 1px solid #334f40; border-radius: .45rem; color: #23332c; font-weight: 700; text-decoration: none; }
@@ -61,5 +65,8 @@ li { margin: .4rem 0; }
   .site-header nav { gap: .8rem; }
   .site-content { padding: 2.5rem 1.1rem 3rem; }
   .feature-grid { grid-template-columns: 1fr; }
+  .landing { padding-top: 2.5rem; }
+  .eyebrow { font-size: 1rem !important; }
+  .actions .button { flex: 1 1 100%; text-align: center; }
   .site-footer { padding: 1.5rem 1.1rem; flex-direction: column; gap: .5rem; }
 }

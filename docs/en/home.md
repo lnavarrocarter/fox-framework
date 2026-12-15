@@ -1,6 +1,6 @@
 # A Rust framework that people and models understand the same way.
 
-<p class="eyebrow">Fox Framework / Beta 2.0.0-beta.1</p>
+<p class="eyebrow">Fox Framework / Beta</p>
 
 Fox helps language models and the people working with them build web
 applications faster and more safely. Configuration, limits, errors and

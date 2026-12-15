@@ -1,0 +1,16 @@
+Use::layout = "layout.fox";
+Use::content = "content.fox";
+Use::action = "action.fox";
+Use::feature = "feature.fox";
+Input::hero_title: string = () => data.hero_title;
+Input::eyebrow: string = () => data.eyebrow;
+Input::lead: string = () => data.lead;
+Input::actions_label: string = () => data.actions_label;
+<fox:component name="layout" props='{}'><fox:fill name="body"><section class="hero" aria-labelledby="hero-title">
+<p class="eyebrow">$eyebrow</p>
+<h1 id="hero-title" class="title">$hero_title</h1>
+<p class="lead">$lead</p>
+<nav class="actions" aria-label="$actions_label"><fox:each items="data.actions" as="action"><fox:component name="action" props='{"label":locals.action.label,"url":locals.action.url,"variant":locals.action.variant}'></fox:component></fox:each></nav>
+</section>
+<div class="feature-grid"><fox:each items="data.features" as="feature"><fox:component name="feature" props='{"title":locals.feature.title,"body":locals.feature.body}'></fox:component></fox:each></div>
+<fox:component name="content" props='{}'></fox:component></fox:fill></fox:component>

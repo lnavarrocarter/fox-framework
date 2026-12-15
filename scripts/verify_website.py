@@ -26,6 +26,38 @@ MOBILE_HEIGHT = 844
 LONG_API_ROUTE = "/fox_framework/template/struct.Engine.html"
 
 
+VOID_ELEMENTS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
+                 "meta", "source", "track", "wbr"}
+LANDING_ROUTES = ("/en/home.html", "/es/home.html")
+
+
+def verify_landing(route, document):
+    """The landing must keep its hero, call-to-action buttons and feature-card grid."""
+    def matching(tag, cls, inside=None):
+        return [(element, ancestors) for element, ancestors in document.elements
+                if element[0] == tag and (cls is None or cls in element[1])
+                and (inside is None or any(a[0] == inside[0] and inside[1] in a[1]
+                                           for a in ancestors))]
+    hero = ("section", "hero")
+    problems = []
+    if not matching("main", "landing"):
+        problems.append("main.landing")
+    if len(matching("section", "hero")) != 1:
+        problems.append("one section.hero")
+    if len(matching("h1", "title", hero)) != 1:
+        problems.append("hero h1.title")
+    if not matching("p", "eyebrow", hero) or not matching("p", "lead", hero):
+        problems.append("hero eyebrow and lead")
+    if len(matching("a", "primary", ("nav", "actions"))) != 1 \
+            or len(matching("a", "button", ("nav", "actions"))) < 2:
+        problems.append("one primary and secondary buttons in nav.actions")
+    cards = matching("section", "feature-card", ("div", "feature-grid"))
+    if len(cards) != 3 or len(matching("h2", None, ("section", "feature-card"))) != 3:
+        problems.append("three headed feature cards in div.feature-grid")
+    if problems:
+        website.fail(f"{route}: landing lacks " + ", ".join(problems))
+
+
 class Document(HTMLParser):
     def __init__(self, source):
         super().__init__(convert_charrefs=True)
@@ -35,12 +67,19 @@ class Document(HTMLParser):
         self.scripts = 0
         self.title = ""
         self.text = []
+        self.elements = []
+        self._stack = []
         self._title = False
         self.feed(source)
         self.close()
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        element = (tag, frozenset((attrs.get("class") or "").split()))
+        # Each element with its ancestors, so the landing check can test nesting.
+        self.elements.append((element, tuple(self._stack)))
+        if tag not in VOID_ELEMENTS:
+            self._stack.append(element)
         if "id" in attrs:
             if attrs["id"] in self.identifiers:
                 website.fail(f"Duplicate HTML identifier: {attrs['id']}")
@@ -56,6 +95,10 @@ class Document(HTMLParser):
                 self.links.append(attrs[attribute])
 
     def handle_endtag(self, tag):
+        for index in range(len(self._stack) - 1, -1, -1):
+            if self._stack[index][0] == tag:
+                del self._stack[index:]
+                break
         if tag == "title":
             self._title = False
 
@@ -342,6 +385,8 @@ def verify(manifest_path, metadata, browser=False, root=website.ROOT):
     _, output, public, documents, data = project_inputs(manifest_path)
     verify_files(output, public)
     links = verify_links(public, documents, data)
+    for route in LANDING_ROUTES:
+        verify_landing(route, documents[route])
     api_pages, excluded = verify_metadata(metadata, public, documents)
     browsers, mobiles = browser_read(output, public, documents, data, root) if browser else (0, 0)
     return {

@@ -8,6 +8,7 @@ import argparse
 from dataclasses import dataclass
 import hashlib
 from html.parser import HTMLParser
+import html
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -28,7 +29,9 @@ PAGE_FIELDS = (
     "title", "language", "description", "css_url", "home_url", "alternate_url",
     "alternate_language", "alternate_label", "skip_label", "nav_label", "status",
     "generator", "source_url", "logo_url", "favicon_url", "favicon_png_url",
+    "main_class", "hero_title", "eyebrow", "lead", "actions_label",
 )
+TEMPLATES = ("page.fox", "landing.fox", "layout.fox", "link.fox", "action.fox", "feature.fox")
 # Brand assets copied verbatim from website/assets: (source name, public route).
 BRAND_ASSETS = (
     ("fox-mark.svg", "/fox-mark.svg"),
@@ -245,6 +248,55 @@ def landing_markdown(text):
             fail("Unclosed landing source link")
         return "".join(parser.output)
     return map_prose(text, convert)
+
+
+LANDING_HERO = re.compile(
+    r'\A# (?P<title>[^\n<>]+)\n\n'
+    r'<p class="eyebrow">(?P<eyebrow>[^<>\n]+)</p>\n\n'
+    r'(?P<lead>(?:[^<>\n]+\n)+)\n'
+    r'<div class="actions">\n(?P<actions>(?:<a [^\n]+</a>\n)+)</div>\n\n'
+    r'<div class="feature-grid">\n(?P<features>(?:<section class="feature-card">\n'
+    r'<h2>[^<>\n]+</h2>\n<p>[^<>\n]+</p>\n</section>\n)+)</div>\n'
+)
+LANDING_ACTION = re.compile(r'<a class="button( primary)?" href="([a-z0-9-]+\.html)">([^<>]+)</a>\n')
+LANDING_FEATURE = re.compile(
+    r'<section class="feature-card">\n<h2>([^<>\n]+)</h2>\n<p>([^<>\n]+)</p>\n</section>\n'
+)
+
+
+def landing_parts(text):
+    """Split a reviewed landing source into typed hero data and ordinary Markdown.
+
+    The hero is a fixed, reviewed shape (title, eyebrow, lead, actions, feature
+    cards). Its values become typed string data rendered by landing.fox, never raw
+    HTML; anything that does not match the shape fails the build.
+    """
+    match = LANDING_HERO.match(text)
+    if not match:
+        fail("Landing source does not match the reviewed hero structure")
+
+    def exact(pattern, block, what):
+        found = list(pattern.finditer(block))
+        if "".join(item[0] for item in found) != block:
+            fail(f"Unsupported landing {what} markup")
+        return found
+
+    lead = " ".join(match["lead"].split())
+    if re.search(r"[`*_\[\]<>]", lead):
+        fail("Landing lead must be plain text")
+    actions = [{"label": html.unescape(item[3]), "url": item[2],
+                "variant": "button primary" if item[1] else "button"}
+               for item in exact(LANDING_ACTION, match["actions"], "action")]
+    features = [{"title": html.unescape(item[1]), "body": html.unescape(item[2])}
+                for item in exact(LANDING_FEATURE, match["features"], "feature card")]
+    hero = {
+        "hero_title": html.unescape(match["title"].strip()),
+        "eyebrow": html.unescape(match["eyebrow"].strip()),
+        "lead": html.unescape(lead),
+        "actions": actions,
+        "features": features,
+    }
+    return hero, text[match.end():].lstrip("\n")
 
 
 def repository_link(root, route, url, commit):
@@ -969,6 +1021,13 @@ def page_data(route, title, language, commit):
         "generator": ("Guías y API compiladas con Fox. Sin JavaScript obligatorio." if spanish
                       else "Guides and API compiled with Fox. No JavaScript required."),
         "source_url": f"{REPOSITORY}/tree/{commit}/",
+        "main_class": "site-content guide",
+        "hero_title": "",
+        "eyebrow": "",
+        "lead": "",
+        "actions_label": "Acciones principales" if spanish else "Primary actions",
+        "actions": [],
+        "features": [],
         "links": [{"label": label, "url": relative_url(route, destination)}
                   for destination, label in nav],
     }
@@ -978,8 +1037,7 @@ def prepare(root=ROOT, metadata=None, commit=None, project=None):
     root = root.resolve()
     pages = docs.guides(root)
     for source in [*pages, root / "docs/site.css", *(
-        root / "website/templates" / name
-        for name in ("page.fox", "layout.fox", "link.fox")
+        root / "website/templates" / name for name in TEMPLATES
     ), *(root / "website/assets" / name for name, _ in BRAND_ASSETS)]:
         confined(root, source.relative_to(root).as_posix())
     docs.check(root)
@@ -1012,11 +1070,14 @@ def prepare(root=ROOT, metadata=None, commit=None, project=None):
         "format_version": 1, "data_type": "Page",
         "records": {
             "Page": {**{field: {"type": "string"} for field in PAGE_FIELDS},
-                     "links": {"type": "Link[]"}},
+                     "links": {"type": "Link[]"}, "actions": {"type": "Action[]"},
+                     "features": {"type": "Feature[]"}},
             "Link": {"label": {"type": "string"}, "url": {"type": "string"}},
+            "Action": {"label": {"type": "string"}, "url": {"type": "string"},
+                       "variant": {"type": "string"}},
+            "Feature": {"title": {"type": "string"}, "body": {"type": "string"}},
         },
-        "templates": {name: "templates/" + name
-                      for name in ("page.fox", "layout.fox", "link.fox")},
+        "templates": {name: "templates/" + name for name in TEMPLATES},
         "pages": [],
         "assets": [{"source": "assets/site.css", "route": "/site.css"},
                    *({"source": "assets/" + name, "route": route} for name, route in BRAND_ASSETS)],
@@ -1028,14 +1089,15 @@ def prepare(root=ROOT, metadata=None, commit=None, project=None):
     for name, _ in BRAND_ASSETS:
         files["assets/" + name] = (root / "website/assets" / name).read_bytes()
 
-    def add_page(route, title, language, markdown):
+    def add_page(route, title, language, markdown, template="page.fox", extra=None):
         stem = route.lstrip("/").removesuffix(".html")
         data_file = "data/" + stem + ".json"
         markdown_file = "guides/" + stem + ".md"
-        files[data_file] = json_bytes(page_data(route, title, language, commit))
+        files[data_file] = json_bytes({**page_data(route, title, language, commit),
+                                       **(extra or {})})
         files[markdown_file] = markdown.encode()
         manifest["pages"].append({
-            "route": route, "template": "page.fox", "data": data_file,
+            "route": route, "template": template, "data": data_file,
             "modules": {"content.fox": {"markdown": markdown_file}},
         })
 
@@ -1045,7 +1107,11 @@ def prepare(root=ROOT, metadata=None, commit=None, project=None):
         route = "/" + relative.with_suffix(".html").as_posix()
         text = source.read_text(encoding="utf-8")
         if source.name == "home.md":
-            text = landing_markdown(text)
+            hero, rest = landing_parts(text)
+            rest = rewrite_guide_links(root, source, route, landing_markdown(rest), commit)
+            add_page(route, hero["hero_title"], language, rest, "landing.fox",
+                     {**hero, "main_class": "site-content landing"})
+            continue
         text = rewrite_guide_links(root, source, route, text, commit)
         heading = re.search(r"^# (.+)$", text, re.MULTILINE)
         add_page(route, heading[1] if heading else source.stem, language, text)

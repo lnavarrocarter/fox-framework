@@ -15,6 +15,7 @@ Input::source_url: string = () => data.source_url;
 Input::logo_url: string = () => data.logo_url;
 Input::favicon_url: string = () => data.favicon_url;
 Input::favicon_png_url: string = () => data.favicon_png_url;
+Input::main_class: string = () => data.main_class;
 Slot::body: flow;
 <!doctype html>
 <html lang="$language">
@@ -37,7 +38,7 @@ Slot::body: flow;
 <fox:each items="data.links" as="link"><fox:component name="link" props='{"label":locals.link.label,"url":locals.link.url}'></fox:component></fox:each>
 <a class="language-switch" href="$alternate_url" lang="$alternate_language" hreflang="$alternate_language">$alternate_label</a>
 </nav></div></header>
-<main id="main-content" class="site-content guide" tabindex="-1"><fox:slot name="body"></fox:slot></main>
+<main id="main-content" class="$main_class" tabindex="-1"><fox:slot name="body"></fox:slot></main>
 <footer class="site-footer"><div><strong>Fox Framework</strong><p>$status</p><p>$generator</p></div><a href="$source_url">GitHub</a></footer>
 </body>
 </html>
