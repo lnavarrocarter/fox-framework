@@ -284,8 +284,13 @@ nats.close().await?;
   reason `delivery_info`.
 - An existing durable consumer keeps its settings and they win: its
   `max_deliver` decides when envelopes are dead-lettered (a warning says
-  when it differs from the configuration), and a consumer without explicit
-  acknowledgements is refused with `EventError::Invalid`.
+  when it differs from the configuration). A consumer without explicit
+  acknowledgements, or one that filters other subjects than
+  `filter_subject`, is refused with `EventError::Invalid`.
+- If reading a batch or acknowledging a message fails, the rest of the batch
+  is still settled (handed back, or dead-lettered on its last delivery) and
+  the error is returned afterwards; failed progress acknowledgements are
+  only logged.
 - `CorePublisher` publishes over core NATS and flushes, without JetStream,
   within `request_timeout` even when the server stalls. It is **at most
   once**: nothing is stored and offline subscribers miss the event, so do

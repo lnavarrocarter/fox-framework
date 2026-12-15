@@ -271,21 +271,23 @@ async fn progress_acknowledgements_keep_a_slow_batch_from_redelivery() {
     let Some((nats, stream, prefix)) = setup("slow").await else {
         return;
     };
-    publish_orders(&nats, &prefix, &[1, 2, 3]).await;
+    let orders: Vec<u64> = (1..=10).collect();
+    publish_orders(&nats, &prefix, &orders).await;
     let seen = Arc::new(Mutex::new(Vec::new()));
     let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
     let handled = seen.clone();
     bus.subscribe("billing", move |order: OrderPlaced, _| {
         let handled = handled.clone();
         async move {
-            tokio::time::sleep(Duration::from_millis(700)).await;
+            // Each envelope is quicker than a progress period (ack_wait / 3),
+            // the batch together takes twice the ack wait.
+            tokio::time::sleep(Duration::from_millis(200)).await;
             handled.lock().unwrap().push(order.id);
             Ok(())
         }
     })
     .unwrap();
     let config = JetStreamConsumerConfig {
-        // The batch takes about 2.1 s, twice the ack wait.
         ack_wait: Duration::from_secs(1),
         ..fast(&stream, "billing")
     };
@@ -298,7 +300,7 @@ async fn progress_acknowledgements_keep_a_slow_batch_from_redelivery() {
     let mut other = JetStreamConsumer::new(nats.clone(), bus, dead(), config)
         .await
         .unwrap();
-    let (handled, stolen) = tokio::join!(settle(&mut slow, 3), async {
+    let (handled, stolen) = tokio::join!(settle(&mut slow, 10), async {
         let mut stolen = 0;
         let until = tokio::time::Instant::now() + Duration::from_millis(2500);
         while tokio::time::Instant::now() < until {
@@ -306,8 +308,8 @@ async fn progress_acknowledgements_keep_a_slow_batch_from_redelivery() {
         }
         stolen
     });
-    assert_eq!((handled, stolen), (3, 0));
-    assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3]);
+    assert_eq!((handled, stolen), (10, 0));
+    assert_eq!(*seen.lock().unwrap(), orders);
     nats.close().await.unwrap();
 }
 
@@ -441,4 +443,84 @@ struct Blob {
 impl Event for Blob {
     const NAME: &'static str = "blob.stored";
     const VERSION: u32 = 1;
+}
+
+#[tokio::test]
+async fn a_failed_acknowledgement_still_settles_the_rest_of_the_batch() {
+    let Some((nats, stream, prefix)) = setup("ackfail").await else {
+        return;
+    };
+    publish_orders(&nats, &prefix, &[1, 2, 3]).await;
+    // The consumer gets its own connection, which the first handler closes:
+    // progress and final acknowledgements fail from then on.
+    let own = Nats::connect(NatsConfig::new([url().unwrap()]))
+        .await
+        .unwrap();
+    let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
+    let closer = own.clone();
+    bus.subscribe("billing", move |order: OrderPlaced, _| {
+        let closer = closer.clone();
+        async move {
+            if order.id == 1 {
+                closer.close().await.unwrap();
+                // Longer than a progress period, so a progress ack fails
+                // while this envelope is still being handled.
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            Ok(())
+        }
+    })
+    .unwrap();
+    let dead = Arc::new(MemoryDeadLetters::new(8));
+    let mut consumer = JetStreamConsumer::new(
+        own,
+        bus,
+        dead.clone(),
+        JetStreamConsumerConfig {
+            ack_wait: Duration::from_secs(1),
+            max_deliver: 1,
+            ..fast(&stream, "billing")
+        },
+    )
+    .await
+    .unwrap();
+    assert!(consumer.poll_once().await.is_err());
+    // The envelopes after the failure were on their last delivery: they are
+    // dead-lettered instead of stranded.
+    let mut letters: Vec<String> = dead
+        .take()
+        .into_iter()
+        .map(|letter| format!("{} {}", letter.reason, letter.envelope.payload["id"]))
+        .collect();
+    letters.sort();
+    assert_eq!(letters, ["max_deliver 2", "max_deliver 3"]);
+    nats.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_existing_consumer_with_another_filter_is_refused() {
+    let Some((nats, stream, prefix)) = setup("filter").await else {
+        return;
+    };
+    let bus = || EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(1))).unwrap();
+    let dead = || Arc::new(MemoryDeadLetters::new(1));
+    let orders = JetStreamConsumerConfig {
+        filter_subject: Some(format!("{prefix}.order.>")),
+        ..fast(&stream, "billing")
+    };
+    JetStreamConsumer::new(nats.clone(), bus(), dead(), orders.clone())
+        .await
+        .unwrap();
+    JetStreamConsumer::new(nats.clone(), bus(), dead(), orders)
+        .await
+        .unwrap();
+    for filter in [None, Some(format!("{prefix}.invoice.>"))] {
+        let other = JetStreamConsumerConfig {
+            filter_subject: filter,
+            ..fast(&stream, "billing")
+        };
+        let refused = JetStreamConsumer::new(nats.clone(), bus(), dead(), other).await;
+        assert!(matches!(refused, Err(fox_events::EventError::Invalid(_))));
+    }
+    nats.close().await.unwrap();
 }

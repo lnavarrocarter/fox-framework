@@ -739,13 +739,37 @@ fn verdict(
     }
 }
 
+/// Tell the server the messages are still being worked on. A failure only
+/// costs an earlier redelivery, so it is logged and settling goes on.
+async fn progress(waiting: &[jetstream::Message]) {
+    let mut failed = false;
+    for message in waiting {
+        failed |= message.ack_with(AckKind::Progress).await.is_err();
+    }
+    if failed {
+        tracing::warn!(target: TARGET, "NATS progress acknowledgement failed");
+    }
+}
+
+/// Whether an existing consumer reads the subjects the configuration asks
+/// for (`None` = the whole stream).
+fn same_filter(server: &jetstream::consumer::Config, wanted: Option<&str>) -> bool {
+    let wanted = wanted.unwrap_or_default();
+    match server.filter_subjects.as_slice() {
+        [] => server.filter_subject == wanted,
+        [only] => server.filter_subject.is_empty() && only == wanted,
+        _ => false,
+    }
+}
+
 impl JetStreamConsumer {
     /// Create the durable consumer if needed (explicit acks, `ack_wait`,
     /// `max_deliver`, the filter). An existing durable consumer keeps its
     /// own settings and they win: its `max_deliver` decides when envelopes
     /// are dead-lettered and its `ack_wait` paces the progress
-    /// acknowledgements. An existing consumer without explicit acks is
-    /// refused with [`EventError::Invalid`]. Envelopes that reach
+    /// acknowledgements. An existing consumer without explicit acks, or one
+    /// that filters other subjects than `filter_subject`, is refused with
+    /// [`EventError::Invalid`]. Envelopes that reach
     /// `max_deliver` go to `dead_letters` with reason `max_deliver`.
     pub async fn new(
         nats: Nats,
@@ -777,6 +801,11 @@ impl JetStreamConsumer {
         if server.ack_policy != AckPolicy::Explicit {
             return Err(EventError::Invalid(
                 "the durable NATS consumer must use explicit acknowledgements",
+            ));
+        }
+        if !same_filter(server, config.filter_subject.as_deref()) {
+            return Err(EventError::Invalid(
+                "the durable NATS consumer filters other subjects than filter_subject",
             ));
         }
         // Zero or negative means unlimited deliveries.
@@ -814,12 +843,17 @@ impl JetStreamConsumer {
     /// acknowledged (handled, or dropped as unreadable or dead-lettered).
     ///
     /// The batch is what the server has available, up to `batch_size`. Its
-    /// envelopes are handed to the bus one by one; while that runs, every
+    /// envelopes are handed to the bus one by one; from the fetch on, every
     /// envelope not settled yet gets a progress acknowledgement each third of
     /// `ack_wait`, so the server does not redeliver envelopes still waiting
-    /// their turn. When the bus closes, the rest of the batch is handed back
-    /// for redelivery (or dead-lettered if it was on its last delivery).
+    /// their turn. When the bus closes, or reading the batch or settling a
+    /// message fails, the rest of the batch is handed back for redelivery (or
+    /// dead-lettered if it was on its last delivery) and the first NATS error
+    /// is returned once the batch is settled.
     pub async fn poll_once(&mut self) -> Result<usize, EventError> {
+        let period = (self.ack_wait / 3).max(Duration::from_millis(100));
+        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut fetched = self
             .consumer
             .fetch()
@@ -829,43 +863,53 @@ impl JetStreamConsumer {
             .await
             .map_err(backend)?;
         let mut batch = Vec::new();
+        let mut failure: Option<EventError> = None;
         while let Some(message) = fetched.next().await {
-            batch.push(message.map_err(boxed)?);
+            match message {
+                Ok(message) => batch.push(message),
+                Err(error) => {
+                    tracing::warn!(target: TARGET, "reading a NATS batch failed; settling what arrived");
+                    failure = Some(boxed(error));
+                    break;
+                }
+            }
         }
-        let period = (self.ack_wait / 3).max(Duration::from_millis(100));
         let mut settled = 0;
-        let mut stopping = false;
+        let mut stopping = failure.is_some();
         for index in 0..batch.len() {
             let message = &batch[index];
-            let outcome = {
+            let (outcome, stop) = {
                 let settle = self.settle(message, stopping);
                 tokio::pin!(settle);
-                let mut ticker =
-                    tokio::time::interval_at(tokio::time::Instant::now() + period, period);
                 loop {
                     tokio::select! {
                         outcome = &mut settle => break outcome,
-                        _ = ticker.tick() => {
-                            for waiting in &batch[index..] {
-                                waiting.ack_with(AckKind::Progress).await.map_err(boxed)?;
-                            }
-                        }
+                        _ = ticker.tick() => progress(&batch[index..]).await,
                     }
                 }
             };
-            let (outcome, stop) = outcome;
             stopping |= stop;
             let kind = match outcome {
                 Outcome::Ack => AckKind::Ack,
                 Outcome::Term => AckKind::Term,
                 Outcome::Nak(delay) => AckKind::Nak(delay),
             };
-            if matches!(kind, AckKind::Ack | AckKind::Term) {
-                settled += 1;
+            let counts = matches!(kind, AckKind::Ack | AckKind::Term);
+            match message.ack_with(kind).await {
+                Ok(()) => settled += usize::from(counts),
+                Err(error) => {
+                    // The rest is handed back (or dead-lettered on its last
+                    // delivery) rather than left to wait out ack_wait.
+                    tracing::warn!(target: TARGET, "settling a NATS message failed");
+                    stopping = true;
+                    failure.get_or_insert(boxed(error));
+                }
             }
-            message.ack_with(kind).await.map_err(boxed)?;
         }
-        Ok(settled)
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(settled),
+        }
     }
 
     /// Decide one message; also says whether the bus is closing.
@@ -908,7 +952,10 @@ impl JetStreamConsumer {
                 Taken::Refused,
                 "the message carries no JetStream delivery info".to_owned(),
             ),
-            Some(_) if stopping => (Taken::Stopping, "the event bus is closed".to_owned()),
+            Some(_) if stopping => (
+                Taken::Stopping,
+                "the batch stopped before this envelope was handled".to_owned(),
+            ),
             Some(_) => match self
                 .bus
                 .deliver(envelope.clone())

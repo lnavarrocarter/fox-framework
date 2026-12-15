@@ -288,8 +288,13 @@ nats.close().await?;
   motivo `delivery_info`.
 - Un consumidor durable existente conserva su configuración y esta manda:
   su `max_deliver` decide cuándo un sobre va a dead letters (un aviso indica
-  si difiere de la configuración), y un consumidor sin confirmaciones
-  explícitas se rechaza con `EventError::Invalid`.
+  si difiere de la configuración). Un consumidor sin confirmaciones
+  explícitas, o que filtra otros subjects que `filter_subject`, se rechaza
+  con `EventError::Invalid`.
+- Si falla la lectura de un lote o la confirmación de un mensaje, el resto
+  del lote se resuelve igual (se devuelve, o va a dead letters en su última
+  entrega) y el error se devuelve después; las confirmaciones de progreso
+  fallidas solo se registran.
 - `CorePublisher` publica sobre NATS core y hace flush, sin JetStream,
   dentro de `request_timeout` aunque el servidor se detenga. Es **como
   máximo una vez**: nada se almacena y los suscriptores desconectados
