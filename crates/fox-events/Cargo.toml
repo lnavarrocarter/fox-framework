@@ -17,8 +17,13 @@ postgres = ["outbox", "fox-sql/postgres"]
 mysql = ["outbox", "fox-sql/mysql"]
 # Redis Streams with consumer groups, through fox-redis.
 redis = ["dep:fox-redis"]
+# NATS JetStream publisher and durable pull consumer, through async-nats
+# (rustls with ring, no OpenSSL).
+nats = ["dep:async-nats", "dep:bytes", "fox-framework/health"]
 
 [dependencies]
+async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring"], optional = true }
+bytes = { version = "1", optional = true }
 fox-framework = { path = "../..", version = "=2.0.0-beta.1", default-features = false, features = ["resilience"] }
 fox-redis = { path = "../fox-redis", version = "=2.0.0-beta.1", optional = true }
 fox-sql = { path = "../fox-sql", version = "=2.0.0-beta.1", default-features = false, optional = true }

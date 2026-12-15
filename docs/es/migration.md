@@ -39,7 +39,7 @@ actualizaciones npm históricas.
 | Almacenes vectoriales (pgvector, Qdrant, Chroma, Pinecone) | Contrato `fox-vectors` con filtros portables y almacén en memoria; crates `fox-qdrant`, `fox-chroma`, `fox-pinecone` y la feature `pgvector` de `fox-sql` | [Almacenes vectoriales](vectors.md) |
 | Modelos de chat (Anthropic, Ollama, GitHub Models/Copilot, compatibles con OpenAI) | Contrato opcional `models`/`ai` más los crates `fox-anthropic`, `fox-ollama`, `fox-github-models`: herramientas, streaming, errores tipados | [Proveedores de modelos](models.md) |
 | Agentes con herramientas | Crate `fox-agents`: bucle acotado con herramientas validadas, hook de aprobación y límites | [Agentes](agents.md) |
-| Eventos (bus, outbox, brokers) | Crate `fox-events`: bus tipado con reintentos y dead letters, outbox transaccional sobre `fox-sql`, Redis Streams | [Eventos](events.md); NATS en [#129](https://github.com/lnavarrocarter/fox-framework/issues/129) |
+| Eventos (bus, outbox, brokers) | Crate `fox-events`: bus tipado con reintentos y dead letters, outbox transaccional sobre `fox-sql`, Redis Streams, NATS JetStream | [Eventos](events.md) (NATS: [#129](https://github.com/lnavarrocarter/fox-framework/issues/129)) |
 | Despliegue (Docker, Compose, Kubernetes/Helm, systemd, LXC) | Plantillas en `deploy/` que ejecutan un servicio de ejemplo; `shutdown_signal()` drena con SIGTERM | [Despliegue](deploy.md) |
 | Serverless (AWS Lambda) | Crate `fox-lambda`: APIs REST y HTTP de API Gateway y Function URLs por el pipeline normal, plantilla SAM | [AWS Lambda](lambda.md) |
 | Plugins | No | Diseño aceptado en el [ADR de plugins](plugins.md); implementación en #137 y #138 |

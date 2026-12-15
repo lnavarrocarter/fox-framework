@@ -14,7 +14,7 @@ Siguen abiertos y a decisión del propietario para H7:
 dispositivos físicos), [#86](https://github.com/lnavarrocarter/fox-framework/issues/86)
 (gates de release) y [#56](https://github.com/lnavarrocarter/fox-framework/issues/56)
 (la versión estable). Plugins ([#55](https://github.com/lnavarrocarter/fox-framework/issues/55))
-y NATS ([#129](https://github.com/lnavarrocarter/fox-framework/issues/129)) siguen diferidos.
+sigue diferido; NATS ([#129](https://github.com/lnavarrocarter/fox-framework/issues/129)) está implementado en [eventos](events.md#nats-jetstream).
 
 ## Fronteras soportadas y diferidas
 

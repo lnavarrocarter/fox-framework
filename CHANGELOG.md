@@ -109,6 +109,13 @@ exact `=` requirements. Nothing is published to crates.io.
 - `fox-events`: typed bus with retries and dead letters, a transactional
   outbox over `fox-sql` with a leased relay (PostgreSQL, MySQL/MariaDB), and
   Redis Streams consumer groups. Delivery is at least once.
+- `fox-events` feature `nats` (#129): NATS JetStream publisher with publish
+  acknowledgements and `Nats-Msg-Id` deduplication (usable by the outbox
+  relay), a durable pull consumer that acknowledges only handled envelopes
+  and dead-letters them after `max_deliver`, an at-most-once core NATS
+  publisher, a JetStream health check and a draining close. rustls with
+  `ring`, no OpenSSL. Token and user/password authentication; nkeys wait
+  for an `async-nats` release without RUSTSEC-2026-0620.
 - `streaming` rooms: join/leave, broadcast, presence, bounded per-connection
   queues, a join authorization hook and a `RoomBackplane` for several
   instances (`fox-redis` feature `rooms`).
@@ -141,8 +148,7 @@ exact `=` requirements. Nothing is published to crates.io.
 
 ### Known limitations and deferred work
 
-- NATS for `fox-events` ([#129](https://github.com/lnavarrocarter/fox-framework/issues/129))
-  and Redis-backed auth sessions ([#124](https://github.com/lnavarrocarter/fox-framework/issues/124))
+- Redis-backed auth sessions ([#124](https://github.com/lnavarrocarter/fox-framework/issues/124))
   are not implemented.
 - `fox-lambda` buffers responses: no Lambda response streaming, ALB events or
   API Gateway WebSocket APIs. SSE on Lambda returns once, at the end or at the

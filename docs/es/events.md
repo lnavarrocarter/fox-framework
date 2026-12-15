@@ -4,7 +4,7 @@
 
 **Estado:** disponible en el crate `fox-events`. Seguimiento en
 [#113](https://github.com/lnavarrocarter/fox-framework/issues/113); sigue el
-[ADR de adaptadores](adapters.md). NATS queda diferido a
+[ADR de adaptadores](adapters.md); NATS JetStream llegó con
 [#129](https://github.com/lnavarrocarter/fox-framework/issues/129).
 
 `fox-events` ofrece a una aplicación Fox:
@@ -17,13 +17,16 @@
 - un **outbox transaccional** sobre [`fox-sql`](sql.md) (features `postgres`
   y `mysql`) con un relay que reclama filas con `SKIP LOCKED`;
 - **Redis Streams** con grupos de consumidores (feature `redis`), mediante
-  [`fox-redis`](redis.md).
+  [`fox-redis`](redis.md);
+- **NATS JetStream** con consumidores pull durables (feature `nats`),
+  mediante `async-nats`.
 
 | Feature | Añade |
 | --- | --- |
 | *(ninguna)* | `Event`, `Envelope`, `EventBus`, sumideros de dead letters, `Publisher` |
 | `postgres` / `mysql` | módulo `outbox` sobre `fox-sql` (MySQL 8, MariaDB 10.6+) |
 | `redis` | módulo `redis`: `RedisStreamPublisher`, `RedisStreamConsumer` |
+| `nats` | módulo `nats`: `Nats`, `JetStreamPublisher`, `JetStreamConsumer`, `CorePublisher` |
 
 ## Garantía de entrega: al menos una vez
 
@@ -99,7 +102,7 @@ bus.shutdown().await?;
   reintentos, así el `publish_timeout` del relay nunca compite con ellos.
   Desde ahí el sobre vive en memoria: una caída antes de que corra el
   handler lo pierde. Si los handlers deben sobrevivir a reinicios, llevar el
-  outbox a Redis Streams y consumir desde ahí.
+  outbox a Redis Streams o NATS JetStream y consumir desde ahí.
 - Un sobre sin suscriptores hace fallar `deliver` y el `Publisher` con
   `EventError::NoSubscribers`, así el outbox reintenta la fila y Redis deja
   la entrada pendiente en vez de descartarla en silencio. Con
@@ -216,22 +219,82 @@ consumer.run(shutdown_signal).await;
 - La API de streams (`stream_add`, `stream_group`, `stream_consumer`) vive en
   `fox-redis`; ver [Redis](redis.md#streams).
 
-## NATS
+## NATS JetStream
 
-La feature de broker `nats` queda diferida: `async-nats` trae su propio árbol
-de dependencias (nkeys, nuid, tokio-websockets, JetStream) que requiere una
-revisión de cadena de suministro y un conjunto mínimo de features solo
-rustls, y sus tests necesitan un servidor NATS que ningún job de CI existente
-ofrece. Seguimiento en
-[#129](https://github.com/lnavarrocarter/fox-framework/issues/129). Para
-conectar otro broker hoy, implementar `Publisher` y alimentar el bus con
-`deliver`.
+```rust
+use fox_events::nats::{
+    JetStreamConsumer, JetStreamConsumerConfig, JetStreamPublisher, Nats, NatsAuth, NatsConfig,
+    StreamSettings,
+};
+
+let nats = Nats::connect(NatsConfig {
+    auth: NatsAuth::Token(token_from_your_secret_store),
+    ..NatsConfig::new(["tls://nats.internal:4222"])
+})
+.await?;
+nats.ensure_stream(&StreamSettings::new("EVENTS", "app.events")).await?;
+outbox.run(Arc::new(JetStreamPublisher::new(nats.clone(), "app.events")?), shutdown_signal).await;
+
+// In each consuming service instance (they share the durable consumer):
+let consumer = JetStreamConsumer::new(
+    nats.clone(),
+    bus,
+    Arc::new(LogDeadLetters),
+    JetStreamConsumerConfig::new("EVENTS", "billing"),
+)
+.await?;
+consumer.run(shutdown_signal).await;
+nats.close().await?;
+```
+
+- `NatsConfig` es explícita: URLs de servidor `nats://` o `tls://` (1 – 32),
+  credenciales en `auth` (`Token` o `UserPassword`), `require_tls`, certificados raíz adicionales y un certificado de cliente
+  para TLS mutuo, nombre de conexión, timeouts de conexión y de petición y
+  límite de reconexiones. Se rechazan URLs con credenciales incrustadas,
+  `Debug` oculta todos los secretos y nada se lee del entorno. TLS es rustls
+  con `ring`.
+- `JetStreamPublisher` publica cada sobre como JSON en
+  `{prefijo}.{nombre del evento}` con las cabeceras `Nats-Msg-Id` (el id del
+  sobre), `Fox-Event-Name` y `Fox-Event-Version`, y espera la confirmación
+  del stream (`request_timeout`). El stream descarta un id repetido dentro
+  de su `duplicate_window` (2 min por defecto), así que un relay del outbox
+  que vuelve a publicar una fila no la duplica; un duplicado cuenta como
+  éxito.
+- `Nats::ensure_stream` crea el stream sobre `{prefijo}.>` si no existe
+  (almacenamiento en archivo o memoria, réplicas, `max_age`, `max_bytes`);
+  un stream existente conserva su configuración. Los streams también pueden
+  gestionarse fuera de la aplicación.
+- `JetStreamConsumer` crea (o reutiliza) un consumidor pull durable con
+  confirmaciones explícitas, `ack_wait` (60 s) y `max_deliver` (10), lee
+  lotes, entrega cada sobre al bus con `deliver` y confirma solo lo que el
+  bus manejó o envió a dead letters. Un sobre que el bus rechaza (sin
+  suscriptores, por ejemplo) recibe una confirmación negativa y vuelve tras
+  `redeliver_backoff`; en su entrega número `max_deliver` va al sumidero de
+  dead letters del consumidor con motivo `max_deliver` y se termina. Los
+  mensajes ilegibles se terminan con un aviso. Si el bus se cierra, el resto
+  del lote se devuelve para reentrega. Mantener `ack_wait` por encima del
+  tiempo que el bus necesita para un sobre, reintentos incluidos, o el
+  servidor lo reentregará mientras aún se procesa.
+- `CorePublisher` publica sobre NATS core y hace flush, sin JetStream. Es
+  **como máximo una vez**: nada se almacena y los suscriptores desconectados
+  pierden el evento, así que no usarlo detrás del outbox cuando los eventos
+  deben sobrevivir.
+- `Nats::health_check()` pide a JetStream la información de la cuenta, así
+  que readiness falla si el servidor no responde o JetStream está apagado.
+  `Nats::close()` drena la conexión.
+
+La feature añade `async-nats` sin sus features por defecto (solo
+`jetstream` y `ring`: sin websockets, key-value, object store ni API de
+servicios) y cuatro crates que el workspace no tenía (`async-nats`,
+`serde_nanos`, `serde_repr`, `tryhard`). Aún no se ofrece autenticación con
+nkeys ni `.creds`: `async-nats` 0.53 la trae mediante `nkeys` 0.4 y
+`curve25519-dalek` 4, que tiene un aviso abierto (RUSTSEC-2026-0620).
 
 ## Telemetría
 
 Los spans usan el target `fox::events` y las convenciones de mensajería de
 OpenTelemetry: `messaging.system` (`fox` para el bus en proceso y el outbox,
-`redis` para streams), `messaging.destination.name` (nombre del evento, tabla
+`redis` para streams, `nats` para NATS), `messaging.destination.name` (nombre del evento, tabla
 del outbox o stream), `messaging.operation.type` (`send`, `receive`,
 `process`), `messaging.operation.name`, `messaging.consumer.group.name`,
 `messaging.message.id`, `messaging.batch.message_count`, `error.type` y
@@ -243,12 +306,16 @@ handlers.
 Los tests del bus corren en cualquier sitio. Los del outbox necesitan una base
 de datos: `FOX_IT_POSTGRES=1` con `FOX_IT_POSTGRES_URL`, y `FOX_IT_MYSQL=1`
 con `FOX_IT_MYSQL_URL`. Los de Redis Streams necesitan `FOX_IT_REDIS=1`
-(`FOX_IT_REDIS_URL` por defecto `redis://127.0.0.1:6379`). La CI los ejecuta
+(`FOX_IT_REDIS_URL` por defecto `redis://127.0.0.1:6379`). Los de NATS
+necesitan un servidor con JetStream (`-js`) y `FOX_IT_NATS=1`
+(`FOX_IT_NATS_URL` por defecto `nats://127.0.0.1:4222`). La CI los ejecuta
 en los jobs existentes `sql` (PostgreSQL 16, MariaDB 11, MySQL 8.4) y
-`redis`.
+`redis`; el job `redis` también arranca NATS 2.15 con JetStream.
 
 ```sh
 FOX_IT_POSTGRES=1 FOX_IT_POSTGRES_URL=postgres://postgres:fox@127.0.0.1:5432/fox \
   cargo test -p fox-events --all-features --test outbox
 FOX_IT_REDIS=1 cargo test -p fox-events --all-features --test redis
+podman run -d --rm --name nats -p 4222:4222 docker.io/library/nats:2.15 -js
+FOX_IT_NATS=1 cargo test -p fox-events --all-features --test nats
 ```
