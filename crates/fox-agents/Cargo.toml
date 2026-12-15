@@ -9,7 +9,7 @@ description = "Bounded tool-using agents over Fox chat models"
 readme = "README.md"
 
 [dependencies]
-fox-framework = { path = "../..", version = "=2.0.0-alpha.1", features = ["models"] }
+fox-framework = { path = "../..", version = "=2.0.0-beta.1", features = ["models"] }
 jsonschema = { version = "0.64", default-features = false }
 schemars = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"] }

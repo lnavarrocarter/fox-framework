@@ -1,17 +1,21 @@
 # Fox Framework
 
-Fox 2.0.0-alpha.1 is a **breaking, reduced Rust replacement** for the former
-TypeScript framework. It is not feature-compatible with Fox 1.x and has not
-been released to crates.io. The npm packages are not Rust bindings.
+Fox 2.0.0-beta.1 is a **breaking Rust replacement** for the former TypeScript
+framework. It is not feature-compatible with Fox 1.x and has not been released
+to crates.io. The npm packages are not Rust bindings. The beta adds health,
+resilience and telemetry, database/Redis/document-store adapters, model
+providers, agents, vector stores, events, socket rooms and deployment templates
+as separate crates; see the [release notes](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/release-notes.md) and the
+[changelog](https://github.com/lnavarrocarter/fox-framework/blob/main/CHANGELOG.md). It is a beta, not a stable or production release.
 
 Fox owns its router, middleware pipeline and server lifecycle. Hyper supplies
 HTTP/1.1 protocol handling and Tokio supplies asynchronous I/O. No Axum, Actix
 or other HTTP application framework is used.
 
-The experimental H2 branch adds a typed `.fox` compiler and bounded HTML
+The experimental H2 engine adds a typed `.fox` compiler and bounded HTML
 renderer, with registered Rust helpers and JSON Schema export for AI authoring.
 Static, HTTP and WASM callers share typed bundle composition, lexical slots,
-ordered loops and one render budget. The unmerged H3/H4 implementation adds
+ordered loops and one render budget. The H3/H4 implementation adds
 confined static sites, a preview CLI, bounded HTTP rendering, typed JSON,
 explicit OpenAPI 3.1, CORS, peer quotas and transport observations.
 The pure evaluator invokes no models. Optional native H5/H6 adapters add a
@@ -24,28 +28,25 @@ through Fox. Python's standard library prepares trusted inputs; an isolated
 pinned nightly extracts public API metadata, not rustdoc HTML. No Node service
 is required. Publication and real-mobile acceptance remain separate gates.
 
-The `feat/wasm-mobile-mvp` branch adds a separate real-engine browser proof:
-compile `.fox` inside a WASM Worker, edit typed JSON and view sandboxed HTML.
-See the [WASM guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/wasm-mobile-mvp/docs/en/wasm.md). Desktop Chromium and a mobile-emulated
+A separate real-engine browser proof compiles `.fox` inside a WASM Worker,
+edits typed JSON and views sandboxed HTML. See the [WASM guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/wasm.md). Desktop Chromium and a mobile-emulated
 viewport are checked, **not real Android/iOS devices or native bindings**.
 The documentation website remains a prototype, not approved for publication.
 
-[English guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/index.md) |
-[Guía en español](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/es/index.md) |
-[Roadmap](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/roadmap.md) |
-[Contrato `.fox`](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/es/fox-language.md)
+[English guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/index.md) |
+[Guía en español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/index.md) |
+[Roadmap](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/roadmap.md) |
+[Contrato `.fox`](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/fox-language.md)
 
 ## Run from source
 
 Install Rust with rustup, then:
-Before this migration is merged, use the unmerged implementation branch, not
-the historical TypeScript `main`. `marketing` demonstrates shared content
+Use `main`; the historical TypeScript 1.x tree is preserved in Git. `marketing` demonstrates shared content
 contracts; `web_api` demonstrates actual HTTP rendering and validated JSON.
 
 ```sh
 git clone https://github.com/lnavarrocarter/fox-framework.git
 cd fox-framework
-git switch feat/h3-shared-composition
 cargo run --locked --example hello
 # In another terminal:
 curl http://127.0.0.1:3000/health
@@ -128,9 +129,11 @@ There is no `npx`, npm runtime, deployment command or controller generator.
 - Opt-in `ai`: configurable OpenAI-compatible generation of data validated
   against the same engine schema, with no automatic generated-source execution.
 
-Other historical identity/database/provider adapters, autonomous agents, vectors,
-caching, plugins, cloud deployment and the Next.js website are **not
-ported**. TLS and HTTP/2 remain outside this alpha. Put public deployments behind an
+Since the beta, separate crates cover PostgreSQL/MySQL, Redis, MongoDB,
+DynamoDB, Anthropic/Ollama/GitHub Models, agents, vector stores, events,
+deployment templates and AWS Lambda. Other historical identity adapters,
+plugins, NATS and the Next.js website are **not ported**. TLS and HTTP/2
+remain outside this beta. Put public deployments behind an
 appropriately configured TLS reverse proxy. Header middleware is not an
 authentication or CSRF system. No benchmark, coverage or production-readiness
 claims are made.
@@ -138,14 +141,14 @@ claims are made.
 The engine requires reviewed templates. Generated source needs review and an
 isolated preview; compilation is not HTML sanitization or a native-helper
 sandbox. See the implemented composition/site/HTTP guides alongside the
-[engine guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/engine.md).
+[engine guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/engine.md).
 
-The H5/H6 work is on `feat/h5-h7-implementation`, stacked on the
+The H5/H6 work is merged and follows the
 [owner-selected contract](https://github.com/lnavarrocarter/fox-framework/pull/87).
-See the paired [auth](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/auth.md),
-[realtime](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/realtime.md),
-[AI](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/ai.md) and
-[mobile acceptance](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/mobile-acceptance.md) guides.
+See the paired [auth](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/auth.md),
+[realtime](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/realtime.md),
+[AI](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/ai.md) and
+[mobile acceptance](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/mobile-acceptance.md) guides.
 H7 remains gated by physical Safari/iPhone and Chrome/Android reports and owner
 review. A desktop smoke report is not physical-device acceptance.
 
@@ -176,9 +179,9 @@ cargo run --locked --features site --bin fox -- site build ../my-site/fox.site.j
 cargo run --locked --features site --bin fox -- site preview ../my-site/fox.site.json
 ```
 
-See the [migration guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/migration.md),
-[architecture](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/architecture.md)
-and [contributing guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/CONTRIBUTING.md).
+See the [migration guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/migration.md),
+[architecture](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/architecture.md)
+and [contributing guide](https://github.com/lnavarrocarter/fox-framework/blob/main/CONTRIBUTING.md).
 The documentation workflow builds the real Fox website on PRs and deploys
 static pages only after a push to `main` or a manual run on `main`.
 

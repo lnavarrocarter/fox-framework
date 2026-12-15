@@ -1,6 +1,6 @@
 # Contributing
 
-Fox 2 is a reduced Rust alpha. Read `docs/migration.md` before proposing a port
+Fox 2 is a Rust beta. Read `docs/migration.md` before proposing a port
 of a retired 1.x feature. Acceptance criteria live in `.dev/tasks/` and GitHub
 issues; old task-completion percentages are not evidence for this version.
 

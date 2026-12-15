@@ -2,10 +2,19 @@
 
 [Guía](index.md) | [English](../en/release-readiness.md)
 
-Fox sigue `2.0.0-alpha.1`, sin fusionar ni publicar. Preparar H7 no autoriza
-versión estable, merge, publicación de paquetes, despliegue ni envío a tiendas.
-El primer alcance es el [contrato móvil/H5/H6](mobile-h5-h7.md), no compatibilidad
-con todos los adaptadores históricos 1.x.
+Fox está en `2.0.0-beta.1`: fusionada en `main`, preparada pero aún sin tag y
+sin publicar en crates.io. La beta completa el plan H8–H12 (ver las
+[notas de versión](release-notes.md)); no autoriza versión estable, publicación
+de paquetes ni envío a tiendas. El gate estable H7 mantiene como primer alcance
+el [contrato móvil/H5/H6](mobile-h5-h7.md), no compatibilidad con todos los
+adaptadores históricos 1.x.
+
+Siguen abiertos y a decisión del propietario para H7:
+[#81](https://github.com/lnavarrocarter/fox-framework/issues/81) (evidencia en
+dispositivos físicos), [#86](https://github.com/lnavarrocarter/fox-framework/issues/86)
+(gates de release) y [#56](https://github.com/lnavarrocarter/fox-framework/issues/56)
+(la versión estable). Plugins ([#55](https://github.com/lnavarrocarter/fox-framework/issues/55))
+y NATS ([#129](https://github.com/lnavarrocarter/fox-framework/issues/129)) siguen diferidos.
 
 ## Fronteras soportadas y diferidas
 
@@ -13,14 +22,17 @@ El toolchain Rust fijado es la base de build/test; WASM core-only es otro target
 Las features nativas `auth`, `streaming` y `ai` no dan capacidades a plantillas
 ni al motor de navegador. SQLite es el primer adaptador de identidad/datos;
 datos tipados compatibles con OpenAI son la primera integración de modelos.
-Otros proveedores/bases, herramientas autónomas, caché/eventos/plugins, TLS/HTTP2,
-widgets móviles nativos, tiendas y despliegues quedan fuera del alcance elegido.
+Desde la beta, crates separados añaden PostgreSQL/MySQL, Redis, MongoDB, DynamoDB,
+Anthropic/Ollama/GitHub Models, agentes, almacenes vectoriales, eventos y
+plantillas de despliegue bajo el [contrato de adaptadores](adapters.md); son de
+calidad beta y quedan fuera de la evidencia estable H7. Plugins, TLS/HTTP2,
+widgets móviles nativos y tiendas siguen fuera del alcance.
 
 No prometer versiones mínimas iOS/Android/navegador ni rendimiento/SLA antes de
 tener evidencia real. Registrar versiones probadas, no inferir rangos.
 Ver [aceptación móvil](mobile-acceptance.md), [auth](auth.md),
 [tiempo real](realtime.md), [IA](ai.md) y [matriz de migración](migration.md).
-Cambios incompatibles alpha deben documentarse. Plazos de mantenimiento estable
+Los cambios incompatibles de la beta deben documentarse en el changelog. Plazos de mantenimiento estable
 y garantías de deprecación necesitan una política de release aprobada aparte.
 
 ## Gate de evidencia

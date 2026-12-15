@@ -7,11 +7,14 @@
 H1 sigue en revisión documental. H2 tiene [implementación experimental](engine.md)
 en [#58](https://github.com/lnavarrocarter/fox-framework/issues/58) y contratos
 compartidos ejecutables en [#60](https://github.com/lnavarrocarter/fox-framework/issues/60).
-H3/H4 tienen implementación en ramas sin fusionar. Los adaptadores elegidos H5/H6
-y el artefacto móvil están implementados para revisión; H7 sigue requiriendo
-evidencia física y aceptación del propietario.
+H3–H6 y el plan H8–H12 están fusionados en `main`: los adaptadores elegidos
+H5/H6, el artefacto móvil, operaciones, datos, modelos y agentes, vectores,
+eventos y despliegue. H7 sigue requiriendo evidencia física y aceptación del
+propietario.
 La [website Fox real](sites.md) sustituye el generador provisional, incluida la API.
-La alpha HTTP viene del PR #44. Ninguna rama completa el roadmap.
+La alpha HTTP vino del PR #44. El siguiente hito es `2.0.0-beta.1`
+([notas de versión](release-notes.md)), preparada en `main` y con tag solo tras
+la aprobación del propietario; no es la versión estable H7.
 
 | Hito | Alcance | Dependencias | Seguimiento |
 | --- | --- | --- | --- |
@@ -27,6 +30,7 @@ La alpha HTTP viene del PR #44. Ninguna rama completa el roadmap.
 | H10 | IA y agentes: Anthropic, Ollama, GitHub Models, agentes y vectores | H8; pgvector requiere H9 | [#110](https://github.com/lnavarrocarter/fox-framework/issues/110) en [proveedores de modelos](models.md), [#111](https://github.com/lnavarrocarter/fox-framework/issues/111) en [agentes](agents.md), [#112](https://github.com/lnavarrocarter/fox-framework/issues/112) en [almacenes vectoriales](vectors.md) |
 | H11 | Eventos y sockets: bus tipado, outbox, salas y pub/sub | H8; Redis de H9 | [#113](https://github.com/lnavarrocarter/fox-framework/issues/113) implementado en [eventos](events.md) (NATS: [#129](https://github.com/lnavarrocarter/fox-framework/issues/129)); [#114](https://github.com/lnavarrocarter/fox-framework/issues/114) en [salas](rooms.md) |
 | H12 | Despliegue: Docker/Compose, Helm, Lambda, systemd y LXC | H8 | [#115](https://github.com/lnavarrocarter/fox-framework/issues/115), [#116](https://github.com/lnavarrocarter/fox-framework/issues/116), [#118](https://github.com/lnavarrocarter/fox-framework/issues/118) en [despliegue](deploy.md); [#117](https://github.com/lnavarrocarter/fox-framework/issues/117) en [AWS Lambda](lambda.md) |
+| Beta | `2.0.0-beta.1`: H8–H12 completados; versión, changelog y notas | H8–H12 fusionados | [Notas de versión](release-notes.md); tag pendiente de aprobación del propietario |
 
 No convertir todo H5/H6 en prerrequisito del release sin acordar el alcance.
 No inventar fechas ni anunciar rendimiento/cobertura antes de medirlos.
@@ -79,7 +83,7 @@ El pipeline Fox real renderiza landing, guías y API pública desde metadata
 estructurada del compilador, conservando navegación, rutas y anclas.
 Python solo prepara entradas; no requiere HTML rustdoc ni servicio Node.
 Ver [build/preview, confinamiento y propiedad de salida](sites.md).
-Pages sigue limitado a `main`; no se autorizaron merge, release ni despliegue.
+Pages se despliega desde `main`; aún no hay release con tag ni publicado.
 Un artefacto de PR no es un release. Chromium desktop/emulado no es aceptación
 Android/iOS real; ese criterio previo a publicación permanece abierto.
 

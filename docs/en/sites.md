@@ -2,7 +2,7 @@
 
 [Guide](index.md) | [Español](../es/sites.md)
 
-Implemented on the unmerged H3/H4 branch, not published to crates.io. The site
+Implemented (H3/H4) and merged, not published to crates.io. The site
 host uses the [shared composition engine](composition.md); it is not a second
 template language. The `site` feature is explicit and includes `server`.
 Core-only/WASM builds do not acquire filesystem dependencies.

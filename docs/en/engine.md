@@ -222,7 +222,7 @@ No provider, autonomous repair loop or publication pipeline is implemented.
 The [WASM MVP](wasm.md) has a fixed-schema sandbox preview, not a general
 authoring preview service or native mobile app.
 [Composition](composition.md), [site commands](sites.md) and
-[HTTP adapters](http-adapters.md) are implemented on the unmerged H3/H4 branch.
+[HTTP adapters](http-adapters.md) are implemented (H3/H4).
 Longer fuzzing campaigns, independent security review, real-mobile acceptance
 and broader language/HTML conformance remain open. These historical vectors are not a complete
 H2 or production-readiness claim.

@@ -16,7 +16,7 @@ logs = ["dep:opentelemetry-appender-tracing", "opentelemetry/logs", "opentelemet
 prometheus = ["dep:opentelemetry-prometheus", "dep:prometheus"]
 
 [dependencies]
-fox-framework = { path = "../..", version = "=2.0.0-alpha.1" }
+fox-framework = { path = "../..", version = "=2.0.0-beta.1" }
 opentelemetry = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics"] }
 opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "reqwest-rustls", "trace", "metrics"] }

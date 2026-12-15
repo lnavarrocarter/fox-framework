@@ -9,7 +9,7 @@ description = "GitHub Models (the Copilot option) as a Fox chat model"
 readme = "README.md"
 
 [dependencies]
-fox-framework = { path = "../..", version = "=2.0.0-alpha.1", features = ["ai"] }
+fox-framework = { path = "../..", version = "=2.0.0-beta.1", features = ["ai"] }
 
 [dev-dependencies]
 serde_json = "1"

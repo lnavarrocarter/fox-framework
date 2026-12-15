@@ -28,7 +28,7 @@ off for 100 ms before retrying. `write_timeout` (30 s by default) closes
 connections whose writes stay blocked because the client stopped reading;
 progress resets the deadline.
 
-The default alpha buffers bodies and responses. Optional native `streaming`
+By default the server buffers bodies and responses. Optional native `streaming`
 adds SSE and WebSockets while preserving the public buffered Response type.
 HTTP/2 and TLS remain outside the server. H2 template compilation/rendering is
 a separate portable module.
@@ -62,7 +62,7 @@ values and must obey their reviewed capability/resource contract.
 H2 owns parsing, evaluation, rendering and diagnostics. H3 owns site discovery,
 assets, routes, output confinement and CLI build/preview. H4 owns HTTP renderer
 integration and web/API controls. The [engine module](engine.md) now implements the first H2 vertical slice;
-the H3/H4 integrations are implemented on unmerged branches.
+the H3/H4 integrations are implemented and merged.
 
 Compilation may cache immutable parsed documents in a future design. Request
 contexts must never leak between renders; output caching is a separate feature.

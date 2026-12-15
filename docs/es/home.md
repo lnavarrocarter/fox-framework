@@ -45,9 +45,10 @@ en un Worker del navegador. La aceptación en dispositivos móviles sigue pendie
 
 ## Qué puedes probar hoy
 
-Las ramas Rust todavía sin fusionar contienen servidor HTTP/CLI de proyectos,
-motor experimental de plantillas tipadas, normalización HTML5 y límites
-cooperativos. Comienza con la [guía que indica la rama correcta](getting-started.md).
+La beta Rust en `main` contiene servidor HTTP/CLI de proyectos, motor
+experimental de plantillas tipadas, normalización HTML5 y límites cooperativos,
+además de los crates de integración de las [notas de versión](release-notes.md).
+Comienza con la [guía de preparación](getting-started.md).
 El motor tiene [contratos compartidos ejecutables](engine.md#contratos-compartidos-ejecutables),
 no conformidad completa de lenguaje/HTML ni certificación de seguridad.
 

@@ -5,7 +5,7 @@
 La característica nativa opcional `auth` implementa el alcance H5 elegido por
 el propietario: usuarios locales, sesiones del servidor y contenido SQLite.
 No añade autenticación, contraseñas, SQLite ni dependencias del sistema operativo
-al motor/WASM sin características. Es un alpha sin fusionar, no una declaración
+al motor/WASM sin características. Forma parte de la beta; no es una declaración
 de preparación para producción o de aceptación H7. No incluye registro público,
 OIDC, recuperación, ORM, nube ni administrador automático.
 

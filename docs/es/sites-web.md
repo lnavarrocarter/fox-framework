@@ -4,7 +4,7 @@
 
 ## Estado y fronteras
 
-**Contrato aprobado; implementación disponible en la rama sin fusionar.**
+**Contrato aprobado; la implementación está fusionada.**
 Ver [composición](composition.md), [sitios](sites.md), [HTTP](http-adapters.md)
 y [controles web](web-controls.md) para APIs ejecutables y limitaciones.
 El propietario aprobó la propuesta con un cambio: la referencia API también

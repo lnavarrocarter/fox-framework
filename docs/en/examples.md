@@ -3,7 +3,7 @@
 [Guide](index.md) | [Español](../es/examples.md)
 
 These examples run against the experimental Rust source, not a crates.io
-release or the legacy TypeScript default branch. Follow the
+release or the legacy TypeScript 1.x tree. Follow the
 [setup guide](getting-started.md) before running them.
 
 ## HTTP: a server you can call

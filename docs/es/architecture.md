@@ -28,7 +28,7 @@ de descriptores/buffers espera 100 ms antes de reintentar. `write_timeout`
 (30 s por defecto) cierra conexiones cuya escritura queda bloqueada porque el
 cliente dejó de leer; el progreso reinicia el plazo.
 
-La alpha por defecto almacena cuerpos/respuestas completos. La feature nativa
+Por defecto el servidor almacena cuerpos/respuestas completos. La feature nativa
 opcional `streaming` agrega SSE/WebSockets conservando Response público.
 HTTP/2 y TLS siguen fuera del servidor. H2 mantiene compilación/renderizado
 de plantillas como módulo portable separado.
@@ -62,7 +62,7 @@ explícitos y deben cumplir su contrato revisado de capacidades y recursos.
 H2 comprende parsing, evaluación, renderizado y diagnósticos. H3 comprende
 descubrimiento del sitio, assets, rutas, aislamiento de salida y CLI build/preview.
 H4 comprende integración HTTP y controles web/API. El [módulo del motor](engine.md)
-implementa la primera entrega vertical H2; H3/H4 están en ramas sin fusionar.
+implementa la primera entrega vertical H2; H3/H4 están implementados y fusionados.
 
 Un diseño futuro puede cachear documentos parseados inmutables. Los contextos
 por solicitud nunca deben filtrarse entre renders; cachear respuestas es otra

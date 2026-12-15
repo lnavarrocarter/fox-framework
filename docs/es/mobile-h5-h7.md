@@ -97,6 +97,6 @@ fronteras, paquetes distribuibles, documentación, aplicaciones de referencia,
 política de soporte y evidencia de fuentes/assets exactos en revisión.
 Evidencia ausente significa fallo o gate pendiente, nunca éxito por defecto.
 
-No se autorizó subir versión estable, fusionar, lanzar releases, enviar a
-tiendas ni desplegar. Los nuevos PR se apilan sobre H3/H4 sin fusionar.
+No se autorizó subir versión estable, lanzar releases, enviar a tiendas ni
+desplegar. El trabajo H3–H6 en que se basa este contrato está fusionado.
 Adaptadores históricos sin portar siguen documentados como no portados.
