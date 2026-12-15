@@ -544,9 +544,9 @@ async fn stallable_proxy() -> (u16, Arc<std::sync::atomic::AtomicBool>) {
             tokio::spawn(async move {
                 let mut buffer = vec![0; 64 * 1024];
                 loop {
-                    if flag.load(Ordering::SeqCst) {
-                        // Hold both halves open and never read again.
-                        std::future::pending::<()>().await;
+                    // While stalled, hold both halves open without reading.
+                    while flag.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
                     }
                     match client_read.read(&mut buffer).await {
                         Ok(0) | Err(_) => return,
@@ -633,5 +633,193 @@ async fn shutdown_is_not_held_by_a_stalled_server() {
         "{:?}",
         started.elapsed()
     );
+    nats.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_idle_consumer_waits_instead_of_spinning() {
+    let Some((nats, stream, _prefix)) = setup("idle").await else {
+        return;
+    };
+    // Count the pull requests the consumer sends to the server.
+    let raw = async_nats::connect(url().unwrap()).await.unwrap();
+    let mut pulls = raw
+        .subscribe(format!("$JS.API.CONSUMER.MSG.NEXT.{stream}.billing"))
+        .await
+        .unwrap();
+    raw.flush().await.unwrap();
+    let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(1))).unwrap();
+    let consumer = JetStreamConsumer::new(
+        nats.clone(),
+        bus,
+        Arc::new(MemoryDeadLetters::new(1)),
+        fast(&stream, "billing"),
+    )
+    .await
+    .unwrap();
+    let _ =
+        tokio::time::timeout(Duration::from_secs(1), consumer.run(std::future::pending())).await;
+    let mut count = 0;
+    while let Ok(Some(_)) = tokio::time::timeout(Duration::from_millis(50), pulls.next()).await {
+        count += 1;
+    }
+    // max_wait is 300 ms: a few long polls, not a busy loop.
+    assert!(count <= 8, "{count} pull requests in 1 s");
+    nats.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_message_that_arrives_with_shutdown_is_settled() {
+    let Some((nats, stream, prefix)) = setup("arrival").await else {
+        return;
+    };
+    // Nobody subscribes and max_deliver is 1: the envelope must end in the
+    // dead-letter sink, whether it is handed to the bus or handed back.
+    let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(1))).unwrap();
+    let dead = Arc::new(MemoryDeadLetters::new(8));
+    let consumer = JetStreamConsumer::new(
+        nats.clone(),
+        bus,
+        dead.clone(),
+        JetStreamConsumerConfig {
+            max_deliver: 1,
+            max_wait: Duration::from_secs(2),
+            ..fast(&stream, "billing")
+        },
+    )
+    .await
+    .unwrap();
+    let (stop, shutdown) = tokio::sync::oneshot::channel::<()>();
+    let publisher = nats.clone();
+    tokio::spawn(async move {
+        // While the consumer waits for messages, one arrives and shutdown
+        // is asked at the same moment.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        publish_orders(&publisher, &prefix, &[7]).await;
+        let _ = stop.send(());
+    });
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        consumer.run(async {
+            let _ = shutdown.await;
+        }),
+    )
+    .await
+    .unwrap();
+    let letters = dead.take();
+    assert_eq!(letters.len(), 1, "the envelope was dropped");
+    assert_eq!(letters[0].reason, "max_deliver");
+    nats.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn publishing_and_admin_calls_are_bounded_when_the_server_stalls() {
+    let Some((nats, _stream, prefix)) = setup("pubstall").await else {
+        return;
+    };
+    let (port, stalled) = stallable_proxy().await;
+    let proxied = Nats::connect(NatsConfig {
+        request_timeout: Duration::from_millis(300),
+        client_capacity: 4,
+        ..NatsConfig::new([format!("nats://127.0.0.1:{port}")])
+    })
+    .await
+    .unwrap();
+    stalled.store(true, std::sync::atomic::Ordering::SeqCst);
+    // Fill the socket buffers and the client's queue behind the stall.
+    let filler = CorePublisher::new(proxied.clone(), "it.filler").unwrap();
+    let blob = Envelope::new(&Blob {
+        blob: "x".repeat(900 * 1024),
+    })
+    .unwrap();
+    for _ in 0..16 {
+        let filler = filler.clone();
+        let blob = blob.clone();
+        tokio::spawn(async move { filler.publish(&blob).await });
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let bounded = Duration::from_secs(3);
+    let publisher = JetStreamPublisher::new(proxied.clone(), &prefix).unwrap();
+    let published = tokio::time::timeout(
+        bounded,
+        publisher.publish(&Envelope::new(&OrderPlaced { id: 1 }).unwrap()),
+    )
+    .await
+    .expect("a JetStream publish hung while the server stalled");
+    assert!(published.is_err());
+    let ensured = tokio::time::timeout(
+        bounded,
+        proxied.ensure_stream(&StreamSettings::new("STALLED", "it.stalled")),
+    )
+    .await
+    .expect("ensure_stream hung while the server stalled");
+    assert!(ensured.is_err());
+    let closed = tokio::time::timeout(bounded, proxied.close())
+        .await
+        .expect("close hung while the server stalled");
+    assert!(closed.is_err());
+    nats.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_handled_envelope_is_acknowledged_even_if_progress_fails() {
+    let Some((nats, stream, prefix)) = setup("progressfail").await else {
+        return;
+    };
+    publish_orders(&nats, &prefix, &[1]).await;
+    let (port, stalled) = stallable_proxy().await;
+    let proxied = Nats::connect(NatsConfig {
+        request_timeout: Duration::from_millis(200),
+        client_capacity: 4,
+        ..NatsConfig::new([format!("nats://127.0.0.1:{port}")])
+    })
+    .await
+    .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
+    let handled = seen.clone();
+    let filler = CorePublisher::new(proxied.clone(), "it.filler").unwrap();
+    bus.subscribe("billing", move |order: OrderPlaced, _| {
+        let handled = handled.clone();
+        let stalled = stalled.clone();
+        let filler = filler.clone();
+        async move {
+            // The connection stalls with a full queue for longer than a
+            // progress period plus its timeout, so progress fails; then it
+            // recovers before the handler is done.
+            stalled.store(true, std::sync::atomic::Ordering::SeqCst);
+            let blob = Envelope::new(&Blob {
+                blob: "x".repeat(900 * 1024),
+            })
+            .unwrap();
+            for _ in 0..16 {
+                let filler = filler.clone();
+                let blob = blob.clone();
+                tokio::spawn(async move { filler.publish(&blob).await });
+            }
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            stalled.store(false, std::sync::atomic::Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            handled.lock().unwrap().push(order.id);
+            Ok(())
+        }
+    })
+    .unwrap();
+    let mut consumer = JetStreamConsumer::new(
+        proxied,
+        bus,
+        Arc::new(MemoryDeadLetters::new(8)),
+        JetStreamConsumerConfig {
+            ack_wait: Duration::from_secs(1),
+            ..fast(&stream, "billing")
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(consumer.poll_once().await.unwrap(), 1);
+    // Acknowledged: it does not come back after ack_wait.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(consumer.poll_once().await.unwrap(), 0);
+    assert_eq!(*seen.lock().unwrap(), vec![1]);
     nats.close().await.unwrap();
 }

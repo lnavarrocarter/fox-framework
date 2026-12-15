@@ -278,11 +278,25 @@ impl Nats {
     /// as it is, even if its settings differ.
     pub async fn ensure_stream(&self, settings: &StreamSettings) -> Result<(), EventError> {
         settings.validate()?;
-        self.jetstream
-            .get_or_create_stream(settings.to_config())
+        self.bounded(async {
+            self.jetstream
+                .get_or_create_stream(settings.to_config())
+                .await
+                .map(drop)
+                .map_err(backend)
+        })
+        .await
+    }
+
+    /// Run one NATS call under `request_timeout`: sending waits for room in
+    /// the client's queue, which stops draining while the server stalls.
+    async fn bounded<T>(
+        &self,
+        call: impl Future<Output = Result<T, EventError>>,
+    ) -> Result<T, EventError> {
+        tokio::time::timeout(self.request_timeout, call)
             .await
-            .map(drop)
-            .map_err(backend)
+            .map_err(|_| EventError::Backend("NATS call timed out".into()))?
     }
 
     /// A readiness check that asks JetStream for the account info, so it
@@ -299,7 +313,8 @@ impl Nats {
     /// Drain the connection: stop subscriptions, flush what was published
     /// and close. Every clone stops working.
     pub async fn close(&self) -> Result<(), EventError> {
-        self.client.drain().await.map_err(backend)
+        self.bounded(async { self.client.drain().await.map_err(backend) })
+            .await
     }
 }
 
@@ -529,13 +544,18 @@ impl Publisher for JetStreamPublisher {
         Box::pin(
             async move {
                 let (subject, headers, body) = encode(&self.prefix, envelope)?;
-                let ack = self
-                    .nats
-                    .jetstream
-                    .publish_with_headers(subject, headers, body)
+                // One deadline for sending and the stream's acknowledgement.
+                self.nats
+                    .bounded(async {
+                        let ack = self
+                            .nats
+                            .jetstream
+                            .publish_with_headers(subject, headers, body)
+                            .await
+                            .map_err(backend)?;
+                        ack.await.map(drop).map_err(backend)
+                    })
                     .await
-                    .map_err(backend)?;
-                ack.await.map(drop).map_err(backend)
             }
             .instrument(span.clone())
             .map(move |outcome| {
@@ -716,6 +736,34 @@ enum Outcome {
     Nak(Option<Duration>),
 }
 
+impl Outcome {
+    fn kind(&self) -> AckKind {
+        match self {
+            Self::Ack => AckKind::Ack,
+            Self::Term => AckKind::Term,
+            Self::Nak(delay) => AckKind::Nak(*delay),
+        }
+    }
+
+    /// Whether acknowledging it removes the message for good.
+    fn settles(&self) -> bool {
+        matches!(self, Self::Ack | Self::Term)
+    }
+}
+
+/// How the rest of a batch is settled. Modes only move forward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Mode {
+    /// Hand envelopes to the bus and acknowledge the outcome.
+    Deliver,
+    /// The bus closed or shutdown was asked: hand envelopes back (nak, or
+    /// dead-letter and term on the last delivery) and acknowledge that.
+    HandBack,
+    /// An acknowledgement failed: settle like `HandBack` without
+    /// acknowledging; the server redelivers after `ack_wait`.
+    Detached,
+}
+
 /// How the bus took an envelope, as far as settling the message goes.
 #[derive(Debug)]
 enum Taken {
@@ -749,20 +797,19 @@ fn verdict(
     }
 }
 
-/// Tell the server the messages are still being worked on. A failure only
-/// costs an earlier redelivery, so it is logged and settling goes on.
-/// Returns whether every acknowledgement went out.
-async fn progress(waiting: &[jetstream::Message], timeout: Duration) -> bool {
-    for message in waiting {
-        if acknowledge(message, AckKind::Progress, timeout)
-            .await
-            .is_err()
-        {
-            tracing::warn!(target: TARGET, "NATS progress acknowledgement failed");
-            return false;
-        }
+/// Send progress acknowledgements for the unsettled messages, all at once
+/// under one `request_timeout`. A failure only costs an earlier redelivery,
+/// so it is logged.
+async fn progress(waiting: &[jetstream::Message], timeout: Duration) {
+    let all = futures_util::future::join_all(
+        waiting
+            .iter()
+            .map(|message| message.ack_with(AckKind::Progress)),
+    );
+    let sent = tokio::time::timeout(timeout, all).await;
+    if !sent.is_ok_and(|outcomes| outcomes.iter().all(Result::is_ok)) {
+        tracing::warn!(target: TARGET, "NATS progress acknowledgement failed");
     }
-    true
 }
 
 /// An acknowledgement is a core publish, which waits for room in the
@@ -778,18 +825,15 @@ async fn acknowledge(
     }
 }
 
-/// Read a fetched batch; on an error keep what arrived and return the error.
+/// Read a fetched batch into `batch`; on an error what arrived stays there.
 async fn collect<T, E>(
     mut items: impl futures_util::Stream<Item = Result<T, E>> + Unpin,
-) -> (Vec<T>, Option<E>) {
-    let mut batch = Vec::new();
+    batch: &mut Vec<T>,
+) -> Result<(), E> {
     while let Some(item) = items.next().await {
-        match item {
-            Ok(item) => batch.push(item),
-            Err(error) => return (batch, Some(error)),
-        }
+        batch.push(item?);
     }
-    (batch, None)
+    Ok(())
 }
 
 /// Whether an existing consumer reads the subjects the configuration asks
@@ -883,33 +927,19 @@ impl JetStreamConsumer {
 
     /// Fetch, deliver and settle one batch. Returns how many envelopes were
     /// acknowledged (handled, or dropped as unreadable or dead-lettered).
-    ///
-    /// The batch is what the server has available, up to `batch_size`. Its
-    /// envelopes are handed to the bus one by one; from the fetch on, every
-    /// envelope not settled yet gets a progress acknowledgement each third of
-    /// `ack_wait`, so the server does not redeliver envelopes still waiting
-    /// their turn. When the bus closes, or reading the batch or settling a
-    /// message fails, the rest of the batch is handed back for redelivery (or
-    /// dead-lettered if it was on its last delivery) and the first NATS error
-    /// is returned once the batch is settled.
+    /// See [`Self::run`] for how a batch is settled.
     pub async fn poll_once(&mut self) -> Result<usize, EventError> {
         self.poll_batch(&mut std::future::pending()).await.0
     }
 
-    /// [`Self::poll_once`], stopping at the next message boundary once
-    /// `shutdown` completes; also says whether it did. Every
-    /// acknowledgement is bounded by `request_timeout`, and after one fails
-    /// the rest of the batch is settled locally (dead letters included)
-    /// without waiting on the connection again: the server redelivers what
-    /// was not acknowledged after `ack_wait`.
-    async fn poll_batch<S>(&mut self, shutdown: &mut S) -> (Result<usize, EventError>, bool)
-    where
-        S: Future<Output = ()> + Unpin,
-    {
-        let period = (self.ack_wait / 3).max(Duration::from_millis(100));
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let fetch = async {
+    /// Read what the server has, up to `batch_size`. With nothing pending
+    /// the pull waits up to `max_wait` for messages (JetStream answers a
+    /// no-wait pull with an expiry only when it expires or messages come),
+    /// so an idle consumer does not spin. The read is bounded by
+    /// `max_wait + request_timeout`; what arrived before an error or that
+    /// deadline is kept.
+    async fn fetch(&self, batch: &mut Vec<jetstream::Message>) -> Option<EventError> {
+        let read = async {
             let fetched = self
                 .consumer
                 .fetch()
@@ -918,74 +948,69 @@ impl JetStreamConsumer {
                 .messages()
                 .await
                 .map_err(backend)?;
-            Ok::<_, EventError>(collect(fetched).await)
+            collect(fetched, batch).await.map_err(boxed)
         };
-        let (batch, read_error) = tokio::select! {
-            fetched = fetch => match fetched {
-                Ok(fetched) => fetched,
-                Err(error) => return (Err(error), false),
-            },
-            () = &mut *shutdown => return (Ok(0), true),
-        };
-        // What arrived before a read error is delivered normally; the error
-        // is returned once the batch is settled.
-        let mut failure = read_error.map(|error| {
+        match tokio::time::timeout(self.config.max_wait + self.request_timeout, read).await {
+            Ok(Ok(())) => None,
+            Ok(Err(error)) => Some(error),
+            Err(_) => Some(EventError::Backend("NATS fetch timed out".into())),
+        }
+    }
+
+    /// One batch as a small state machine; also says whether `shutdown`
+    /// completed.
+    async fn poll_batch<S>(&self, shutdown: &mut S) -> (Result<usize, EventError>, bool)
+    where
+        S: Future<Output = ()> + Unpin,
+    {
+        let period = (self.ack_wait / 3).max(Duration::from_millis(100));
+        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The fetch is not raced with shutdown: what it pulled is settled.
+        let mut batch = Vec::new();
+        let mut failure = self.fetch(&mut batch).await;
+        if failure.is_some() {
             tracing::warn!(target: TARGET, "reading a NATS batch failed; settling what arrived");
-            boxed(error)
-        });
-        let timeout = self.request_timeout;
-        let mut settled = 0;
-        let mut stopping = false;
+        }
+        let mut mode = Mode::Deliver;
         let mut shut = false;
-        // Set once an acknowledgement fails: the connection is not taking
-        // them, so the rest are not attempted.
-        let mut stuck = false;
+        let mut settled = 0;
         for index in 0..batch.len() {
             if !shut && (&mut *shutdown).now_or_never().is_some() {
                 shut = true;
-                stopping = true;
+                mode = mode.max(Mode::HandBack);
             }
             let message = &batch[index];
-            let (outcome, stop) = {
-                let settle = self.settle(message, stopping);
+            let (outcome, closing) = {
+                let settle = self.settle(message, mode == Mode::Deliver);
                 tokio::pin!(settle);
-                loop {
-                    tokio::select! {
-                        outcome = &mut settle => break outcome,
-                        _ = ticker.tick(), if !stuck => {
-                            stuck = !progress(&batch[index..], timeout).await;
-                        }
+                // Progress for the unsettled rest goes out alongside, so the
+                // envelope being handled is never starved by it.
+                let keep_alive = async {
+                    loop {
+                        ticker.tick().await;
+                        progress(&batch[index..], self.request_timeout).await;
                     }
+                };
+                tokio::select! {
+                    settled = &mut settle => settled,
+                    never = keep_alive => match never {},
                 }
             };
-            // Once acknowledgements fail, nothing more is delivered: it could
-            // not be acknowledged.
-            stopping |= stop || stuck;
-            if stuck {
+            if closing {
+                mode = mode.max(Mode::HandBack);
+            }
+            if mode == Mode::Detached {
                 continue;
             }
-            let kind = match outcome {
-                Outcome::Ack => AckKind::Ack,
-                Outcome::Term => AckKind::Term,
-                Outcome::Nak(delay) => AckKind::Nak(delay),
-            };
-            let counts = matches!(kind, AckKind::Ack | AckKind::Term);
-            match acknowledge(message, kind, timeout).await {
-                Ok(()) => settled += usize::from(counts),
+            match acknowledge(message, outcome.kind(), self.request_timeout).await {
+                Ok(()) => settled += usize::from(outcome.settles()),
                 Err(error) => {
-                    // The rest is handed back (or dead-lettered on its last
-                    // delivery) rather than delivered.
                     tracing::warn!(target: TARGET, "settling a NATS message failed");
-                    stopping = true;
-                    stuck = true;
+                    mode = Mode::Detached;
                     failure.get_or_insert(error);
                 }
             }
-        }
-        if stuck && failure.is_none() {
-            failure = Some(EventError::Backend(
-                "NATS progress acknowledgement failed".into(),
-            ));
         }
         let outcome = match failure {
             Some(error) => Err(error),
@@ -994,8 +1019,9 @@ impl JetStreamConsumer {
         (outcome, shut)
     }
 
-    /// Decide one message; also says whether the bus is closing.
-    async fn settle(&self, message: &jetstream::Message, stopping: bool) -> (Outcome, bool) {
+    /// Decide one message, handing it to the bus only if `deliver`; also
+    /// says whether the bus is closing.
+    async fn settle(&self, message: &jetstream::Message, deliver: bool) -> (Outcome, bool) {
         let span = tracing::info_span!(
             target: "fox::events",
             "messaging",
@@ -1018,7 +1044,7 @@ impl JetStreamConsumer {
             // A malformed message can never be handled: drop it for good.
             fail("decode");
             tracing::warn!(target: TARGET, "terminated an unreadable NATS message");
-            return (Outcome::Term, stopping);
+            return (Outcome::Term, false);
         };
         span.record("messaging.message.id", envelope.id.as_str());
         let delivered = match message.info() {
@@ -1034,7 +1060,7 @@ impl JetStreamConsumer {
                 Taken::Refused,
                 "the message carries no JetStream delivery info".to_owned(),
             ),
-            Some(_) if stopping => (
+            Some(_) if !deliver => (
                 Taken::Stopping,
                 "the batch stopped before this envelope was handled".to_owned(),
             ),
@@ -1056,7 +1082,7 @@ impl JetStreamConsumer {
                 }
             },
         };
-        let stop = stopping || matches!(taken, Taken::Stopping);
+        let closing = deliver && matches!(taken, Taken::Stopping);
         let (outcome, reason) = verdict(
             &taken,
             delivered,
@@ -1074,17 +1100,30 @@ impl JetStreamConsumer {
                 })
                 .await;
         }
-        (outcome, stop)
+        (outcome, closing)
     }
 
-    /// Consume until `shutdown` completes or the bus closes. A fetch in
-    /// progress is abandoned at shutdown; inside a batch, shutdown stops at
-    /// the next envelope: the one being handled finishes (bounded by the
-    /// bus handler timeout) and the rest are handed back. Every
-    /// acknowledgement is bounded by `request_timeout`, so a stalled server
+    /// Consume until `shutdown` completes or the bus closes.
+    ///
+    /// Each batch is a small state machine over its messages, in order,
+    /// with three modes that only move forward:
+    ///
+    /// - **deliver**: hand the envelope to the bus, then acknowledge the
+    ///   outcome (ack when handled, nak with `redeliver_backoff` when
+    ///   refused, term after dead-lettering on the last delivery);
+    /// - **hand back**, once the bus closes or `shutdown` completes (checked
+    ///   between envelopes): do not deliver; nak, or dead-letter and term
+    ///   on the last delivery;
+    /// - **detached**, once an acknowledgement fails: do as for hand back
+    ///   but do not acknowledge; the server redelivers after `ack_wait`.
+    ///
+    /// While an envelope is handled, the unsettled rest get progress
+    /// acknowledgements every third of `ack_wait`; their failures are only
+    /// logged. Every acknowledgement is bounded by `request_timeout` and
+    /// the fetch by `max_wait + request_timeout`, so a stalled server
     /// cannot hold shutdown. NATS errors are logged and retried after
     /// `error_backoff`.
-    pub async fn run(mut self, shutdown: impl Future<Output = ()>) {
+    pub async fn run(self, shutdown: impl Future<Output = ()>) {
         tokio::pin!(shutdown);
         loop {
             if (&mut shutdown).now_or_never().is_some() || self.bus.is_closed() {
@@ -1314,10 +1353,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_read_error_keeps_what_arrived_for_delivery() {
+        let mut batch = Vec::new();
         let items = futures_util::stream::iter([Ok(1), Ok(2), Err("409"), Ok(3)]);
-        assert_eq!(collect(items).await, (vec![1, 2], Some("409")));
+        assert_eq!(collect(items, &mut batch).await, Err("409"));
+        assert_eq!(batch, [1, 2]);
+        let mut batch = Vec::new();
         let items = futures_util::stream::iter([Ok::<_, &str>(1), Ok(2)]);
-        assert_eq!(collect(items).await, (vec![1, 2], None));
+        assert_eq!(collect(items, &mut batch).await, Ok(()));
+        assert_eq!(batch, [1, 2]);
     }
 
     #[test]
