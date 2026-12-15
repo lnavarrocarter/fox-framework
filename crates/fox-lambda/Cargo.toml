@@ -1,0 +1,23 @@
+[package]
+name = "fox-lambda"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Run a Fox app on AWS Lambda behind API Gateway (REST and HTTP APIs) and Function URLs"
+readme = "README.md"
+
+[dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1", default-features = false, features = ["server"] }
+base64 = "0.22"
+http = "1"
+http-body-util = "0.1"
+lambda_runtime = { version = "1.5", default-features = false }
+percent-encoding = "2"
+serde_json = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+fox-framework = { path = "../..", version = "=2.0.0-alpha.1", features = ["server", "health", "streaming"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net", "io-util"] }

@@ -616,6 +616,53 @@ pub fn is_event_stream(response: &Response) -> bool {
     response.extensions().get::<PendingBody>().is_some()
 }
 
+/// Buffer an SSE response for transports without streaming (Lambda): collect
+/// the events until every sender is dropped, the stream lifetime ends or
+/// `deadline` passes, then return them as one body. The stream's own byte and
+/// item budgets still bound what is collected.
+pub(crate) async fn buffer_events(mut response: Response, deadline: Instant) -> Response {
+    use http_body_util::BodyExt as _;
+    let Some(pending) = response.extensions_mut().remove::<PendingBody>() else {
+        return response;
+    };
+    let event = match pending.0.lock() {
+        Ok(mut body) => body.take(),
+        Err(_) => None,
+    };
+    let Some(mut event) = event else {
+        return HttpError::internal("SSE body was consumed or state failed").into_response();
+    };
+    if response.status() != StatusCode::OK {
+        return HttpError::internal("SSE status must remain 200").into_response();
+    }
+    let mut collected = Vec::new();
+    loop {
+        match timeout_at(deadline, event.frame()).await {
+            Ok(Some(Ok(frame))) => {
+                if let Ok(data) = frame.into_data() {
+                    collected.extend_from_slice(&data);
+                }
+            }
+            // The stream ended or its lifetime expired: keep what was sent.
+            Ok(Some(Err(_)) | None) => break,
+            Err(_) => {
+                tracing::warn!("request deadline ended a buffered SSE response");
+                event.receiver.close();
+                break;
+            }
+        }
+    }
+    response.headers_mut().remove(header::CONTENT_LENGTH);
+    response.headers_mut().remove(header::TRANSFER_ENCODING);
+    *response.body_mut() = Full::new(Bytes::from(collected));
+    response
+}
+
+/// Drop the SSE body of a response that will not be sent (HEAD).
+pub(crate) fn discard_events(response: &mut Response) {
+    response.extensions_mut().remove::<PendingBody>();
+}
+
 pub(crate) fn into_wire(
     mut response: Response,
     head: bool,

@@ -1,0 +1,72 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  A Fox app on AWS Lambda (fox-lambda) behind an API Gateway HTTP API.
+  Build the bootstrap binary first with ./build.sh, then `sam deploy --guided`.
+  See docs/en/lambda.md.
+
+Parameters:
+  StageName:
+    Type: String
+    Default: $default
+    Description: >
+      HTTP API stage. A named stage appears in the request path; fox-lambda
+      removes it by default (LambdaConfig::strip_stage).
+  FunctionUrlAuth:
+    Type: String
+    Default: AWS_IAM
+    AllowedValues: [AWS_IAM, NONE]
+    Description: Authentication of the optional Function URL. NONE makes it public.
+
+Globals:
+  Function:
+    Runtime: provided.al2023
+    Architectures: [arm64]
+    Handler: bootstrap
+    MemorySize: 256
+    # Above the app's request_timeout (25 s in examples/hello.rs).
+    Timeout: 30
+    Environment:
+      Variables:
+        RUST_LOG: info
+
+Resources:
+  FoxFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      # build.sh puts the `bootstrap` executable here.
+      CodeUri: build/
+      FunctionUrlConfig:
+        AuthType: !Ref FunctionUrlAuth
+      Events:
+        Http:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FoxApi
+            Path: /{proxy+}
+            Method: ANY
+        Root:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref FoxApi
+            Path: /
+            Method: ANY
+
+  FoxApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref StageName
+
+  FoxLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/${FoxFunction}
+      RetentionInDays: 14
+
+Outputs:
+  ApiUrl:
+    Description: HTTP API endpoint
+    Value: !Sub https://${FoxApi}.execute-api.${AWS::Region}.${AWS::URLSuffix}/
+  FunctionUrl:
+    Description: Function URL (AuthType from FunctionUrlAuth)
+    Value: !GetAtt FoxFunctionUrl.FunctionUrl

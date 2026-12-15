@@ -1,0 +1,38 @@
+{
+  "version": "2.0",
+  "routeKey": "$default",
+  "rawPath": "/upload",
+  "rawQueryString": "",
+  "headers": {
+    "content-type": "application/octet-stream",
+    "host": "abcdefghijklmnopqrstuvwxyz123456.lambda-url.us-west-2.on.aws",
+    "x-amzn-tls-version": "TLSv1.2",
+    "x-amzn-tls-cipher-suite": "ECDHE-RSA-AES128-GCM-SHA256",
+    "x-amzn-trace-id": "Root=1-5eb33c07-xmpl1f2e5d0a8b9c3d4e6f7a",
+    "x-forwarded-proto": "https",
+    "x-forwarded-port": "443",
+    "x-forwarded-for": "2001:db8::7",
+    "accept": "*/*",
+    "user-agent": "curl/8.0.1"
+  },
+  "requestContext": {
+    "accountId": "anonymous",
+    "apiId": "abcdefghijklmnopqrstuvwxyz123456",
+    "domainName": "abcdefghijklmnopqrstuvwxyz123456.lambda-url.us-west-2.on.aws",
+    "domainPrefix": "abcdefghijklmnopqrstuvwxyz123456",
+    "http": {
+      "method": "POST",
+      "path": "/upload",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "2001:db8::7",
+      "userAgent": "curl/8.0.1"
+    },
+    "requestId": "2fb0d12f-xmpl-4b22-9ef2-8e7b2d6a2a5f",
+    "routeKey": "$default",
+    "stage": "$default",
+    "time": "12/Mar/2025:19:03:58 +0000",
+    "timeEpoch": 1741806238036
+  },
+  "body": "AAEC/4BbZm94XQ==",
+  "isBase64Encoded": true
+}

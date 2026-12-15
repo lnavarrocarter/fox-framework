@@ -196,6 +196,14 @@ impl App {
         })
     }
 
+    /// Turn the app into an in-process [`Dispatcher`] for transports other than
+    /// Fox's HTTP server, such as `fox-lambda`. `listen_addr` is not used.
+    pub fn into_dispatcher(self) -> Dispatcher {
+        Dispatcher {
+            app: Arc::new(self),
+        }
+    }
+
     pub(crate) async fn dispatch(
         &self,
         inner: http::Request<crate::Bytes>,
@@ -213,5 +221,57 @@ impl App {
             peer_addr,
         })
         .await
+    }
+}
+
+/// Runs buffered requests through an [`App`] without sockets, for transports
+/// such as AWS Lambda. Cheap to clone; build it once and reuse it.
+///
+/// Each request gets the same pipeline as on [`Server`]: telemetry span and
+/// hook, observability and `x-request-id`, `max_body_bytes` (413),
+/// `request_timeout` (408), panics as 500, middleware for 404/405 and `HEAD`
+/// answered like `GET` without a body. With the `streaming` feature, SSE
+/// responses are collected into one body until their senders drop, their
+/// lifetime ends or the request deadline passes; WebSockets need a
+/// connection and fail with 500.
+#[derive(Clone)]
+pub struct Dispatcher {
+    app: Arc<App>,
+}
+
+impl Dispatcher {
+    /// The limits the app was created with.
+    pub fn config(&self) -> &ServerConfig {
+        &self.app.config
+    }
+
+    /// Handle one request. `peer` is what [`Request::peer_addr`] reports.
+    pub async fn dispatch(
+        &self,
+        request: http::Request<crate::Bytes>,
+        peer: SocketAddr,
+    ) -> Response {
+        crate::server::handle_buffered(&self.app, request, peer, None).await
+    }
+
+    /// Like [`Dispatcher::dispatch`], but the request also ends at `deadline`
+    /// when that comes before `request_timeout`: a slower handler gets 408,
+    /// and a buffered SSE response returns the events sent so far. Use it
+    /// when the transport has a hard end, such as a Lambda invocation.
+    pub async fn dispatch_until(
+        &self,
+        request: http::Request<crate::Bytes>,
+        peer: SocketAddr,
+        deadline: std::time::Instant,
+    ) -> Response {
+        crate::server::handle_buffered(&self.app, request, peer, Some(deadline)).await
+    }
+}
+
+impl std::fmt::Debug for Dispatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dispatcher")
+            .field("routes", &self.app.routes.len())
+            .finish()
     }
 }

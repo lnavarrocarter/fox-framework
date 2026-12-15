@@ -43,7 +43,7 @@ pub mod template;
 pub mod web;
 
 #[cfg(feature = "server")]
-pub use app::{App, FoxFactory, ServerConfig};
+pub use app::{App, Dispatcher, FoxFactory, ServerConfig};
 #[cfg(feature = "server")]
 pub use bytes::Bytes;
 #[cfg(feature = "server")]
