@@ -232,7 +232,8 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(manifest["records"]["Page"]["links"], {"type": "Link[]"})
         for page in manifest["pages"]:
             self.assertEqual(set(page["modules"]), {"content.fox"})
-            self.assertEqual(page["template"], "landing.fox" if page["route"].endswith("/home.html") else "page.fox")
+            landing_route = page["route"].endswith("/home.html") or page["route"] == "/index.html"
+            self.assertEqual(page["template"], "landing.fox" if landing_route else "page.fox")
         page = next(page for page in manifest["pages"] if page["route"] == "/en/index.html")
         project = manifest_path.parent
         data = json.loads((project / page["data"]).read_text(encoding="utf-8"))
@@ -264,6 +265,23 @@ class WebsiteTests(unittest.TestCase):
             {"label": "Examples", "url": "examples.html", "variant": "button"},
         ])
         self.assertEqual([card["title"] for card in data["features"]], ["One", "Two", "Three"])
+        # The site root renders the same English landing, with links resolved from the root.
+        root_page = next(page for page in manifest["pages"] if page["route"] == "/index.html")
+        self.assertEqual(root_page["template"], "landing.fox")
+        root_data = json.loads((project / root_page["data"]).read_text(encoding="utf-8"))
+        for field in ("hero_title", "eyebrow", "lead", "features", "main_class", "language"):
+            self.assertEqual(root_data[field], data[field])
+        self.assertEqual(root_data["actions"], [
+            {"label": "Start", "url": "en/getting-started.html", "variant": "button primary"},
+            {"label": "Examples", "url": "en/examples.html", "variant": "button"},
+        ])
+        self.assertEqual(root_data["alternate_url"], "es/home.html")
+        self.assertEqual(root_data["alternate_label"], "Español")
+        self.assertEqual(root_data["css_url"], "site.css")
+        self.assertIn({"label": "API", "url": "fox_framework/index.html"}, root_data["links"])
+        root_home = (project / root_page["modules"]["content.fox"]["markdown"]).read_text(
+            encoding="utf-8")
+        self.assertEqual(root_home, home.replace("](examples.html)", "](en/examples.html)"))
         self.assertIn("landing.fox", manifest["templates"])
         self.assertEqual(set(manifest["records"]["Feature"]), {"title", "body"})
         self.assertFalse(list(project.rglob("*.html")))
@@ -297,6 +315,41 @@ class WebsiteTests(unittest.TestCase):
                        good.replace(cards, cards[: cards.rindex("<section")])):
             with self.assertRaises(ValueError):
                 verify_website.verify_landing("/en/home.html", verify_website.Document(broken))
+
+    def test_root_verification_requires_landing_resolved_links_and_spanish_switch(self):
+        cards = "".join(f'<section class="feature-card"><h2>{n}</h2><p>x</p></section>'
+                        for n in ("A", "B", "C"))
+        good = ('<html lang="en"><body><header><a href="en/home.html">Fox</a>'
+                '<a class="language-switch" href="es/home.html">Español</a></header>'
+                '<main class="site-content landing"><section class="hero">'
+                '<p class="eyebrow">Fox</p><h1 class="title">T</h1><p class="lead">L</p>'
+                '<nav class="actions"><a class="button primary" href="en/start.html">A</a>'
+                '<a class="button" href="en/vision.html#why">B</a></nav></section>'
+                f'<div class="feature-grid">{cards}</div>'
+                '<p><a href="https://example.test/">external</a></p></main></body></html>')
+        public = {route: "text/html" for route in (
+            "/index.html", "/en/home.html", "/es/home.html", "/en/start.html", "/en/vision.html")}
+        documents = {"/index.html": verify_website.Document(good),
+                     "/en/vision.html": verify_website.Document('<p id="why">Why</p>')}
+        self.assertEqual(verify_website.verify_root(public, documents), 4)
+        for broken, message in (
+            (good.replace("en/start.html", "start.html"), "missing local public resource"),
+            (good.replace("#why", "#missing"), "missing local anchor"),
+            (good.replace("es/home.html", "es/index.html"), "missing local public resource"),
+            (good.replace(' primary', ''), "landing lacks"),
+            (good.replace(cards, cards[: cards.rindex("<section")]), "landing lacks"),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                verify_website.verify_root(
+                    public, {**documents, "/index.html": verify_website.Document(broken)})
+        public_es = {**public, "/es/index.html": "text/html"}
+        with self.assertRaisesRegex(ValueError, "Spanish landing"):
+            verify_website.verify_root(public_es, {
+                **documents,
+                "/index.html": verify_website.Document(good.replace("es/home.html", "es/index.html")),
+            })
+        with self.assertRaisesRegex(ValueError, "site root page is missing"):
+            verify_website.verify_root(public, {})
 
     def test_published_brand_svgs_are_inert(self):
         for name in ("fox-mark.svg", "favicon.svg", "fox-logo.svg"):

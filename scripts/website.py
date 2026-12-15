@@ -988,11 +988,17 @@ class PublicApi:
         return "\n".join(sections) + "\n"
 
 
+ROOT_ROUTE = "/index.html"
+
+
 def page_data(route, title, language, commit):
     spanish = language == "es"
     other = "en" if spanish else "es"
     if route.startswith(("/en/", "/es/")):
         alternate = "/" + other + route[3:]
+    elif route == ROOT_ROUTE:
+        # The site root is the English landing; its counterpart is the Spanish landing.
+        alternate = f"/{other}/home.html"
     else:
         alternate = f"/{other}/index.html"
     nav = (
@@ -1101,25 +1107,31 @@ def prepare(root=ROOT, metadata=None, commit=None, project=None):
             "modules": {"content.fox": {"markdown": markdown_file}},
         })
 
+    def add_landing(source, route, language):
+        hero, rest = landing_parts(source.read_text(encoding="utf-8"))
+        # Hero actions name sibling guides of the landing source, in its language.
+        hero["actions"] = [
+            {**action, "url": relative_url(route, f"/{language}/{action['url']}")}
+            for action in hero["actions"]
+        ]
+        rest = rewrite_guide_links(root, source, route, landing_markdown(rest), commit)
+        add_page(route, hero["hero_title"], language, rest, "landing.fox",
+                 {**hero, "main_class": "site-content landing"})
+
     for source in pages:
         relative = source.relative_to(root / "docs")
         language = relative.parts[0]
         route = "/" + relative.with_suffix(".html").as_posix()
         text = source.read_text(encoding="utf-8")
         if source.name == "home.md":
-            hero, rest = landing_parts(text)
-            rest = rewrite_guide_links(root, source, route, landing_markdown(rest), commit)
-            add_page(route, hero["hero_title"], language, rest, "landing.fox",
-                     {**hero, "main_class": "site-content landing"})
+            add_landing(source, route, language)
             continue
         text = rewrite_guide_links(root, source, route, text, commit)
         heading = re.search(r"^# (.+)$", text, re.MULTILINE)
         add_page(route, heading[1] if heading else source.stem, language, text)
-    add_page("/index.html", "Fox Framework", "en",
-             "# Fox Framework\n\n"
-             "[English documentation](en/home.html)\n\n"
-             "[Documentación en español](es/home.html)\n\n"
-             "[Public API reference](fox_framework/index.html)\n")
+    # The repository homepage URL is the site root: it shows the English landing,
+    # with every link resolved from the root route, and switches to the Spanish one.
+    add_landing(root / "docs/en/home.md", ROOT_ROUTE, "en")
     for page in api.pages:
         add_page(page.route, page.name, "en", api.render(page, commit))
     files["fox.site.json"] = json_bytes(manifest)
