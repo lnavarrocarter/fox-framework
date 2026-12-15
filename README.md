@@ -5,8 +5,8 @@ framework. It is not feature-compatible with Fox 1.x and has not been released
 to crates.io. The npm packages are not Rust bindings. The beta adds health,
 resilience and telemetry, database/Redis/document-store adapters, model
 providers, agents, vector stores, events, socket rooms and deployment templates
-as separate crates; see the [release notes](docs/en/release-notes.md) and the
-[changelog](CHANGELOG.md). It is a beta, not a stable or production release.
+as separate crates; see the [release notes](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/release-notes.md) and the
+[changelog](https://github.com/lnavarrocarter/fox-framework/blob/main/CHANGELOG.md). It is a beta, not a stable or production release.
 
 Fox owns its router, middleware pipeline and server lifecycle. Hyper supplies
 HTTP/1.1 protocol handling and Tokio supplies asynchronous I/O. No Axum, Actix
@@ -29,14 +29,14 @@ pinned nightly extracts public API metadata, not rustdoc HTML. No Node service
 is required. Publication and real-mobile acceptance remain separate gates.
 
 A separate real-engine browser proof compiles `.fox` inside a WASM Worker,
-edits typed JSON and views sandboxed HTML. See the [WASM guide](docs/en/wasm.md). Desktop Chromium and a mobile-emulated
+edits typed JSON and views sandboxed HTML. See the [WASM guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/wasm.md). Desktop Chromium and a mobile-emulated
 viewport are checked, **not real Android/iOS devices or native bindings**.
 The documentation website remains a prototype, not approved for publication.
 
-[English guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/index.md) |
-[Guía en español](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/es/index.md) |
-[Roadmap](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/roadmap.md) |
-[Contrato `.fox`](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/es/fox-language.md)
+[English guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/index.md) |
+[Guía en español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/index.md) |
+[Roadmap](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/roadmap.md) |
+[Contrato `.fox`](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/fox-language.md)
 
 ## Run from source
 
@@ -141,14 +141,14 @@ claims are made.
 The engine requires reviewed templates. Generated source needs review and an
 isolated preview; compilation is not HTML sanitization or a native-helper
 sandbox. See the implemented composition/site/HTTP guides alongside the
-[engine guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/engine.md).
+[engine guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/engine.md).
 
-The H5/H6 work is on `feat/h5-h7-implementation`, stacked on the
+The H5/H6 work is merged and follows the
 [owner-selected contract](https://github.com/lnavarrocarter/fox-framework/pull/87).
-See the paired [auth](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/auth.md),
-[realtime](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/realtime.md),
-[AI](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/ai.md) and
-[mobile acceptance](https://github.com/lnavarrocarter/fox-framework/blob/feat/h5-h7-implementation/docs/en/mobile-acceptance.md) guides.
+See the paired [auth](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/auth.md),
+[realtime](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/realtime.md),
+[AI](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/ai.md) and
+[mobile acceptance](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/mobile-acceptance.md) guides.
 H7 remains gated by physical Safari/iPhone and Chrome/Android reports and owner
 review. A desktop smoke report is not physical-device acceptance.
 
@@ -179,9 +179,9 @@ cargo run --locked --features site --bin fox -- site build ../my-site/fox.site.j
 cargo run --locked --features site --bin fox -- site preview ../my-site/fox.site.json
 ```
 
-See the [migration guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/migration.md),
-[architecture](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/docs/en/architecture.md)
-and [contributing guide](https://github.com/lnavarrocarter/fox-framework/blob/feat/h3-shared-composition/CONTRIBUTING.md).
+See the [migration guide](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/migration.md),
+[architecture](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/architecture.md)
+and [contributing guide](https://github.com/lnavarrocarter/fox-framework/blob/main/CONTRIBUTING.md).
 The documentation workflow builds the real Fox website on PRs and deploys
 static pages only after a push to `main` or a manual run on `main`.
 
