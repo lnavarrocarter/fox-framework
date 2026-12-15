@@ -26,6 +26,7 @@ experimental, sin afirmación de versión estable.
 - [Generación configurable de datos IA tipados](ai.md)
 - [Proveedores de modelos: Anthropic, Ollama, GitHub Models y compatibles con OpenAI](models.md)
 - [Agentes: bucles de herramientas acotados sobre cualquier modelo](agents.md)
+- [Documentación legible por modelos: llms.txt y AGENTS.md](llms.md)
 - [Políticas de resiliencia: timeouts, reintentos, circuit breaker y bulkheads](resilience.md)
 - [Telemetría: convenciones de tracing y OpenTelemetry](telemetry.md)
 - [Bases de datos SQL: PostgreSQL y MySQL/MariaDB](sql.md)

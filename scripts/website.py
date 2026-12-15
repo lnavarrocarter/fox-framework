@@ -30,6 +30,7 @@ PAGE_FIELDS = (
     "alternate_language", "alternate_label", "skip_label", "nav_label", "status",
     "generator", "source_url", "logo_url", "favicon_url", "favicon_png_url",
     "main_class", "hero_title", "eyebrow", "lead", "actions_label",
+    "llms_url", "llms_full_url",
 )
 TEMPLATES = ("page.fox", "landing.fox", "layout.fox", "link.fox", "action.fox", "feature.fox")
 # Brand assets copied verbatim from website/assets: (source name, public route).
@@ -1027,6 +1028,8 @@ def page_data(route, title, language, commit):
         "generator": ("Guías y API compiladas con Fox. Sin JavaScript obligatorio." if spanish
                       else "Guides and API compiled with Fox. No JavaScript required."),
         "source_url": f"{REPOSITORY}/tree/{commit}/",
+        "llms_url": relative_url(route, "/llms.txt"),
+        "llms_full_url": relative_url(route, "/llms-full.txt"),
         "main_class": "site-content guide",
         "hero_title": "",
         "eyebrow": "",
@@ -1044,7 +1047,7 @@ def prepare(root=ROOT, metadata=None, commit=None, project=None):
     pages = docs.guides(root)
     for source in [*pages, root / "docs/site.css", *(
         root / "website/templates" / name for name in TEMPLATES
-    ), *(root / "website/assets" / name for name, _ in BRAND_ASSETS)]:
+    ), *(root / "website/assets" / name for name, _ in BRAND_ASSETS), root / "website/llms.json"]:
         confined(root, source.relative_to(root).as_posix())
     docs.check(root)
     if commit is None:
@@ -1134,6 +1137,14 @@ def prepare(root=ROOT, metadata=None, commit=None, project=None):
     add_landing(root / "docs/en/home.md", ROOT_ROUTE, "en")
     for page in api.pages:
         add_page(page.route, page.name, "en", api.render(page, commit))
+    # Machine-readable guides for models, generated from the English guides
+    # in the order the reviewed catalog gives (docs/en/llms.md). Imported here
+    # because llms imports this module.
+    import llms
+
+    for route, content in llms.generate(root, commit).items():
+        files["assets" + route] = content
+        manifest["assets"].append({"source": "assets" + route, "route": route})
     files["fox.site.json"] = json_bytes(manifest)
     project = project or root / PROJECT
     if not project.is_absolute():

@@ -33,9 +33,10 @@ hace.
 
 Cada API, error, contrato y página de documentación debe ser legible **y
 verificable** por una persona y por un modelo. Lee la [visión](vision.md) para
-ver qué significa hoy y qué está planificado en el hito H13: `llms.txt`,
-`fox inspect --json`, diagnósticos que se pueden corregir, un servidor MCP,
-generadores seguros y un benchmark para medir el resultado.
+ver qué significa hoy, incluido [`llms.txt`](llms.md) para modelos, y qué está
+planificado en el hito H13: `fox inspect --json`, diagnósticos que se pueden
+corregir, un servidor MCP, generadores seguros y un benchmark para medir el
+resultado.
 
 ## Qué trae la beta
 

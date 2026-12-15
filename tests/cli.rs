@@ -48,6 +48,18 @@ fn generated_project_compiles_and_existing_directories_are_not_overwritten() {
     );
     let main = fs::read_to_string(Path::new(project).join("src/main.rs")).unwrap();
     assert!(main.contains("FoxFactory"));
+    // Coding agents get build/test commands, layout, conventions and docs.
+    let agents = fs::read_to_string(Path::new(project).join("AGENTS.md")).unwrap();
+    assert_eq!(agents, include_str!("../src/scaffold/AGENTS.md"));
+    for expected in [
+        "cargo test",
+        "src/main.rs",
+        "FOX_ADDR",
+        "/llms.txt",
+        "/llms-full.txt",
+    ] {
+        assert!(agents.contains(expected), "AGENTS.md lacks {expected}");
+    }
     let again = cli(&["new", project, "--framework-path", framework]);
     assert!(!again.status.success());
     assert_eq!(
@@ -61,8 +73,9 @@ fn generated_project_compiles_and_existing_directories_are_not_overwritten() {
         Path::new(project).join("Cargo.lock"),
     )
     .unwrap();
+    // Build and run its tests, as the generated AGENTS.md tells agents to.
     let check = Command::new(env!("CARGO"))
-        .args(["check", "--offline", "--manifest-path"])
+        .args(["test", "--offline", "--manifest-path"])
         .arg(Path::new(project).join("Cargo.toml"))
         .arg("--target-dir")
         .arg(Path::new(framework).join("target/scaffold-check"))

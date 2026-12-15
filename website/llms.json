@@ -1,0 +1,101 @@
+{
+  "title": "Fox Framework",
+  "summary": "Fox is a Rust web framework (2.0.0-beta.1, a GitHub pre-release that is not on crates.io) with a Fox-owned router and middleware on Hyper/Tokio, an experimental typed `.fox` template engine, and separate crates for data, model providers, agents, vectors, events and deployment. It is built so that people and models read, verify and change applications the same way.",
+  "notes": [
+    "Each guide carries a status. available: implemented in the beta and tested in CI. experimental: implemented, but the API or language may still change. design: an approved or accepted direction, not an implementation claim. planned: not implemented. reference: background, policy or history.",
+    "Fox 2 is not compatible with the TypeScript Fox 1.x packages on npm. Do not assume an API exists because another framework has it; check the guide or the API reference.",
+    "The guides also exist in Spanish, with the same file names, under `/es/`."
+  ],
+  "base_url": "https://lnavarrocarter.github.io/fox-framework/",
+  "resources": [
+    {"title": "llms-full.txt", "route": "/llms-full.txt", "description": "The full text of every guide listed here, in this order"},
+    {"title": "API reference", "route": "/fox_framework/index.html", "description": "Public API of the `fox-framework` crate, generated from rustdoc"},
+    {"title": "Guide index", "route": "/en/index.html", "description": "Every guide, including internal and historical pages left out of these files"}
+  ],
+  "sections": [
+    {
+      "title": "Start here",
+      "guides": [
+        {"guide": "vision.md", "status": "reference", "description": "Why Fox exists, what is available today and what H13 plans for people and models"},
+        {"guide": "getting-started.md", "status": "available", "description": "Clone, run the HTTP example and create a project with `fox new`"},
+        {"guide": "examples.md", "status": "available", "description": "The HTTP and template examples, how to check them and how to build this website"},
+        {"guide": "release-notes.md", "status": "reference", "description": "What 2.0.0-beta.1 contains and what it does not promise"},
+        {"guide": "llms.md", "status": "available", "description": "These files, the repository AGENTS.md and how to point a coding agent at them"}
+      ]
+    },
+    {
+      "title": "HTTP applications",
+      "guides": [
+        {"guide": "http-adapters.md", "status": "available", "description": "Typed JSON handlers, validation, OpenAPI 3.1 and bounded server-side rendering"},
+        {"guide": "web-controls.md", "status": "available", "description": "Static snapshots, CORS and per-IP rate limits"},
+        {"guide": "auth.md", "status": "available", "description": "Local users, server sessions, pluggable session stores and the SQLite editor"},
+        {"guide": "realtime.md", "status": "available", "description": "Bounded server-sent events and WebSockets"},
+        {"guide": "rooms.md", "status": "available", "description": "Rooms over WebSockets: broadcast, presence, limits and a multi-instance backplane"},
+        {"guide": "health.md", "status": "available", "description": "Liveness and readiness endpoints with structured reports"},
+        {"guide": "resilience.md", "status": "available", "description": "Timeouts, retries, circuit breakers and bulkheads for outgoing calls"},
+        {"guide": "telemetry.md", "status": "available", "description": "Request span conventions and the OpenTelemetry exporter"}
+      ]
+    },
+    {
+      "title": "Templates and sites",
+      "guides": [
+        {"guide": "engine.md", "status": "experimental", "description": "The typed `.fox` compiler and bounded HTML renderer, with JSON Schema content contracts"},
+        {"guide": "composition.md", "status": "experimental", "description": "Compiling a registry of `.fox` modules that share one engine"},
+        {"guide": "sites.md", "status": "available", "description": "Static sites compiled by Fox: `fox site new`, `build` and `preview`"},
+        {"guide": "wasm.md", "status": "experimental", "description": "The engine in a browser Worker through WebAssembly, and its mobile limits"}
+      ]
+    },
+    {
+      "title": "AI",
+      "guides": [
+        {"guide": "ai.md", "status": "available", "description": "Generating typed data from a model and validating it before rendering"},
+        {"guide": "models.md", "status": "available", "description": "One chat-model contract with provider crates, streaming and tool calls"},
+        {"guide": "agents.md", "status": "available", "description": "Bounded tool loops over any model, with budgets and an approval hook"}
+      ]
+    },
+    {
+      "title": "Data and events",
+      "guides": [
+        {"guide": "sql.md", "status": "available", "description": "PostgreSQL and MySQL/MariaDB through `fox-sql`"},
+        {"guide": "redis.md", "status": "available", "description": "Redis cache, shared rate limiting and pub/sub"},
+        {"guide": "documents.md", "status": "available", "description": "MongoDB and DynamoDB document stores"},
+        {"guide": "vectors.md", "status": "available", "description": "One vector-store contract for embeddings search, with four backends"},
+        {"guide": "events.md", "status": "available", "description": "Typed event bus, transactional outbox and brokers"}
+      ]
+    },
+    {
+      "title": "Deployment",
+      "guides": [
+        {"guide": "deploy.md", "status": "available", "description": "Docker, Compose, Kubernetes (Helm), systemd and LXC templates"},
+        {"guide": "lambda.md", "status": "available", "description": "AWS Lambda behind API Gateway and Function URLs"}
+      ]
+    },
+    {
+      "title": "Optional",
+      "guides": [
+        {"guide": "architecture.md", "status": "reference", "description": "The current HTTP architecture and proposed extensions"},
+        {"guide": "adapters.md", "status": "design", "description": "ADR: how adapter crates are packaged and what each must provide"},
+        {"guide": "plugins.md", "status": "planned", "description": "ADR: the accepted plugin design; nothing in it is implemented yet"},
+        {"guide": "security.md", "status": "design", "description": "Security model and implementation checklist, not an audit"},
+        {"guide": "migration.md", "status": "reference", "description": "Migrating from Fox 1.x and what was not ported"},
+        {"guide": "roadmap.md", "status": "reference", "description": "Milestones and their GitHub tracking"},
+        {"guide": "fox-language.md", "status": "design", "description": "Historical draft of the `.fox` language contract"},
+        {"guide": "types.md", "status": "design", "description": "The types `.fox` inputs accept and how values are validated against them"},
+        {"guide": "expressions.md", "status": "design", "description": "Expression syntax and dependency rules for `.fox` computed values"},
+        {"guide": "helpers.md", "status": "design", "description": "How registered Rust helpers are called from `.fox` templates"},
+        {"guide": "resources.md", "status": "design", "description": "Approved resource limits for the engine"},
+        {"guide": "fuzzing.md", "status": "reference", "description": "Bounded engine fuzzing and how to reproduce a finding"}
+      ]
+    }
+  ],
+  "excluded": {
+    "home.md": "landing page; its content is in the vision and the release notes",
+    "index.md": "table of contents; llms.txt replaces it",
+    "press-kit.md": "internal: announcement copy pending owner approval",
+    "release-readiness.md": "internal: support policy and release evidence gates",
+    "mobile-acceptance.md": "internal: physical-device acceptance procedure",
+    "mobile-h5-h7.md": "internal: owner contract for mobile and H5-H7 work",
+    "sites-web.md": "internal: H3/H4 implementation contract, superseded by the sites and HTTP guides",
+    "stack-review.md": "internal: historical H1/H2 stack review"
+  }
+}

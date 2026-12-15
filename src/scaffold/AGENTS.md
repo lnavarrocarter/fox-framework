@@ -1,0 +1,64 @@
+# AGENTS.md
+
+Instructions for coding agents working on this application. It is a Rust HTTP
+server built with Fox (`fox-framework` 2.0.0-beta.1), created by `fox new`.
+Fox is a beta: check a feature's status in the guides before you use it.
+
+## Build, test and run
+
+```sh
+cargo build
+cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo run
+```
+
+`cargo run` listens on `FOX_ADDR` (default `127.0.0.1:3000`); `RUST_LOG` sets
+the log filter (default `info`). Try `curl http://127.0.0.1:3000/health`.
+Ctrl-C or SIGTERM drains open connections before the process exits.
+
+A change is done when build, tests, fmt and clippy pass, not when it compiles.
+
+## Where things live
+
+- `src/main.rs`: configuration, middleware and routes. A route is
+  `.route(Method::GET, "/hello/:name", |request| async move { ... })?`; read
+  path parameters with `request.param("name")` and JSON bodies with
+  `request.json::<T>()`. Handlers return `Result<Response, HttpError>`:
+  `json(&value)` and `Ok(text(...))` build responses, and `HttpError::bad_request`,
+  `not_found` and the like build errors.
+- Configuration: `ServerConfig` in `src/main.rs` holds the listen address and
+  limits (body size, timeouts, connections). Environment variables are read
+  there, by the application; Fox itself never reads them.
+- Templates: this project has none. `.fox` templates and static sites are a
+  separate, experimental part of Fox (`fox site new`); see the engine and
+  sites guides before adding them.
+- `Cargo.toml`: the `fox-framework` dependency. Optional features (`health`,
+  `resilience`, `streaming`, `auth`, `site`, `ai`, `models`) and adapter
+  crates (`fox-sql`, `fox-redis`, `fox-agents`…) are opt-in. Fox is not on
+  crates.io: take every Fox crate from the same Git tag or checkout.
+
+## Conventions
+
+- Keep configuration explicit: build config values in `main`, read
+  environment variables only there, and call `validate()` where a config
+  type has one.
+- Return typed errors instead of panicking; a panic in a handler becomes a 500.
+- Do not log secrets, tokens or personal data.
+- Add a test for every route you add. `App::into_dispatcher()` runs the full
+  request pipeline without a socket; building its `http::Request` needs `http`
+  as a dev-dependency.
+- Do not use anything the guides mark as planned or design only. Do not add
+  a dependency without a reason.
+
+## Fox documentation
+
+- <https://lnavarrocarter.github.io/fox-framework/llms.txt>: index of the
+  guides for models, with a status for each.
+- <https://lnavarrocarter.github.io/fox-framework/llms-full.txt>: the full
+  text of those guides in one file.
+- <https://lnavarrocarter.github.io/fox-framework/en/index.html>: guides for
+  people, also in Spanish.
+- <https://lnavarrocarter.github.io/fox-framework/fox_framework/index.html>:
+  API reference.

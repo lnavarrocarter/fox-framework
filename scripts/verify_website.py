@@ -16,6 +16,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import urlopen
 from uuid import uuid4
 
+import llms
 import website
 
 MOUNT = "/fox-framework/"
@@ -186,7 +187,8 @@ def verify_files(output, public):
                      f"missing={sorted(missing)}")
     for path in expected:
         suffix = Path(path).suffix
-        if suffix not in (".html", ".css", ".svg", ".png"):
+        if suffix not in (".html", ".css", ".svg", ".png") and \
+                "/" + path not in (llms.INDEX_ROUTE, llms.FULL_ROUTE):
             website.fail(f"Website unexpectedly publishes a source/non-static file: {path}")
         if suffix == ".svg":
             verify_static_svg(path, (output / path).read_text(encoding="utf-8"))
@@ -232,6 +234,54 @@ def verify_links(public, documents, data):
                     website.fail(f"{route}: missing local anchor: {link} ({target}#{anchor})")
             checked += 1
     return checked
+
+
+def verify_llms(output, public, documents, base, budget=llms.FULL_BUDGET):
+    """llms.txt and llms-full.txt are published, linked and resolvable.
+
+    Every HTML page links to both files; every link in llms.txt, and every
+    website link in llms-full.txt, reaches a published route and anchor; and
+    llms-full.txt stays within its documented size budget.
+    """
+    texts = {}
+    for route in (llms.INDEX_ROUTE, llms.FULL_ROUTE):
+        if route not in public:
+            website.fail(f"{route} is not published")
+        texts[route] = website.confined(output, route.lstrip("/")).read_text(encoding="utf-8")
+    index, full = texts[llms.INDEX_ROUTE], texts[llms.FULL_ROUTE]
+    if not re.match(r"# [^\n]+\n\n> [^\n]+\n", index) or "\n## " not in index:
+        website.fail(f"{llms.INDEX_ROUTE}: missing H1, blockquote summary or link sections")
+    size = len(full.encode())
+    if size > budget:
+        website.fail(f"{llms.FULL_ROUTE} is {size} bytes, over its {budget}-byte budget")
+    for route, document in documents.items():
+        targets = {resolved[0] for resolved in map(partial(local_target, route), document.links)
+                   if resolved}
+        if not {llms.INDEX_ROUTE, llms.FULL_ROUTE} <= targets:
+            website.fail(f"{route}: page does not link to {llms.INDEX_ROUTE} "
+                         f"and {llms.FULL_ROUTE}")
+    prefix = urlsplit(base).path
+    checked = 0
+    index_targets = set()
+    for name, text in texts.items():
+        for link in llms.links(text):
+            if not link.startswith(base):
+                if name == llms.INDEX_ROUTE:
+                    website.fail(f"{name}: link outside the website: {link}")
+                continue
+            parts = urlsplit(link)
+            target = "/" + unquote(parts.path[len(prefix):])
+            if target not in public:
+                website.fail(f"{name}: link to an unpublished page: {link}")
+            if parts.fragment and target in documents \
+                    and unquote(parts.fragment) not in documents[target].identifiers:
+                website.fail(f"{name}: link to a missing anchor: {link}")
+            if name == llms.INDEX_ROUTE:
+                index_targets.add(target)
+            checked += 1
+    if llms.FULL_ROUTE not in index_targets:
+        website.fail(f"{llms.INDEX_ROUTE} does not link to {llms.FULL_ROUTE}")
+    return checked, size, len(index.encode())
 
 
 def verify_metadata(metadata, public, documents):
@@ -422,10 +472,15 @@ def verify(manifest_path, metadata, browser=False, root=website.ROOT):
     for route in LANDING_ROUTES:
         verify_landing(route, documents[route])
     api_pages, excluded = verify_metadata(metadata, public, documents)
+    catalog = json.loads((root / llms.CATALOG).read_text(encoding="utf-8"))
+    llms_links, llms_full, llms_index = verify_llms(
+        output, public, documents, catalog["base_url"])
     browsers, mobiles = browser_read(output, public, documents, data, root) if browser else (0, 0)
     return {
         "public_files": len(public), "html_pages": len(documents), "local_links": links,
         "root_local_targets": root_targets,
+        "llms_links": llms_links, "llms_txt_bytes": llms_index,
+        "llms_full_txt_bytes": llms_full, "llms_full_txt_budget": llms.FULL_BUDGET,
         "api_pages": api_pages, "excluded_metadata_items": excluded,
         "no_javascript_browser_pages": browsers,
         "no_javascript_mobile_pages": mobiles,

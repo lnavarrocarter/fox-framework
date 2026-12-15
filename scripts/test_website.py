@@ -211,6 +211,14 @@ class WebsiteTests(unittest.TestCase):
         (self.root / "docs/site.css").write_text("body { margin: 0; }\n", encoding="utf-8")
         shutil.copytree(website.ROOT / "website/templates", self.root / "website/templates")
         shutil.copytree(website.ROOT / "website/assets", self.root / "website/assets")
+        (self.root / "website/llms.json").write_text(json.dumps({
+            "title": "Fixture", "summary": "A fixture.",
+            "base_url": "https://example.invalid/site/",
+            "sections": [{"title": "Start", "guides": [
+                {"guide": "examples.md", "status": "available", "description": "Examples"},
+            ]}],
+            "excluded": {"index.md": "contents", "home.md": "landing"},
+        }), encoding="utf-8")
 
     def test_project_contains_typed_data_explicit_modules_and_reviewed_assets(self):
         self.create_repository()
@@ -226,6 +234,8 @@ class WebsiteTests(unittest.TestCase):
             {"source": "assets/fox-mark.svg", "route": "/fox-mark.svg"},
             {"source": "assets/favicon.svg", "route": "/favicon.svg"},
             {"source": "assets/favicon-32.png", "route": "/favicon-32.png"},
+            {"source": "assets/llms.txt", "route": "/llms.txt"},
+            {"source": "assets/llms-full.txt", "route": "/llms-full.txt"},
         ])
         for asset in manifest["assets"][1:]:
             self.assertTrue((manifest_path.parent / asset["source"]).is_file())
@@ -242,6 +252,8 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(data["favicon_url"], "../favicon.svg")
         self.assertEqual(data["favicon_png_url"], "../favicon-32.png")
         self.assertEqual(data["alternate_url"], "../es/index.html")
+        self.assertEqual(data["llms_url"], "../llms.txt")
+        self.assertEqual(data["llms_full_url"], "../llms-full.txt")
         self.assertIn({"label": "API", "url": "../fox_framework/index.html"}, data["links"])
         self.assertNotIn("/main/", data["source_url"])
         markdown = (project / page["modules"]["content.fox"]["markdown"]).read_text(encoding="utf-8")
