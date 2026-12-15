@@ -300,12 +300,19 @@ nats.close().await?;
 - Los sobres que llegaron antes de que fallara la lectura de un lote se
   entregan con normalidad y el error se devuelve cuando el lote está
   resuelto. Cada confirmación está acotada por `request_timeout`; si una
-  falla, el resto del lote queda intacto (sin entregar, sin dead letters ni
-  confirmaciones) y el servidor lo reentrega tras `ack_wait`. Un mensaje que
-  estaba en su última entrega no se reentrega ni recibe dead letter: el
-  servidor se detiene en su `max_deliver`. `run` se detiene en el siguiente
-  sobre cuando `shutdown` termina, así que un servidor detenido no retiene
-  el cierre.
+  falla, el resto del lote no se entrega ni se confirma y el servidor lo
+  reentrega tras `ack_wait`. Solo los mensajes cuyo número de entregas
+  conocido alcanzó `max_deliver` (que el servidor no volverá a entregar) van
+  a dead letters, así que no hay duplicados. `run` se detiene en el
+  siguiente sobre cuando `shutdown` termina, así que un servidor detenido no
+  retiene el cierre. La primera confirmación de progreso de un lote sale en
+  cuanto se lee.
+- Los mensajes que el consumidor nunca vio, por ejemplo traídos por un
+  fetch que llegó a su plazo o retenidos por un proceso que murió, los
+  reentrega el servidor; tras su última entrega el servidor los descarta y
+  no pasan por dead letters aquí. Vigilar el aviso de JetStream
+  `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.<stream>.<durable>` (por
+  ejemplo con `nats event` o un suscriptor que alerte) para detectarlos.
 - `CorePublisher` publica sobre NATS core y hace flush, sin JetStream,
   dentro de `request_timeout` aunque el servidor se detenga. Es **como
   máximo una vez**: nada se almacena y los suscriptores desconectados

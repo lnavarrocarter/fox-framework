@@ -296,12 +296,19 @@ nats.close().await?;
 - Envelopes that arrived before a batch read failed are delivered
   normally, and the error is returned once the batch is settled. Every
   acknowledgement is bounded by `request_timeout`; once one fails, the
-  rest of the batch is left alone (not delivered, dead-lettered or
-  acknowledged) and the server redelivers it after `ack_wait`. A message
-  that was on its last delivery is then not redelivered and gets no dead
-  letter: the server stops at its `max_deliver`. `run` stops at the next
+  rest of the batch is neither delivered nor acknowledged and the server
+  redelivers it after `ack_wait`. Only messages whose known delivery count
+  reached `max_deliver` (which the server will not deliver again) are
+  dead-lettered, so there are no duplicates. `run` stops at the next
   envelope when `shutdown` completes, so a stalled server cannot hold a
-  shutdown.
+  shutdown. A batch's first progress acknowledgement goes out as soon as
+  it is read.
+- Messages the consumer never saw, for example pulled by a fetch that hit
+  its deadline or held by a process that died, are redelivered by the
+  server; after their last delivery they are dropped by the server, not
+  dead-lettered here. Watch the JetStream advisory
+  `$JS.EVENT.ADVISORY.CONSUMER.MAX_DELIVERIES.<stream>.<durable>` (for
+  example with `nats event` or a subscriber that alerts) to catch them.
 - `CorePublisher` publishes over core NATS and flushes, without JetStream,
   within `request_timeout` even when the server stalls. It is **at most
   once**: nothing is stored and offline subscribers miss the event, so do

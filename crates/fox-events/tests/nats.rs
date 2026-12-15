@@ -883,7 +883,7 @@ async fn ack_wait_must_cover_a_fetch_and_its_deadline() {
 }
 
 #[tokio::test]
-async fn a_detached_batch_writes_no_dead_letters() {
+async fn a_detached_batch_dead_letters_only_last_deliveries_once() {
     let Some((nats, stream, prefix)) = setup("detached").await else {
         return;
     };
@@ -894,34 +894,51 @@ async fn a_detached_batch_writes_no_dead_letters() {
     })
     .await
     .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
     let closer = Arc::new(Mutex::new(Some(own.clone())));
-    bus.subscribe("billing", move |_: OrderPlaced, _| {
+    let handled = seen.clone();
+    bus.subscribe("billing", move |order: OrderPlaced, _| {
         let closer = closer.lock().unwrap().take();
+        let handled = handled.clone();
         async move {
             if let Some(closer) = closer {
                 closer.close().await.unwrap();
             }
+            handled.lock().unwrap().push(order.id);
             Ok(())
         }
     })
     .unwrap();
-    // Every message is on its last delivery. Once an acknowledgement
-    // fails, the rest is not settled locally: no dead letters that the
-    // server would not know about.
+    // Every message is on its last delivery: once an acknowledgement
+    // fails, the unsettled rest would be lost, so it is dead-lettered.
+    let config = JetStreamConsumerConfig {
+        ack_wait: Duration::from_secs(1),
+        max_deliver: 1,
+        ..fast(&stream, "billing")
+    };
     let dead = Arc::new(MemoryDeadLetters::new(8));
-    let mut consumer = JetStreamConsumer::new(
-        own,
-        bus,
-        dead.clone(),
-        JetStreamConsumerConfig {
-            max_deliver: 1,
-            ..fast(&stream, "billing")
-        },
-    )
-    .await
-    .unwrap();
-    assert!(consumer.poll_once().await.is_err());
-    assert!(dead.is_empty(), "{:?}", dead.take());
+    let mut first = JetStreamConsumer::new(own, bus.clone(), dead.clone(), config.clone())
+        .await
+        .unwrap();
+    assert!(first.poll_once().await.is_err());
+    // After the redelivery time nothing comes back, so nothing is
+    // dead-lettered or handled twice.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let mut second = JetStreamConsumer::new(nats.clone(), bus, dead.clone(), config)
+        .await
+        .unwrap();
+    assert_eq!(second.poll_once().await.unwrap(), 0);
+    let mut ids: Vec<u64> = seen.lock().unwrap().clone();
+    let letters = dead.take();
+    assert!(!letters.is_empty());
+    assert!(letters.iter().all(|letter| letter.reason == "max_deliver"));
+    ids.extend(
+        letters
+            .iter()
+            .map(|letter| letter.envelope.payload["id"].as_u64().unwrap()),
+    );
+    ids.sort_unstable();
+    assert_eq!(ids, vec![1, 2, 3]);
     nats.close().await.unwrap();
 }

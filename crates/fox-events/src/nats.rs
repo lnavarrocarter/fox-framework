@@ -775,8 +775,8 @@ enum Mode {
     /// The bus closed or shutdown was asked: hand envelopes back (nak, or
     /// dead-letter and term on the last delivery) and acknowledge that.
     HandBack,
-    /// An acknowledgement failed: leave the rest of the batch untouched
-    /// for the server to redeliver after `ack_wait`.
+    /// An acknowledgement failed: leave the rest of the batch to the
+    /// server, dead-lettering only what is on its last delivery.
     Detached,
 }
 
@@ -837,8 +837,8 @@ struct KeepAlive {
 }
 
 impl KeepAlive {
-    /// Every `period`, call `send(items, first unsettled index)` and wait
-    /// for it before the next tick.
+    /// At once and then every `period`, call `send(items, first unsettled
+    /// index)` and wait for it before the next tick.
     fn start<M, F, Fut>(items: Arc<Vec<M>>, period: Duration, send: F) -> Self
     where
         M: Send + Sync + 'static,
@@ -848,7 +848,9 @@ impl KeepAlive {
         let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let from = next.clone();
         let task = tokio::spawn(async move {
-            let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            // The first tick is immediate: the batch may have waited out a
+            // whole fetch without progress.
+            let mut ticker = tokio::time::interval(period);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticker.tick().await;
@@ -1056,8 +1058,7 @@ impl JetStreamConsumer {
         let mut settled = 0;
         for (index, message) in batch.iter().enumerate() {
             if mode == Mode::Detached {
-                // Leave the rest to the server, which redelivers it after
-                // ack_wait: no delivery, no dead letters, no acknowledgements.
+                self.detach(&batch[index..]).await;
                 break;
             }
             if !shut && (&mut *shutdown).now_or_never().is_some() {
@@ -1084,6 +1085,32 @@ impl JetStreamConsumer {
             None => Ok(settled),
         };
         (outcome, shut)
+    }
+
+    /// Once acknowledgements fail, the rest of a batch is neither delivered
+    /// nor acknowledged: the server redelivers it after `ack_wait`. Only a
+    /// message on its last delivery (by its known delivery count) would be
+    /// lost that way, so it alone is dead-lettered; the server will not
+    /// deliver it again, so there is no duplicate.
+    async fn detach(&self, rest: &[jetstream::Message]) {
+        for message in rest {
+            let delivered = message.info().ok().map(|info| info.delivered);
+            let last =
+                delivered.is_some_and(|count| self.max_deliver.is_some_and(|max| count >= max));
+            let envelope = decode(&message.payload);
+            if let (true, Some(delivered), Some(envelope)) = (last, delivered, envelope) {
+                self.dead_letters
+                    .store(DeadLetter {
+                        envelope,
+                        subscriber: self.config.durable.clone(),
+                        attempts: u32::try_from(delivered).unwrap_or(u32::MAX),
+                        reason: "max_deliver",
+                        error: "an acknowledgement failed before this envelope was handled"
+                            .to_owned(),
+                    })
+                    .await;
+            }
+        }
     }
 
     /// Decide one message, handing it to the bus only if `deliver`; also
@@ -1182,9 +1209,10 @@ impl JetStreamConsumer {
     ///   between envelopes): do not deliver; nak, or dead-letter and term
     ///   on the last delivery;
     /// - **detached**, once an acknowledgement fails: stop. The rest of the
-    ///   batch is neither delivered, dead-lettered nor acknowledged; the
-    ///   server redelivers it after `ack_wait` (a message that was on its
-    ///   last delivery is not redelivered).
+    ///   batch is neither delivered nor acknowledged and the server
+    ///   redelivers it after `ack_wait`; only messages whose known delivery
+    ///   count reached `max_deliver` (which the server will not redeliver)
+    ///   are dead-lettered.
     ///
     /// A task that lives as long as the batch sends progress
     /// acknowledgements for the unsettled messages every third of
@@ -1413,6 +1441,24 @@ mod tests {
             decode(br#"{"id":"","name":"x","version":1,"occurred_at_ms":0,"payload":null}"#)
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn the_first_progress_goes_out_at_once() {
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = sent.clone();
+        let _keep_alive = KeepAlive::start(
+            Arc::new(vec![1u32]),
+            Duration::from_secs(60),
+            move |_, _| {
+                let counter = counter.clone();
+                async move {
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            },
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
