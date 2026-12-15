@@ -192,9 +192,13 @@ async fn statement_timeout_is_enforced_by_the_server() {
 #[tokio::test]
 async fn an_exhausted_pool_times_out() {
     let Some(mut config) = config() else { return };
+    // Migrate with the default pool first: other tests migrate the same
+    // database in parallel, and waiting for their migration lock under a
+    // 200 ms acquire timeout made this setup fail with `Timeout`.
+    database(config.clone()).await;
     config.max_connections = 1;
     config.acquire_timeout = Duration::from_millis(200);
-    let db = database(config).await;
+    let db = Database::<Postgres>::connect(config).await.unwrap();
     let held = db.pool().acquire().await.unwrap();
     let result = db.ping().await;
     assert!(matches!(result, Err(SqlError::Timeout)), "{result:?}");
