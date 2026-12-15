@@ -12,6 +12,8 @@ readme = "README.md"
 default = []
 # A `RoomBackplane` for the core `streaming` rooms over Redis pub/sub.
 rooms = ["fox-framework/streaming"]
+# A `SessionStore` for the core `auth` feature, so instances share sessions.
+sessions = ["fox-framework/auth"]
 
 [dependencies]
 fox-framework = { path = "../..", version = "=2.0.0-beta.1", features = ["health", "resilience"] }
@@ -24,6 +26,12 @@ tracing = "0.1"
 url = "2"
 
 [dev-dependencies]
+http = "1"
+http-body-util = "0.1"
 redis = { version = "1", default-features = false, features = ["aio", "tokio-comp"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
+
+[[test]]
+name = "sessions"
+required-features = ["sessions"]

@@ -28,7 +28,10 @@ its journal and backups out of public/static roots. The adapter does not encrypt
 SQLite content or protect against an administrator who can modify the database.
 Use a persistent local filesystem with correct SQLite locking. Schema version 1
 is explicit: unknown versions, incompatible table shapes and nonempty unversioned
-databases are refused. There are no implicit destructive migrations.
+databases are refused. There are no implicit destructive migrations. Opening a
+database with an external [session store](#session-stores) applies the one
+additive migration to version 2 (a `users.session_epoch` column); releases
+before it cannot open a version 2 database. The SQLite default never migrates.
 
 ## Request flow
 
@@ -47,8 +50,8 @@ databases are refused. There are no implicit destructive migrations.
    routes or change Fox middleware or `Request`.
 4. Pass the returned opaque `Principal` or `Mutation` to store operations.
    `Principal::user()` is a presentation snapshot, **not authority**. Every
-   operation reloads the enabled user, current role, session expiry and revocation
-   in its database transaction. Capabilities cannot be forged from a `User` or
+   operation checks the session's expiry and revocation in the session store,
+   then reloads the enabled user and current role in its database transaction. Capabilities cannot be forged from a `User` or
    transferred between independently opened adapters.
 5. `logout(&mutation)` deletes the session and returns the clearing Set-Cookie.
    Owners can revoke all sessions for a user with `revoke_sessions`.
@@ -89,6 +92,63 @@ may complete after an HTTP timeout/disconnect; cancellation is not a rollback
 guarantee. Clients must reconcile state/revisions before retrying.
 Rate-limit login/challenge endpoints separately; concurrency bounds are not
 brute-force prevention. The reference does so with Fox's bounded peer-IP limiter.
+
+## Session stores
+
+Sessions and pending login challenges live behind the public
+`auth::SessionStore` trait; users, roles and content always stay in SQLite.
+The default store is the `sessions` table of the same database, with the
+behaviour described above. To share sessions between instances, pass another
+store when building the configuration:
+
+```rust
+let config = AuthConfig::secure(path, "https://editor.example")
+    .session_store(fox_redis::RedisSessionStore::new(redis, "auth")?);
+let auth = Auth::open(config).await?;
+```
+
+`fox-redis` provides `RedisSessionStore` behind its `sessions` feature (see
+[Redis](redis.md#auth-sessions)). A store receives only `TokenDigest` values,
+the SHA-256 digests of tokens, whose `Debug` output hides the bytes; raw tokens
+never leave `Auth`. It must never return expired records, must keep pending
+challenges bounded, and must make `promote` (consume the challenge and create
+the session) atomic so a challenge signs in at most once. Backend failures map
+to `AuthError::Internal`, or `Busy` when overloaded.
+
+With the SQLite default, the session check, the user reload and any session
+change (rotation at login, logout, revocation, disabling) share one database
+transaction, as before. Every login, session check and operation takes one
+`AuthLimits::max_work` permit, whichever store is used, so a login cannot fail
+with `Busy` after its challenge was consumed. An external store may still fail
+ambiguously while consuming it (see [Redis](redis.md#auth-sessions)).
+
+With an external store, revocation stays authoritative in SQLite through a
+per-user session epoch:
+
+- every session records the user's epoch, read together with the password
+  hash at login, and every request reloads the user from SQLite and refuses a
+  session whose epoch is not the current one;
+- disabling an account and `revoke_sessions` move the epoch in the same
+  transaction as the change. A login that read the account before that ends
+  with a session that is refused from its first use, and enabling the account
+  again does not bring any old session back;
+- deleting the user's sessions from the store afterwards is cleanup only. If it
+  fails, or the request is cancelled after the commit, `set_user` and
+  `revoke_sessions` still succeed (a warning event with target `fox::auth`
+  records a failure), and the entries expire on their own;
+- `logout` deletes the session from the active store. Opening a database with
+  an external store also deletes every row of the SQLite `sessions` table,
+  which that configuration never reads, so going back to the default store
+  cannot revive a session that was revoked meanwhile.
+
+Login checks the challenge's CSRF digest in constant time before verifying the
+password, and the store re-checks it atomically while promoting.
+
+`tests/support/session_conformance.rs` is a shared suite that drives a real
+`Auth` against a store: rotation, CSRF, one-time challenges under concurrency,
+revocation, the pending bound and expiry. `tests/sessions.rs` runs it against
+the SQLite default and an in-memory store, and `fox-redis` runs it against
+Redis.
 
 ## Permission-aware content operations
 

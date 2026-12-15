@@ -51,10 +51,14 @@ use tracing::Instrument;
 
 #[cfg(feature = "rooms")]
 mod rooms;
+#[cfg(feature = "sessions")]
+mod sessions;
 mod streams;
 
 #[cfg(feature = "rooms")]
 pub use rooms::RedisRoomBackplane;
+#[cfg(feature = "sessions")]
+pub use sessions::{DEFAULT_SESSIONS_PER_USER, MAX_SESSIONS_PER_USER, RedisSessionStore};
 pub use streams::{MAX_BATCH, MAX_BLOCK, StreamConsumer, StreamEntry};
 
 /// `tracing` target of every span and event emitted by this crate.

@@ -14,6 +14,36 @@
   and feature cards) instead of a list of links; its language switch opens
   the Spanish landing.
 
+### Pluggable auth session store (#124)
+
+- New public `auth::SessionStore` trait, with `TokenDigest`, `SessionRecord`
+  and `SessionFuture`, and `AuthConfig::session_store` to plug one in. Users,
+  roles and content stay in SQLite; the default store is still the SQLite
+  `sessions` table, with the same schema and behaviour.
+- `fox-redis` gains `RedisSessionStore` behind the new `sessions` feature:
+  TTL expiry, Lua scripts for challenge creation, promotion and revocation,
+  bounded pending and per-user indexes (`max_sessions_per_user`, default 64),
+  keys made only of token digests and user ids.
+- A shared conformance suite (`tests/support/session_conformance.rs`) runs
+  against SQLite, an in-memory store and, with `FOX_IT_REDIS=1`, Redis.
+- With the SQLite default, session checks and changes stay in the same
+  transaction as the user, the schema stays at version 1, and every login or
+  operation takes one `max_work` permit.
+- With an external store, revocation is a per-user session epoch in SQLite:
+  `SessionRecord::epoch` is checked on every request, and disabling or
+  `revoke_sessions` moves it in the same transaction; deleting sessions from
+  the store is best-effort cleanup. Opening a database with an external store
+  migrates it additively to schema version 2 (`users.session_epoch`), which
+  earlier releases cannot open, and clears the SQLite `sessions` table.
+- `RedisSessionStore` requires Redis 7. Its indexes are scored by server-side
+  expiry time (the clock of the key TTLs), so only live entries count toward
+  the bounds; scripts that add data are flagged so Redis refuses them when out
+  of memory instead of failing halfway; the promotion script writes the
+  session with its full TTL; and an ambiguous promotion failure is cleaned up
+  with a tombstone the script refuses, whatever order the two reach Redis. `TokenDigest` equality is constant-time.
+- No breaking change: existing `AuthConfig` constructors and `Auth` methods
+  keep their signatures.
+
 ## 2.0.0-beta.1 - Operations, data, AI, events and deployment (2026-12-15)
 
 The beta completes the H8–H12 plan agreed after the alpha: the core gains

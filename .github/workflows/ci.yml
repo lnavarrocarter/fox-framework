@@ -50,7 +50,7 @@ jobs:
       - name: Verify packaged engine conformance
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          cargo test --all-features --lib --test template --test composition --test site --test web --test api --test auth --test ai --test models --test streaming --test rooms --test health --test resilience --test shutdown --test dispatcher --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
+          cargo test --all-features --lib --test template --test composition --test site --test web --test api --test auth --test sessions --test ai --test models --test streaming --test rooms --test health --test resilience --test shutdown --test dispatcher --locked --manifest-path "target/package/fox-framework-$version/Cargo.toml"
       - name: Build example container
         run: docker build --tag fox-example:ci .
 
@@ -306,7 +306,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install pinned toolchain
         run: rustup show
-      - name: fox-redis and fox-events integration tests against Redis 7
+      - name: fox-redis (cache, quotas, streams, auth sessions) and fox-events integration tests against Redis 7
         env:
           FOX_IT_REDIS: "1"
           FOX_IT_REDIS_URL: redis://127.0.0.1:6379

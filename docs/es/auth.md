@@ -29,7 +29,11 @@ journal y sus copias fuera de las raíces públicas/estáticas. El adaptador no
 cifra SQLite ni protege frente a quien pueda modificar sus archivos. Usa un
 sistema de archivos persistente con bloqueo SQLite correcto. La versión de
 esquema 1 es explícita: se rechazan versiones desconocidas, tablas incompatibles
-y bases no vacías sin versión. No hay migraciones destructivas implícitas.
+y bases no vacías sin versión. No hay migraciones destructivas implícitas. Abrir
+una base con un [almacén de sesiones](#almacenes-de-sesiones) externo aplica la
+única migración, aditiva, a la versión 2 (una columna `users.session_epoch`);
+las versiones anteriores de Fox no pueden abrir una base en versión 2. SQLite
+por defecto nunca migra.
 
 ## Flujo de solicitudes
 
@@ -48,8 +52,9 @@ y bases no vacías sin versión. No hay migraciones destructivas implícitas.
    ni modifica middleware o `Request`.
 4. Pasa el `Principal` o `Mutation` opaco a las operaciones de persistencia.
    `Principal::user()` es una instantánea para presentación, **no autoridad**.
-   Cada operación recarga usuario habilitado, rol, caducidad y revocación dentro
-   de su transacción. No se puede fabricar una capacidad desde `User` ni
+   Cada operación comprueba caducidad y revocación de la sesión en el almacén
+   de sesiones y luego recarga usuario habilitado y rol dentro de su
+   transacción. No se puede fabricar una capacidad desde `User` ni
    transferirla entre adaptadores abiertos independientemente.
 5. `logout(&mutation)` elimina la sesión y devuelve Set-Cookie para borrarla.
    El propietario puede revocar todas las sesiones de un usuario mediante
@@ -90,6 +95,66 @@ después de una desconexión/timeout HTTP: cancelar no garantiza rollback.
 Reconcilia estado/revisiones antes de reintentar. Limita por separado los intentos
 de login/desafío; limitar concurrencia no impide fuerza bruta. La referencia usa
 el limitador acotado de Fox basado en la IP real del peer.
+
+## Almacenes de sesiones
+
+Las sesiones y los desafíos de login pendientes viven tras el trait público
+`auth::SessionStore`; usuarios, roles y contenido siguen siempre en SQLite. El
+almacén por defecto es la tabla `sessions` de la misma base, con el
+comportamiento descrito arriba. Para compartir sesiones entre instancias, pasa
+otro almacén al construir la configuración:
+
+```rust
+let config = AuthConfig::secure(path, "https://editor.example")
+    .session_store(fox_redis::RedisSessionStore::new(redis, "auth")?);
+let auth = Auth::open(config).await?;
+```
+
+`fox-redis` ofrece `RedisSessionStore` tras su feature `sessions` (ver
+[Redis](redis.md#sesiones-de-auth)). Un almacén recibe solo valores
+`TokenDigest`, los digests SHA-256 de los tokens, cuyo `Debug` oculta los
+bytes; los tokens en claro nunca salen de `Auth`. Nunca debe devolver
+registros caducados, debe acotar los desafíos pendientes y debe hacer atómico
+`promote` (consumir el desafío y crear la sesión), de modo que un desafío
+inicie sesión como mucho una vez. Los fallos del backend se traducen a
+`AuthError::Internal`, o `Busy` si está saturado.
+
+Con SQLite por defecto, la comprobación de la sesión, la recarga del usuario y
+cualquier cambio de sesiones (rotación en el login, logout, revocación,
+deshabilitar) comparten una transacción, como antes. Cada login, comprobación
+de sesión y operación toma un permiso de `AuthLimits::max_work`, sea cual sea
+el almacén, así que un login no puede fallar con `Busy` después de consumir su
+desafío. Un almacén externo aún puede fallar de forma ambigua al consumirlo
+(ver [Redis](redis.md#sesiones-de-auth)).
+
+Con un almacén externo, la revocación sigue siendo autoritativa en SQLite
+mediante una época de sesión por usuario:
+
+- cada sesión guarda la época del usuario, leída junto con el hash de la
+  contraseña en el login, y cada solicitud recarga el usuario desde SQLite y
+  rechaza una sesión cuya época no sea la actual;
+- deshabilitar una cuenta y `revoke_sessions` avanzan la época en la misma
+  transacción que el cambio. Un login que leyó la cuenta antes termina con una
+  sesión rechazada desde su primer uso, y rehabilitar la cuenta no recupera
+  ninguna sesión antigua;
+- borrar después las sesiones del usuario del almacén es solo limpieza. Si
+  falla, o la solicitud se cancela tras confirmar, `set_user` y
+  `revoke_sessions` siguen teniendo éxito (un evento de aviso con target
+  `fox::auth` registra el fallo), y las entradas caducan solas;
+- `logout` borra la sesión del almacén activo. Abrir una base con un almacén
+  externo también borra todas las filas de la tabla `sessions` de SQLite, que
+  esa configuración nunca lee, para que volver al almacén por defecto no pueda
+  revivir una sesión revocada entretanto.
+
+El login compara en tiempo constante el digest CSRF del desafío antes de
+verificar la contraseña, y el almacén lo vuelve a comprobar de forma atómica al
+promoverlo.
+
+`tests/support/session_conformance.rs` es una suite compartida que ejercita un
+`Auth` real contra un almacén: rotación, CSRF, desafíos de un solo uso con
+concurrencia, revocación, el límite de pendientes y la caducidad.
+`tests/sessions.rs` la ejecuta contra SQLite y un almacén en memoria, y
+`fox-redis` contra Redis.
 
 ## Operaciones de contenido y permisos
 
