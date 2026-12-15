@@ -264,7 +264,8 @@ nats.close().await?;
   `EventError::Invalid` before anything is sent.
 - `Nats::ensure_stream` creates the stream over `{prefix}.>` if it does not
   exist (file or memory storage, replicas, `max_age`, `max_bytes`); an
-  existing stream keeps its settings. Streams can also be managed outside
+  existing stream keeps its settings. `duplicate_window` may not exceed
+  `max_age` (the server refuses such a stream), so `validate` rejects it. Streams can also be managed outside
   the application.
 - `JetStreamConsumer` creates (or reuses) a durable pull consumer with
   explicit acks, `ack_wait` (60 s) and `max_deliver` (10), fetches what the
@@ -287,10 +288,13 @@ nats.close().await?;
   when it differs from the configuration). A consumer without explicit
   acknowledgements, or one that filters other subjects than
   `filter_subject`, is refused with `EventError::Invalid`.
-- If reading a batch or acknowledging a message fails, the rest of the batch
-  is still settled (handed back, or dead-lettered on its last delivery) and
-  the error is returned afterwards; failed progress acknowledgements are
-  only logged.
+- Envelopes that arrived before a batch read failed are delivered
+  normally, and the error is returned once the batch is settled. Every
+  acknowledgement is bounded by `request_timeout`; once one fails, the
+  rest of the batch is not delivered: it is handed back, or dead-lettered
+  on its last delivery, and the server redelivers what was not
+  acknowledged after `ack_wait`. `run` stops at the next envelope when
+  `shutdown` completes, so a stalled server cannot hold a shutdown.
 - `CorePublisher` publishes over core NATS and flushes, without JetStream,
   within `request_timeout` even when the server stalls. It is **at most
   once**: nothing is stored and offline subscribers miss the event, so do

@@ -268,7 +268,9 @@ nats.close().await?;
   rechaza con `EventError::Invalid` antes de enviar nada.
 - `Nats::ensure_stream` crea el stream sobre `{prefijo}.>` si no existe
   (almacenamiento en archivo o memoria, réplicas, `max_age`, `max_bytes`);
-  un stream existente conserva su configuración. Los streams también pueden
+  un stream existente conserva su configuración. `duplicate_window` no puede
+  superar `max_age` (el servidor rechaza ese stream), así que `validate` lo
+  rechaza. Los streams también pueden
   gestionarse fuera de la aplicación.
 - `JetStreamConsumer` crea (o reutiliza) un consumidor pull durable con
   confirmaciones explícitas, `ack_wait` (60 s) y `max_deliver` (10), lee lo
@@ -291,10 +293,13 @@ nats.close().await?;
   si difiere de la configuración). Un consumidor sin confirmaciones
   explícitas, o que filtra otros subjects que `filter_subject`, se rechaza
   con `EventError::Invalid`.
-- Si falla la lectura de un lote o la confirmación de un mensaje, el resto
-  del lote se resuelve igual (se devuelve, o va a dead letters en su última
-  entrega) y el error se devuelve después; las confirmaciones de progreso
-  fallidas solo se registran.
+- Los sobres que llegaron antes de que fallara la lectura de un lote se
+  entregan con normalidad y el error se devuelve cuando el lote está
+  resuelto. Cada confirmación está acotada por `request_timeout`; si una
+  falla, el resto del lote no se entrega: se devuelve, o va a dead letters
+  en su última entrega, y el servidor reentrega lo no confirmado tras
+  `ack_wait`. `run` se detiene en el siguiente sobre cuando `shutdown`
+  termina, así que un servidor detenido no retiene el cierre.
 - `CorePublisher` publica sobre NATS core y hace flush, sin JetStream,
   dentro de `request_timeout` aunque el servidor se detenga. Es **como
   máximo una vez**: nada se almacena y los suscriptores desconectados

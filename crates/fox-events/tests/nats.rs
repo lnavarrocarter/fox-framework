@@ -524,3 +524,114 @@ async fn an_existing_consumer_with_another_filter_is_refused() {
     }
     nats.close().await.unwrap();
 }
+
+/// A TCP proxy to the NATS server that can stop reading from the client, as
+/// a server that hangs would.
+async fn stallable_proxy() -> (u16, Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let upstream = url().unwrap().trim_start_matches("nats://").to_owned();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let stalled = Arc::new(AtomicBool::new(false));
+    let flag = stalled.clone();
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let server = tokio::net::TcpStream::connect(&upstream).await.unwrap();
+            let (mut client_read, mut client_write) = client.into_split();
+            let (mut server_read, mut server_write) = server.into_split();
+            let flag = flag.clone();
+            tokio::spawn(async move {
+                let mut buffer = vec![0; 64 * 1024];
+                loop {
+                    if flag.load(Ordering::SeqCst) {
+                        // Hold both halves open and never read again.
+                        std::future::pending::<()>().await;
+                    }
+                    match client_read.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(read) => {
+                            if server_write.write_all(&buffer[..read]).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut server_read, &mut client_write).await;
+            });
+        }
+    });
+    (port, stalled)
+}
+
+#[tokio::test]
+async fn shutdown_is_not_held_by_a_stalled_server() {
+    let Some((nats, stream, prefix)) = setup("stalled").await else {
+        return;
+    };
+    publish_orders(&nats, &prefix, &[1, 2, 3]).await;
+    let (port, stalled) = stallable_proxy().await;
+    let proxied = Nats::connect(NatsConfig {
+        request_timeout: Duration::from_millis(300),
+        client_capacity: 4,
+        ..NatsConfig::new([format!("nats://127.0.0.1:{port}")])
+    })
+    .await
+    .unwrap();
+    let (stop, shutdown) = tokio::sync::oneshot::channel::<()>();
+    let stop = Arc::new(Mutex::new(Some(stop)));
+    let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
+    let filler = CorePublisher::new(proxied.clone(), "it.filler").unwrap();
+    bus.subscribe("billing", move |_: OrderPlaced, _| {
+        let stalled = stalled.clone();
+        let stop = stop.clone();
+        let filler = filler.clone();
+        async move {
+            let first = stop.lock().unwrap().take();
+            if let Some(stop) = first {
+                // The server hangs while the first envelope is handled, and
+                // the client's buffers and queue fill up behind it; then
+                // the service is asked to stop.
+                stalled.store(true, std::sync::atomic::Ordering::SeqCst);
+                let blob = Envelope::new(&Blob {
+                    blob: "x".repeat(900 * 1024),
+                })
+                .unwrap();
+                for _ in 0..16 {
+                    let filler = filler.clone();
+                    let blob = blob.clone();
+                    tokio::spawn(async move { filler.publish(&blob).await });
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let _ = stop.send(());
+            }
+            Ok(())
+        }
+    })
+    .unwrap();
+    let consumer = JetStreamConsumer::new(
+        proxied,
+        bus,
+        Arc::new(MemoryDeadLetters::new(8)),
+        fast(&stream, "billing"),
+    )
+    .await
+    .unwrap();
+    let started = std::time::Instant::now();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        consumer.run(async {
+            let _ = shutdown.await;
+        }),
+    )
+    .await
+    .expect("run did not return after shutdown while NATS was stalled");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    nats.close().await.unwrap();
+}
