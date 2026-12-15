@@ -23,15 +23,69 @@ fn url() -> String {
 static CASE: AtomicU64 = AtomicU64::new(0);
 
 async fn redis() -> Redis {
+    redis_with(Duration::from_secs(2)).await
+}
+
+async fn redis_with(command_timeout: Duration) -> Redis {
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     let case = CASE.fetch_add(1, Ordering::Relaxed);
     let prefix = format!("fox-it:sessions:{nonce}:{case}:");
-    Redis::connect(RedisConfig::new(url(), prefix))
+    let mut config = RedisConfig::new(url(), prefix);
+    config.command_timeout = command_timeout;
+    Redis::connect(config).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_promotion_that_times_out_leaves_no_orphan_session() {
+    if !enabled() {
+        return;
+    }
+    let redis = redis_with(Duration::from_millis(60)).await;
+    let prefix = redis.config().key_prefix.clone();
+    let store = RedisSessionStore::new(redis, "auth").unwrap();
+    let ttl = Duration::from_secs(60);
+    // Load the scripts first, so the paused call below is a real EVALSHA.
+    store
+        .insert_challenge(digest(1), digest(100), ttl, 10)
         .await
+        .unwrap();
+    store
+        .promote(digest(1), digest(100), session(8), digest(11), ttl)
+        .await
+        .unwrap();
+    store
+        .insert_challenge(digest(2), digest(100), ttl, 10)
+        .await
+        .unwrap();
+    let mut connection = redis::Client::open(url())
         .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    // Redis holds writes for 300 ms: the client gives up after 60 ms, but
+    // the promotion still runs once the pause ends.
+    let _: () = redis::cmd("CLIENT")
+        .arg("PAUSE")
+        .arg(300)
+        .arg("WRITE")
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    let timed_out = store
+        .promote(digest(2), digest(100), session(8), digest(12), ttl)
+        .await;
+    assert!(matches!(timed_out, Err(AuthError::Internal)));
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(store.get(digest(12)).await.unwrap(), None);
+    let indexed: usize = redis::cmd("ZCARD")
+        .arg(format!("{prefix}s:auth:u:8"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(indexed, 1, "only the first session counts toward the bound");
 }
 
 #[tokio::test]

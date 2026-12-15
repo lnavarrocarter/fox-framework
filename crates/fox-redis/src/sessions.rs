@@ -4,7 +4,11 @@
 use crate::{Redis, RedisError, record};
 use fox_framework::auth::{AuthError, SessionFuture, SessionRecord, SessionStore, TokenDigest};
 use redis::Script;
-use std::{fmt::Write as _, sync::LazyLock, time::Duration};
+use std::{
+    fmt::Write as _,
+    sync::LazyLock,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tracing::Instrument;
 
 /// Default bound on live sessions per user; see
@@ -16,13 +20,14 @@ pub const MAX_SESSIONS_PER_USER: usize = 10_000;
 
 // Values are `<csrf digest hex>|<user id>`, with an empty user id for a
 // pending challenge. Every key name is a hex SHA-256 digest or a user id;
-// raw tokens never reach Redis.
+// raw tokens never reach Redis. The client passes the current time: scripts
+// that call `TIME` before writing need Redis 5 or later, and index scores
+// only order and prune entries (expiry itself is each key's `PX`).
 
 /// KEYS: pending index, challenge key.
-/// ARGV: csrf hex, ttl ms, max pending, token hex, token key base.
+/// ARGV: csrf hex, ttl ms, max pending, token hex, token key base, now ms.
 const INSERT_CHALLENGE: &str = r#"
-local clock = redis.call('TIME')
-local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local now = tonumber(ARGV[6])
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
 local max = tonumber(ARGV[3])
 local count = redis.call('ZCARD', KEYS[1])
@@ -41,7 +46,7 @@ return 1
 
 /// KEYS: challenge key, session key, pending index, user index.
 /// ARGV: expected csrf hex, session value, ttl ms, challenge hex,
-/// session hex, max per user, token key base.
+/// session hex, max per user, token key base, now ms.
 const PROMOTE: &str = r#"
 local value = redis.call('GET', KEYS[1])
 if not value or value ~= ARGV[1] .. '|' then
@@ -49,8 +54,7 @@ if not value or value ~= ARGV[1] .. '|' then
 end
 redis.call('DEL', KEYS[1])
 redis.call('ZREM', KEYS[3], ARGV[4])
-local clock = redis.call('TIME')
-local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local now = tonumber(ARGV[8])
 local ttl = tonumber(ARGV[3])
 redis.call('ZREMRANGEBYSCORE', KEYS[4], '-inf', now)
 local max = tonumber(ARGV[6])
@@ -239,6 +243,13 @@ fn unhex(text: &str) -> Option<TokenDigest> {
     Some(TokenDigest::from_bytes(bytes))
 }
 
+fn now_ms() -> String {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis())
+        .to_string()
+}
+
 fn millis(ttl: Duration) -> Result<String, AuthError> {
     match ttl.as_millis() {
         0 => Err(AuthError::InvalidInput),
@@ -274,6 +285,7 @@ impl SessionStore for RedisSessionStore {
                 max_pending.max(1).to_string(),
                 hex(&token),
                 self.tokens(),
+                now_ms(),
             ];
             self.script("SESSION_CHALLENGE", 0, false, keys, args)
                 .await
@@ -321,10 +333,33 @@ impl SessionStore for RedisSessionStore {
                 hex(&token),
                 self.max_per_user.to_string(),
                 self.tokens(),
+                now_ms(),
             ];
-            match self.script("SESSION_PROMOTE", 1, false, keys, args).await? {
-                1 => Ok(()),
-                _ => Err(AuthError::Forbidden),
+            match self.script("SESSION_PROMOTE", 1, false, keys, args).await {
+                Ok(1) => Ok(()),
+                Ok(_) => Err(AuthError::Forbidden),
+                Err(error) => {
+                    // The script is not retried, but it may still have run
+                    // (for example a timeout after Redis received it). Redis
+                    // runs commands on one connection in order, so deleting
+                    // the new session now leaves no orphan behind. Plain
+                    // commands, so a cold script cache cannot drop it.
+                    let session_key = self.token(&token);
+                    let index = format!("{}{user}", self.users());
+                    let _: Result<i64, _> = self
+                        .redis
+                        .run("DEL", true, redis::cmd("DEL").arg(&session_key))
+                        .await;
+                    let _: Result<i64, _> = self
+                        .redis
+                        .run(
+                            "ZREM",
+                            true,
+                            redis::cmd("ZREM").arg(&index).arg(hex(&token)),
+                        )
+                        .await;
+                    Err(error)
+                }
             }
         })
     }
@@ -372,5 +407,15 @@ mod tests {
         assert!(PROMOTE.contains("ZPOPMIN"));
         assert!(PROMOTE.contains("PEXPIREAT"));
         assert!(REVOKE_USER.contains("redis.call('DEL', KEYS[1])"));
+    }
+
+    #[test]
+    fn scripts_take_the_time_from_the_client() {
+        // `TIME` followed by writes is refused before Redis 5.
+        for script in [INSERT_CHALLENGE, PROMOTE, REVOKE, REVOKE_USER] {
+            assert!(!script.contains("'TIME'"));
+        }
+        assert!(INSERT_CHALLENGE.contains("tonumber(ARGV[6])"));
+        assert!(PROMOTE.contains("tonumber(ARGV[8])"));
     }
 }
