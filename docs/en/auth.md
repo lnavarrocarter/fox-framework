@@ -119,7 +119,8 @@ With the SQLite default, the session check, the user reload and any session
 change (rotation at login, logout, revocation, disabling) share one database
 transaction, as before. Every login, session check and operation takes one
 `AuthLimits::max_work` permit, whichever store is used, so a login cannot fail
-with `Busy` after its challenge was consumed.
+with `Busy` after its challenge was consumed. An external store may still fail
+ambiguously while consuming it (see [Redis](redis.md#auth-sessions)).
 
 With an external store, revocation stays authoritative in SQLite through a
 per-user session epoch:

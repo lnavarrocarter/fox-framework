@@ -124,7 +124,8 @@ cualquier cambio de sesiones (rotación en el login, logout, revocación,
 deshabilitar) comparten una transacción, como antes. Cada login, comprobación
 de sesión y operación toma un permiso de `AuthLimits::max_work`, sea cual sea
 el almacén, así que un login no puede fallar con `Busy` después de consumir su
-desafío.
+desafío. Un almacén externo aún puede fallar de forma ambigua al consumirlo
+(ver [Redis](redis.md#sesiones-de-auth)).
 
 Con un almacén externo, la revocación sigue siendo autoritativa en SQLite
 mediante una época de sesión por usuario:

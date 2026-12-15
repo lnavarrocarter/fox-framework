@@ -14,11 +14,6 @@ pub const DEFAULT_SESSIONS_PER_USER: usize = 64;
 /// Largest accepted [`RedisSessionStore::max_sessions_per_user`].
 pub const MAX_SESSIONS_PER_USER: usize = 10_000;
 
-/// How long a promoted session lives until the client confirms it with its
-/// full TTL. A promotion whose reply is lost (and whose cleanup fails too)
-/// leaves at most this much behind.
-pub const PROVISIONAL_TTL: Duration = Duration::from_secs(30);
-
 // Values are `<csrf digest hex>|` for a pending challenge and
 // `<csrf digest hex>|<user id>|<epoch>` for a session. Every key name is a
 // hex SHA-256 digest, a user id, `pending` or `seq`; raw tokens never reach
@@ -71,7 +66,7 @@ return 1
 
 /// KEYS: challenge key, session key, pending index, user index, sequence.
 /// ARGV: expected csrf hex, session value, session ttl ms, challenge hex,
-/// session hex, max per user, token key base, provisional ttl ms.
+/// session hex, max per user, token key base.
 const PROMOTE: &str = r#"
 local value = redis.call('GET', KEYS[1])
 if not value or value ~= ARGV[1] .. '|' then
@@ -81,7 +76,7 @@ redis.call('DEL', KEYS[1])
 redis.call('ZREM', KEYS[3], ARGV[4])
 prune(KEYS[4], ARGV[7])
 cap(KEYS[4], ARGV[7], tonumber(ARGV[6]))
-redis.call('SET', KEYS[2], ARGV[2], 'PX', tonumber(ARGV[8]))
+redis.call('SET', KEYS[2], ARGV[2], 'PX', tonumber(ARGV[3]))
 redis.call('ZADD', KEYS[4], redis.call('INCR', KEYS[5]), ARGV[5])
 extend(KEYS[4], tonumber(ARGV[3]))
 return 1
@@ -135,12 +130,11 @@ static SCRIPTS: LazyLock<[Script; 4]> = LazyLock::new(|| {
 ///   first) and used to delete them;
 /// - `seq`: a counter that orders both indexes. No script reads a clock.
 ///
-/// Creating a challenge, promoting it to a session and revoking run as Lua
-/// scripts, so each is atomic. A promoted session first lives for
-/// [`PROVISIONAL_TTL`] and gets its full TTL once the client confirms it, so a
-/// promotion whose reply is lost cannot leave a long-lived orphan. Only
-/// revocation, confirmation and lookups are retried on transport failures;
-/// spans (target `fox::redis`) carry no keys. The
+/// Creating a challenge, promoting it to a session (with its full TTL) and
+/// revoking run as Lua scripts, so each is atomic: once the promotion has
+/// run, nothing else has to succeed for the login. Only revocation and
+/// lookups are retried on transport failures; spans (target `fox::redis`)
+/// carry no keys. The
 /// scripts touch keys they derive from their arguments, so the store needs a
 /// single Redis primary (standalone or Sentinel), not Redis Cluster.
 ///
@@ -349,44 +343,31 @@ impl SessionStore for RedisSessionStore {
                 index.clone(),
                 self.sequence(),
             ];
-            let full = millis(ttl)?;
             let args = vec![
                 hex(&csrf),
                 format!("{}|{user}|{}", hex(&session.csrf), session.epoch),
-                full.clone(),
+                millis(ttl)?,
                 hex(&challenge),
                 hex(&token),
                 self.max_per_user.to_string(),
                 self.tokens(),
-                millis(PROVISIONAL_TTL.min(ttl))?,
             ];
-            let outcome = match self.script("SESSION_PROMOTE", 1, false, keys, args).await {
-                Ok(1) => {
-                    // Confirm: the full TTL. Idempotent, so it is retried.
-                    let confirmed: Result<i64, _> = self
-                        .redis
-                        .run(
-                            "SESSION_CONFIRM",
-                            true,
-                            redis::cmd("PEXPIRE").arg(&session_key).arg(&full),
-                        )
-                        .await;
-                    match confirmed {
-                        Ok(1) => return Ok(()),
-                        // Evicted by a concurrent sign-in of the same user.
-                        Ok(_) => Err(AuthError::Internal),
-                        Err(error) => Err(auth_error(error)),
-                    }
-                }
+            // A bulkhead refusal (`Busy`) happens before the script is sent,
+            // so the challenge is still pending. Any other failure is
+            // ambiguous: the script may have run (for example a timeout after
+            // Redis received it).
+            let error = match self.script("SESSION_PROMOTE", 1, false, keys, args).await {
+                Ok(1) => return Ok(()),
                 Ok(_) => return Err(AuthError::Forbidden),
-                Err(error) => Err(error),
+                Err(AuthError::Busy) => return Err(AuthError::Busy),
+                Err(error) => error,
             };
-            // The promotion may still have run (for example a timeout after
-            // Redis received it). Redis runs commands on one connection in
-            // order, so deleting the new session now leaves no orphan; plain
-            // commands, so a cold script cache cannot drop the cleanup. If it
-            // fails too, the provisional TTL ends the orphan soon. A session
-            // the promotion evicted to respect the per-user bound stays gone.
+            // Redis runs commands on one connection in order, so deleting the
+            // new session now leaves no orphan; plain commands, so a cold
+            // script cache cannot drop the cleanup. If the cleanup fails too,
+            // the orphan is inert (its token never reached a browser) and
+            // holds one per-user slot until it is evicted or expires. A
+            // session the promotion evicted to respect the bound stays gone.
             let deleted: Result<i64, _> = self
                 .redis
                 .run("DEL", true, redis::cmd("DEL").arg(&session_key))
@@ -402,10 +383,10 @@ impl SessionStore for RedisSessionStore {
             if deleted.is_err() || unindexed.is_err() {
                 tracing::warn!(
                     target: TARGET,
-                    "cleanup after a failed session promotion failed; the provisional TTL ends it"
+                    "cleanup after a failed session promotion failed; the unused session expires on its own"
                 );
             }
-            outcome
+            Err(error)
         })
     }
 
@@ -461,8 +442,10 @@ mod tests {
             assert!(script.contains("'INCR'"));
         }
         assert!(PRELUDE.contains("'EXISTS'"));
-        // The session starts provisional; the client confirms the full TTL.
-        assert!(PROMOTE.contains("'PX', tonumber(ARGV[8])"));
+        // The promotion alone gives the session its full TTL: no second
+        // command can fail a login whose challenge is already consumed.
+        assert!(PROMOTE.contains("redis.call('SET', KEYS[2], ARGV[2], 'PX', tonumber(ARGV[3]))"));
+        assert!(!PROMOTE.contains("ARGV[8]"));
         assert!(REVOKE_USER.contains("redis.call('DEL', KEYS[1])"));
     }
 }

@@ -6,7 +6,8 @@
 mod conformance;
 
 use fox_framework::auth::{AuthError, SessionRecord, SessionStore, TokenDigest};
-use fox_redis::{PROVISIONAL_TTL, Redis, RedisConfig, RedisSessionStore};
+use fox_framework::resilience::BulkheadConfig;
+use fox_redis::{Redis, RedisConfig, RedisSessionStore};
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -21,6 +22,10 @@ fn url() -> String {
 }
 
 static CASE: AtomicU64 = AtomicU64::new(0);
+
+/// `CLIENT PAUSE` stops every client of the server, so tests that pause run
+/// one at a time.
+static PAUSES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn redis() -> Redis {
     redis_with(Duration::from_secs(2)).await
@@ -43,6 +48,7 @@ async fn a_promotion_that_times_out_leaves_no_orphan_session() {
     if !enabled() {
         return;
     }
+    let _paused = PAUSES.lock().await;
     let redis = redis_with(Duration::from_millis(60)).await;
     let prefix = redis.config().key_prefix.clone();
     let store = RedisSessionStore::new(redis, "auth").unwrap();
@@ -199,7 +205,7 @@ async fn raw() -> redis::aio::MultiplexedConnection {
 }
 
 #[tokio::test]
-async fn a_confirmed_session_gets_its_full_ttl() {
+async fn a_promoted_session_has_its_full_ttl_at_once() {
     if !enabled() {
         return;
     }
@@ -226,15 +232,67 @@ async fn a_confirmed_session_gets_its_full_ttl() {
         .query_async(&mut connection)
         .await
         .unwrap();
-    let provisional = i64::try_from(PROVISIONAL_TTL.as_millis()).unwrap();
-    assert!(remaining > provisional, "PTTL {remaining} ms");
+    // Set by the promotion script itself: no second command to fail.
+    let floor = 3_600_000 - 60_000;
+    assert!(remaining > floor, "PTTL {remaining} ms");
     // The index lives at least as long as its longest member, server-side.
     let index: i64 = redis::cmd("PTTL")
         .arg(format!("{prefix}s:auth:u:5"))
         .query_async(&mut connection)
         .await
         .unwrap();
-    assert!(index > provisional, "index PTTL {index} ms");
+    assert!(index > floor, "index PTTL {index} ms");
+}
+
+#[tokio::test]
+async fn a_full_bulkhead_refuses_the_promotion_before_consuming_the_challenge() {
+    if !enabled() {
+        return;
+    }
+    let _paused = PAUSES.lock().await;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let mut config = RedisConfig::new(url(), format!("fox-it:sessions:{nonce}:bulkhead:"));
+    config.bulkhead = BulkheadConfig {
+        max_concurrent: 1,
+        max_queue: 0,
+        max_wait: None,
+    };
+    let redis = Redis::connect(config).await.unwrap();
+    let store = RedisSessionStore::new(redis, "auth").unwrap();
+    let ttl = Duration::from_secs(60);
+    store
+        .insert_challenge(digest(1), digest(100), ttl, 10)
+        .await
+        .unwrap();
+    // Hold the only slot: Redis pauses every client for 300 ms, so this
+    // lookup stays in flight while the promotion is attempted.
+    let mut connection = raw().await;
+    let _: () = redis::cmd("CLIENT")
+        .arg("PAUSE")
+        .arg(300)
+        .arg("ALL")
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    let holder = store.clone();
+    let held = tokio::spawn(async move { holder.get(digest(9)).await });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let refused = store
+        .promote(digest(1), digest(100), session(6), digest(11), ttl)
+        .await;
+    assert!(matches!(refused, Err(AuthError::Busy)), "{refused:?}");
+    held.await.unwrap().unwrap();
+    // The challenge was never touched: the login can simply be retried.
+    let pending = store.get(digest(1)).await.unwrap().unwrap();
+    assert_eq!(pending.user_id, None);
+    store
+        .promote(digest(1), digest(100), session(6), digest(11), ttl)
+        .await
+        .unwrap();
+    assert_eq!(store.get(digest(11)).await.unwrap(), Some(session(6)));
 }
 
 #[tokio::test]

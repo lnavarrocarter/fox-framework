@@ -33,9 +33,9 @@
   migrates it additively to schema version 2 (`users.session_epoch`), which
   earlier releases cannot open, and clears the SQLite `sessions` table.
 - `RedisSessionStore` never reads a clock in its scripts (sequence-ordered,
-  existence-pruned indexes with relative TTLs), gives a promoted session a
-  provisional 30 s TTL until confirmed, and deletes it after a failed
-  promotion. `TokenDigest` equality is constant-time.
+  existence-pruned indexes with relative TTLs), writes a promoted session
+  with its full TTL in the promotion script itself, and deletes it after an
+  ambiguous promotion failure. `TokenDigest` equality is constant-time.
 - No breaking change: existing `AuthConfig` constructors and `Auth` methods
   keep their signatures.
 

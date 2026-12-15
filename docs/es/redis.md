@@ -198,19 +198,21 @@ let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).awa
   defecto 64). Ambos expulsan la entrada más antigua, primero las caducadas.
   El límite por usuario es propio de este almacén; el de SQLite por defecto no
   lo tiene.
-- Una sesión promovida vive primero `PROVISIONAL_TTL` (30 s) y recibe su TTL
-  completo cuando el cliente la confirma. Si una promoción falla, por ejemplo
-  por timeout después de que Redis la recibiera, el almacén borra la sesión
+- El script de promoción escribe la sesión con su TTL completo, así que una vez
+  ejecutado nada más puede hacer fallar el login. Un bulkhead lleno lo rechaza
+  antes de enviarlo (`AuthError::Busy`, el desafío sigue pendiente). Cualquier
+  otro fallo es ambiguo, por ejemplo un timeout después de que Redis recibiera
+  el script: el desafío puede quedar consumido, y el almacén borra la sesión
   nueva con comandos `DEL` y `ZREM` simples, que Redis ejecuta después del
-  script; si esa limpieza también falla (queda registrado), el TTL provisional
-  termina la huérfana. El desafío queda consumido en todo caso, y una sesión
-  que la promoción expulsó por el límite por usuario no vuelve.
+  script. Si esa limpieza también falla (queda registrado), la sesión sobrante
+  es inerte, porque su token nunca llegó a un navegador, y ocupa un hueco por
+  usuario hasta que se expulsa o caduca. Una sesión que la promoción expulsó
+  por el límite por usuario no vuelve.
 - El script que promueve un desafío compara digests CSRF con igualdad simple
   de cadenas. `Auth` ya los comparó en tiempo constante, y son digests de los
   secretos, no los secretos.
-- Las consultas, confirmaciones y revocaciones se reintentan ante fallos de
-  transporte; los scripts de desafío y promoción no. Los spans se llaman
-  `SESSION_GET`, `SESSION_CONFIRM`,
+- Las consultas y revocaciones se reintentan ante fallos de transporte; los
+  scripts de desafío y promoción no. Los spans se llaman `SESSION_GET`,
   `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_REVOKE` y
   `SESSION_REVOKE_USER`, sin claves. Los fallos llegan a `Auth` como
   `AuthError::Busy` (bulkhead lleno) o `AuthError::Internal`.

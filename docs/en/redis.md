@@ -190,19 +190,21 @@ let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).awa
   user's sessions by `max_sessions_per_user` (1–10,000, default 64). Both
   evict the oldest entry, expired ones first. The per-user bound is specific
   to this store; the SQLite default has none.
-- A promoted session first lives for `PROVISIONAL_TTL` (30 s) and gets its full
-  TTL when the client confirms it. When a promotion fails, for example by
-  timing out after Redis received it, the store deletes the new session with
-  plain `DEL` and `ZREM` commands, which Redis runs after the script; if that
-  cleanup fails too (logged), the provisional TTL ends the orphan. The
-  challenge is consumed either way, and a session the promotion evicted to
-  respect the per-user bound stays gone.
+- The promotion script writes the session with its full TTL, so once it has
+  run nothing else can fail the login. A full bulkhead refuses it before it is
+  sent (`AuthError::Busy`, challenge still pending). Any other failure is
+  ambiguous, for example a timeout after Redis received the script: the
+  challenge may be consumed, and the store deletes the new session with plain
+  `DEL` and `ZREM` commands, which Redis runs after the script. If that
+  cleanup fails too (logged), the leftover session is inert, because its token
+  never reached a browser, and holds one per-user slot until it is evicted or
+  expires. A session the promotion evicted to respect the per-user bound
+  stays gone.
 - The script that promotes a challenge compares CSRF digests with plain string
   equality. `Auth` has already compared them in constant time, and they are
   digests of secrets rather than the secrets themselves.
-- Lookups, confirmations and revocations are retried on transport failures;
-  challenge and promotion scripts are not. Spans are named `SESSION_GET`,
-  `SESSION_CONFIRM`,
+- Lookups and revocations are retried on transport failures; challenge and
+  promotion scripts are not. Spans are named `SESSION_GET`,
   `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_REVOKE` and
   `SESSION_REVOKE_USER`, with no keys. Failures reach `Auth` as
   `AuthError::Busy` (bulkhead full) or `AuthError::Internal`.
