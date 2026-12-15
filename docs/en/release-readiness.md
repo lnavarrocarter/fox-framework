@@ -2,8 +2,8 @@
 
 [Guide](index.md) | [Español](../es/release-readiness.md)
 
-Fox is at `2.0.0-beta.1`: merged on `main`, prepared but not yet tagged, and
-not published to crates.io. The beta completes the H8–H12 plan (see the
+Fox is at `2.0.0-beta.1`: merged on `main`, tagged `v2.0.0-beta.1` (GitHub
+pre-release, 2026-12-15), and not published to crates.io. The beta completes the H8–H12 plan (see the
 [release notes](release-notes.md)); it does not authorize a stable version,
 package publication or store submission. The H7 stable gate keeps the
 [mobile/H5/H6 contract](mobile-h5-h7.md) as its first scope, not compatibility

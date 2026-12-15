@@ -2,8 +2,8 @@
 
 [Guía](index.md) | [English](../en/release-readiness.md)
 
-Fox está en `2.0.0-beta.1`: fusionada en `main`, preparada pero aún sin tag y
-sin publicar en crates.io. La beta completa el plan H8–H12 (ver las
+Fox está en `2.0.0-beta.1`: fusionada en `main`, con tag `v2.0.0-beta.1`
+(pre-release de GitHub, 2026-12-15) y sin publicar en crates.io. La beta completa el plan H8–H12 (ver las
 [notas de versión](release-notes.md)); no autoriza versión estable, publicación
 de paquetes ni envío a tiendas. El gate estable H7 mantiene como primer alcance
 el [contrato móvil/H5/H6](mobile-h5-h7.md), no compatibilidad con todos los

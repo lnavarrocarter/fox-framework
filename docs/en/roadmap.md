@@ -29,7 +29,7 @@ owner approval; it is not the H7 stable release.
 | H10 | AI and agents: Anthropic, Ollama, GitHub Models, agents and vectors | H8; pgvector needs H9 | [#110](https://github.com/lnavarrocarter/fox-framework/issues/110) in [model providers](models.md), [#111](https://github.com/lnavarrocarter/fox-framework/issues/111) in [agents](agents.md), [#112](https://github.com/lnavarrocarter/fox-framework/issues/112) in [vector stores](vectors.md) |
 | H11 | Events and sockets: typed bus, outbox, rooms and pub/sub | H8; Redis from H9 | [#113](https://github.com/lnavarrocarter/fox-framework/issues/113) implemented in [events](events.md) (NATS: [#129](https://github.com/lnavarrocarter/fox-framework/issues/129)); [#114](https://github.com/lnavarrocarter/fox-framework/issues/114) in [rooms](rooms.md) |
 | H12 | Deployment: Docker/Compose, Helm, Lambda, systemd and LXC | H8 | [#115](https://github.com/lnavarrocarter/fox-framework/issues/115), [#116](https://github.com/lnavarrocarter/fox-framework/issues/116), [#118](https://github.com/lnavarrocarter/fox-framework/issues/118) in [deployment](deploy.md); [#117](https://github.com/lnavarrocarter/fox-framework/issues/117) in [AWS Lambda](lambda.md) |
-| Beta | `2.0.0-beta.1`: H8–H12 done; version, changelog and release notes | H8–H12 merged | [Release notes](release-notes.md); tag pending owner approval |
+| Beta | `2.0.0-beta.1`: H8–H12 done; version, changelog and release notes | H8–H12 merged | [Release notes](release-notes.md); tagged `v2.0.0-beta.1` (pre-release, 2026-12-15) |
 
 Do not make all H5/H6 features release prerequisites without an explicit scope
 decision. Do not guess dates or advertise throughput/coverage before measuring.

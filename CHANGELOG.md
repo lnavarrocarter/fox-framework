@@ -1,6 +1,17 @@
 # Changelog
 
-## 2.0.0-beta.1 - Operations, data, AI, events and deployment (unreleased)
+## Unreleased
+
+- HTML parsing moves to html5ever 0.40. The parser now pauses at
+  `<meta charset>`; Fox keeps feeding it, so documents with that tag keep all
+  of their content.
+- Templates reject elements other than `<option>`, `<optgroup>` and `<hr>`
+  inside `<select>` (and any element inside `<option>`) with
+  `unsupported_html_element`. Customizable-select browsers keep that content
+  and older ones drop it, so the rendered tree would differ by browser.
+- CI uses `actions/checkout@v7`.
+
+## 2.0.0-beta.1 - Operations, data, AI, events and deployment (2026-12-15)
 
 The beta completes the H8–H12 plan agreed after the alpha: the core gains
 operational contracts, and each integration ships as its own crate behind the
