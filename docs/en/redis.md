@@ -13,10 +13,9 @@ the [adapter ADR](adapters.md).
   so several processes enforce one quota;
 - bounded **pub/sub**, plus a reconnecting backplane for socket
   [rooms](rooms.md) (feature `rooms`);
-- **streams** with consumer groups, used by the [event](events.md) broker.
-
-Auth sessions still live in SQLite: making them pluggable is
-[#124](https://github.com/lnavarrocarter/fox-framework/issues/124).
+- **streams** with consumer groups, used by the [event](events.md) broker;
+- a **session store** for the core [`auth`](auth.md) feature (feature
+  `sessions`, [#124](https://github.com/lnavarrocarter/fox-framework/issues/124)).
 
 ## Connecting
 
@@ -159,6 +158,44 @@ let stale = consumer.claim_stale(Duration::from_secs(60), 64).await?;
   which Redis would treat as forever). A consumer first re-reads its own
   unacknowledged entries, then new ones. `ack` (`XACK`) and `claim_stale`
   (`XAUTOCLAIM`, one pass) are idempotent and retried.
+
+## Auth sessions
+
+With the `sessions` feature, `RedisSessionStore` keeps the sessions and
+pending login challenges of the core [`auth`](auth.md#session-stores) feature,
+so several instances share them. Users, roles and content stay in SQLite, and
+every request still reloads the user from it.
+
+```rust
+let store = RedisSessionStore::new(redis.clone(), "auth")?
+    .max_sessions_per_user(64)?;
+let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).await?;
+```
+
+- Keys live under `{key_prefix}s:{namespace}:` and contain only hex SHA-256
+  digests of tokens and numeric user ids: `t:<digest>` per session or
+  challenge, `pending` (sorted set of challenges) and `u:<id>` (sorted set of
+  a user's sessions). Raw tokens, names and passwords never reach Redis.
+- Expiry is the Redis TTL of each key (`PX`), so expired sessions are never
+  returned. The indexes drop expired members whenever they are written.
+- Creating a challenge, promoting it to a session, revoking one session and
+  revoking a user's sessions are Lua scripts, so each is atomic. A challenge
+  signs in at most once, even with concurrent logins on several instances.
+- Pending challenges are bounded by `AuthLimits::pending_challenges`, and each
+  user's sessions by `max_sessions_per_user` (1–10,000, default 64). Both
+  evict the oldest entry. The per-user bound is specific to this store; the
+  SQLite default has none.
+- The script that promotes a challenge compares CSRF digests with plain string
+  equality. `Auth` has already compared them in constant time, and they are
+  digests of secrets rather than the secrets themselves.
+- Lookups and revocations are retried on transport failures; challenge and
+  promotion scripts are not. Spans are named `SESSION_GET`,
+  `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_REVOKE` and
+  `SESSION_REVOKE_USER`, with no keys. Failures reach `Auth` as
+  `AuthError::Busy` (bulkhead full) or `AuthError::Internal`.
+- The scripts touch keys derived from their arguments, so the store needs a
+  single primary (standalone or Sentinel), not Redis Cluster. Health is the
+  client's existing `redis.health_check()`.
 
 ## Resilience, telemetry and health
 

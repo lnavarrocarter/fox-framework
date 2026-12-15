@@ -14,10 +14,10 @@
 - **pub/sub** acotado, más un backplane con reconexión para las
   [salas](rooms.md) de sockets (feature `rooms`);
 - **streams** con grupos de consumidores, usados por el broker de
-  [eventos](events.md).
-
-Las sesiones de `auth` siguen en SQLite: hacerlas intercambiables es
-[#124](https://github.com/lnavarrocarter/fox-framework/issues/124).
+  [eventos](events.md);
+- un **almacén de sesiones** para la feature [`auth`](auth.md) del núcleo
+  (feature `sessions`,
+  [#124](https://github.com/lnavarrocarter/fox-framework/issues/124)).
 
 ## Conexión
 
@@ -163,6 +163,47 @@ let stale = consumer.claim_stale(Duration::from_secs(60), 64).await?;
   `BLOCK 0`, que Redis trataría como infinito). Un consumidor relee primero sus entradas sin
   confirmar y luego las nuevas. `ack` (`XACK`) y `claim_stale` (`XAUTOCLAIM`,
   una pasada) son idempotentes y se reintentan.
+
+## Sesiones de auth
+
+Con la feature `sessions`, `RedisSessionStore` guarda las sesiones y los
+desafíos de login pendientes de la feature [`auth`](auth.md#almacenes-de-sesiones)
+del núcleo, para que varias instancias las compartan. Usuarios, roles y
+contenido siguen en SQLite, y cada solicitud recarga el usuario desde ahí.
+
+```rust
+let store = RedisSessionStore::new(redis.clone(), "auth")?
+    .max_sessions_per_user(64)?;
+let auth = Auth::open(AuthConfig::secure(path, origin).session_store(store)).await?;
+```
+
+- Las claves viven bajo `{key_prefix}s:{namespace}:` y solo contienen digests
+  SHA-256 en hex de los tokens e ids numéricos de usuario: `t:<digest>` por
+  sesión o desafío, `pending` (sorted set de desafíos) y `u:<id>` (sorted set
+  de las sesiones de un usuario). Tokens en claro, nombres y contraseñas nunca
+  llegan a Redis.
+- La caducidad es el TTL de Redis de cada clave (`PX`), así que nunca se
+  devuelve una sesión caducada. Los índices descartan miembros caducados cada
+  vez que se escriben.
+- Crear un desafío, promoverlo a sesión, revocar una sesión y revocar las de
+  un usuario son scripts Lua, así que cada uno es atómico. Un desafío inicia
+  sesión como mucho una vez, incluso con logins concurrentes en varias
+  instancias.
+- Los desafíos pendientes están acotados por `AuthLimits::pending_challenges`
+  y las sesiones de cada usuario por `max_sessions_per_user` (1–10.000, por
+  defecto 64). Ambos expulsan la entrada más antigua. El límite por usuario es
+  propio de este almacén; el de SQLite por defecto no lo tiene.
+- El script que promueve un desafío compara digests CSRF con igualdad simple
+  de cadenas. `Auth` ya los comparó en tiempo constante, y son digests de los
+  secretos, no los secretos.
+- Las consultas y revocaciones se reintentan ante fallos de transporte; los
+  scripts de desafío y promoción no. Los spans se llaman `SESSION_GET`,
+  `SESSION_CHALLENGE`, `SESSION_PROMOTE`, `SESSION_REVOKE` y
+  `SESSION_REVOKE_USER`, sin claves. Los fallos llegan a `Auth` como
+  `AuthError::Busy` (bulkhead lleno) o `AuthError::Internal`.
+- Los scripts tocan claves derivadas de sus argumentos, así que el almacén
+  necesita un único primario (standalone o Sentinel), no Redis Cluster. La
+  salud es el `redis.health_check()` que ya tiene el cliente.
 
 ## Resiliencia, telemetría y salud
 

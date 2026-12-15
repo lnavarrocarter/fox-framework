@@ -11,6 +11,22 @@
   and older ones drop it, so the rendered tree would differ by browser.
 - CI uses `actions/checkout@v7`.
 
+### Pluggable auth session store (#124)
+
+- New public `auth::SessionStore` trait, with `TokenDigest`, `SessionRecord`
+  and `SessionFuture`, and `AuthConfig::session_store` to plug one in. Users,
+  roles and content stay in SQLite; the default store is still the SQLite
+  `sessions` table, with the same schema and behaviour.
+- `fox-redis` gains `RedisSessionStore` behind the new `sessions` feature:
+  TTL expiry, Lua scripts for challenge creation, promotion and revocation,
+  bounded pending and per-user indexes (`max_sessions_per_user`, default 64),
+  keys made only of token digests and user ids.
+- A shared conformance suite (`tests/support/session_conformance.rs`) runs
+  against SQLite, an in-memory store and, with `FOX_IT_REDIS=1`, Redis.
+- No breaking change: existing `AuthConfig` constructors and `Auth` methods
+  keep their signatures. Login now re-checks the account after creating the
+  session, and re-enabling a disabled account revokes its sessions first.
+
 ## 2.0.0-beta.1 - Operations, data, AI, events and deployment (2026-12-15)
 
 The beta completes the H8–H12 plan agreed after the alpha: the core gains

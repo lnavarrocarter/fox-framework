@@ -47,8 +47,8 @@ databases are refused. There are no implicit destructive migrations.
    routes or change Fox middleware or `Request`.
 4. Pass the returned opaque `Principal` or `Mutation` to store operations.
    `Principal::user()` is a presentation snapshot, **not authority**. Every
-   operation reloads the enabled user, current role, session expiry and revocation
-   in its database transaction. Capabilities cannot be forged from a `User` or
+   operation checks the session's expiry and revocation in the session store,
+   then reloads the enabled user and current role in its database transaction. Capabilities cannot be forged from a `User` or
    transferred between independently opened adapters.
 5. `logout(&mutation)` deletes the session and returns the clearing Set-Cookie.
    Owners can revoke all sessions for a user with `revoke_sessions`.
@@ -89,6 +89,41 @@ may complete after an HTTP timeout/disconnect; cancellation is not a rollback
 guarantee. Clients must reconcile state/revisions before retrying.
 Rate-limit login/challenge endpoints separately; concurrency bounds are not
 brute-force prevention. The reference does so with Fox's bounded peer-IP limiter.
+
+## Session stores
+
+Sessions and pending login challenges live behind the public
+`auth::SessionStore` trait; users, roles and content always stay in SQLite.
+The default store is the `sessions` table of the same database, with the
+behaviour described above. To share sessions between instances, pass another
+store when building the configuration:
+
+```rust
+let config = AuthConfig::secure(path, "https://editor.example")
+    .session_store(fox_redis::RedisSessionStore::new(redis, "auth")?);
+let auth = Auth::open(config).await?;
+```
+
+`fox-redis` provides `RedisSessionStore` behind its `sessions` feature (see
+[Redis](redis.md#auth-sessions)). A store receives only `TokenDigest` values,
+the SHA-256 digests of tokens, whose `Debug` output hides the bytes; raw tokens
+never leave `Auth`. It must never return expired records, must keep pending
+challenges bounded, and must make `promote` (consume the challenge and create
+the session) atomic so a challenge signs in at most once. Backend failures map
+to `AuthError::Internal`, or `Busy` when overloaded.
+
+Login checks the challenge's CSRF digest in constant time before verifying the
+password; the store then re-checks it atomically while promoting. After the
+session is created, `Auth` reloads the account and drops the session if it was
+disabled or its password changed meanwhile. Disabling an account revokes its
+sessions after the change commits, and re-enabling revokes them again first,
+so a session created during the change cannot come back.
+
+`tests/support/session_conformance.rs` is a shared suite that drives a real
+`Auth` against a store: rotation, CSRF, one-time challenges under concurrency,
+revocation, the pending bound and expiry. `tests/sessions.rs` runs it against
+the SQLite default and an in-memory store, and `fox-redis` runs it against
+Redis.
 
 ## Permission-aware content operations
 

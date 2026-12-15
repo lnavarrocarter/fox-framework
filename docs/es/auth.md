@@ -48,8 +48,9 @@ y bases no vacías sin versión. No hay migraciones destructivas implícitas.
    ni modifica middleware o `Request`.
 4. Pasa el `Principal` o `Mutation` opaco a las operaciones de persistencia.
    `Principal::user()` es una instantánea para presentación, **no autoridad**.
-   Cada operación recarga usuario habilitado, rol, caducidad y revocación dentro
-   de su transacción. No se puede fabricar una capacidad desde `User` ni
+   Cada operación comprueba caducidad y revocación de la sesión en el almacén
+   de sesiones y luego recarga usuario habilitado y rol dentro de su
+   transacción. No se puede fabricar una capacidad desde `User` ni
    transferirla entre adaptadores abiertos independientemente.
 5. `logout(&mutation)` elimina la sesión y devuelve Set-Cookie para borrarla.
    El propietario puede revocar todas las sesiones de un usuario mediante
@@ -90,6 +91,42 @@ después de una desconexión/timeout HTTP: cancelar no garantiza rollback.
 Reconcilia estado/revisiones antes de reintentar. Limita por separado los intentos
 de login/desafío; limitar concurrencia no impide fuerza bruta. La referencia usa
 el limitador acotado de Fox basado en la IP real del peer.
+
+## Almacenes de sesiones
+
+Las sesiones y los desafíos de login pendientes viven tras el trait público
+`auth::SessionStore`; usuarios, roles y contenido siguen siempre en SQLite. El
+almacén por defecto es la tabla `sessions` de la misma base, con el
+comportamiento descrito arriba. Para compartir sesiones entre instancias, pasa
+otro almacén al construir la configuración:
+
+```rust
+let config = AuthConfig::secure(path, "https://editor.example")
+    .session_store(fox_redis::RedisSessionStore::new(redis, "auth")?);
+let auth = Auth::open(config).await?;
+```
+
+`fox-redis` ofrece `RedisSessionStore` tras su feature `sessions` (ver
+[Redis](redis.md#sesiones-de-auth)). Un almacén recibe solo valores
+`TokenDigest`, los digests SHA-256 de los tokens, cuyo `Debug` oculta los
+bytes; los tokens en claro nunca salen de `Auth`. Nunca debe devolver
+registros caducados, debe acotar los desafíos pendientes y debe hacer atómico
+`promote` (consumir el desafío y crear la sesión), de modo que un desafío
+inicie sesión como mucho una vez. Los fallos del backend se traducen a
+`AuthError::Internal`, o `Busy` si está saturado.
+
+El login compara en tiempo constante el digest CSRF del desafío antes de
+verificar la contraseña; el almacén lo vuelve a comprobar de forma atómica al
+promoverlo. Creada la sesión, `Auth` recarga la cuenta y descarta la sesión si
+entretanto se deshabilitó o cambió su contraseña. Deshabilitar una cuenta
+revoca sus sesiones después de confirmar el cambio, y rehabilitarla las revoca
+otra vez antes, para que una sesión creada durante el cambio no reaparezca.
+
+`tests/support/session_conformance.rs` es una suite compartida que ejercita un
+`Auth` real contra un almacén: rotación, CSRF, desafíos de un solo uso con
+concurrencia, revocación, el límite de pendientes y la caducidad.
+`tests/sessions.rs` la ejecuta contra SQLite y un almacén en memoria, y
+`fox-redis` contra Redis.
 
 ## Operaciones de contenido y permisos
 
