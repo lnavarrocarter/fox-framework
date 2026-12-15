@@ -59,6 +59,7 @@ Leerla antes de las referencias históricas de diseño siguientes.
 - [Migración y compatibilidad](migration.md)
 - [Roadmap y milestones de GitHub](roadmap.md)
 - [ADR: estructura de crates de adaptadores (H8–H12)](adapters.md)
+- [ADR (propuesto): sistema de plugins](plugins.md)
 
 ## Estados de lectura
 

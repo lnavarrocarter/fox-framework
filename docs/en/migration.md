@@ -41,7 +41,7 @@ close historical npm updates.
 | Events (bus, outbox, brokers) | `fox-events` crate: typed bus with retries and dead letters, transactional outbox over `fox-sql`, Redis Streams | [Events](events.md); NATS in [#129](https://github.com/lnavarrocarter/fox-framework/issues/129) |
 | Deployment (Docker, Compose, Kubernetes/Helm, systemd, LXC) | Templates in `deploy/` running one example service; `shutdown_signal()` drains on SIGTERM | [Deployment](deploy.md) |
 | Serverless (AWS Lambda) | `fox-lambda` crate: API Gateway REST and HTTP APIs and Function URLs through the normal pipeline, SAM template | [AWS Lambda](lambda.md) |
-| Plugins | No | Separate integrations |
+| Plugins | No | Proposed in the [plugin ADR](plugins.md) (#55) |
 | TLS and HTTP/2 | No | Not promised by these milestones |
 | Next.js/Nextra website | Removed; real Fox-rendered bilingual guide/API website | [Build and publication gates](sites.md) |
 
