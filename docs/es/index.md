@@ -23,6 +23,7 @@ experimental, sin afirmación de versión estable.
 - [SSE y WebSockets acotados](realtime.md)
 - [Salas, difusión y presencia sobre sockets](rooms.md)
 - [Salud: liveness y readiness](health.md)
+- [Plugins: trait y registro en el núcleo](plugin-api.md)
 - [Generación configurable de datos IA tipados](ai.md)
 - [Proveedores de modelos: Anthropic, Ollama, GitHub Models y compatibles con OpenAI](models.md)
 - [Agentes: bucles de herramientas acotados sobre cualquier modelo](agents.md)
@@ -61,7 +62,7 @@ Leerla antes de las referencias históricas de diseño siguientes.
 - [Migración y compatibilidad](migration.md)
 - [Roadmap y milestones de GitHub](roadmap.md)
 - [ADR: estructura de crates de adaptadores (H8–H12)](adapters.md)
-- [ADR (aceptado): sistema de plugins](plugins.md)
+- [ADR (aceptado, fase 1 implementada): sistema de plugins](plugins.md)
 
 ## Estados de lectura
 

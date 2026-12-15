@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
+  phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,
+  `StartContext`, `ShutdownContext` and the typed `PluginError`, plus
+  `App::plugin`. Plugins register routes, middleware, health checks, one
+  telemetry hook and typed services (`Request::service`,
+  `StartContext::service`). Dependencies must be registered first;
+  duplicates, unknown dependencies and self-cycles are registration errors.
+  `App::bind` starts plugins in order with per-plugin timeouts and rolls back
+  on failure; `Server::serve_until` shuts them down in reverse after the
+  drain, within the same deadline. `Dispatcher` gains `start`, `shutdown` and
+  `plugins` and answers `503` while plugins are not running.
+  `App::plugins()` returns a serializable `PluginSnapshot`
+  (`format_version: 1`) with each plugin's version, dependencies, state and
+  contributions, never config values.
 - HTML parsing moves to html5ever 0.40. The parser now pauses at
   `<meta charset>`; Fox keeps feeding it, so documents with that tag keep all
   of their content.

@@ -104,6 +104,12 @@ impl Server {
     /// upgrade tasks are logged without stopping other connections. Every task
     /// is drained until the shutdown deadline; the first task failure is then
     /// returned, and an exceeded deadline returns `TimedOut`.
+    ///
+    /// With the `plugins` feature, plugins are shut down in reverse start
+    /// order once connections have drained, within what is left of the same
+    /// deadline. A plugin shutdown that times out or panics returns
+    /// `TimedOut` wrapping a [`PluginError`](crate::plugins::PluginError),
+    /// unless the connection drain already failed.
     pub async fn serve_until<F: Future<Output = ()>>(self, shutdown: F) -> io::Result<()> {
         let slots = Arc::new(Semaphore::new(self.app.config.max_connections));
         let (stop, _) = watch::channel(false);
@@ -227,13 +233,24 @@ impl Server {
         while let Ok(upgrade) = upgrades.try_recv() {
             tasks.spawn(upgrade);
         }
-        drain(
+        #[cfg(feature = "plugins")]
+        let deadline = std::time::Instant::now() + self.app.config.shutdown_timeout;
+        let drained = drain(
             &self.app,
             &mut tasks,
             self.app.config.shutdown_timeout,
             first_failure,
         )
-        .await
+        .await;
+        // Plugins stop after connections, so in-flight requests can still use
+        // their services, within what is left of the same deadline.
+        #[cfg(feature = "plugins")]
+        if let Err(error) = self.app.plugins.shutdown(deadline).await {
+            tracing::warn!(%error, "plugin shutdown incomplete");
+            drained?;
+            return Err(io::Error::new(io::ErrorKind::TimedOut, error));
+        }
+        drained
     }
 }
 
@@ -365,7 +382,7 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for WriteDeadline<T> {
 }
 
 /// Converts a panic while polling the wrapped future into `Err(())`.
-struct CatchPanic<F>(Pin<Box<F>>);
+pub(crate) struct CatchPanic<F>(pub(crate) Pin<Box<F>>);
 
 impl<F: Future> Future for CatchPanic<F> {
     type Output = Result<F::Output, ()>;

@@ -42,7 +42,7 @@ actualizaciones npm históricas.
 | Eventos (bus, outbox, brokers) | Crate `fox-events`: bus tipado con reintentos y dead letters, outbox transaccional sobre `fox-sql`, Redis Streams, NATS JetStream | [Eventos](events.md) (NATS: [#129](https://github.com/lnavarrocarter/fox-framework/issues/129)) |
 | Despliegue (Docker, Compose, Kubernetes/Helm, systemd, LXC) | Plantillas en `deploy/` que ejecutan un servicio de ejemplo; `shutdown_signal()` drena con SIGTERM | [Despliegue](deploy.md) |
 | Serverless (AWS Lambda) | Crate `fox-lambda`: APIs REST y HTTP de API Gateway y Function URLs por el pipeline normal, plantilla SAM | [AWS Lambda](lambda.md) |
-| Plugins | No | Diseño aceptado en el [ADR de plugins](plugins.md); implementación en #137 y #138 |
+| Plugins | Opcional `plugins`: trait `Plugin`, arranque/apagado ordenados, servicios tipados y un snapshot inspeccionable | [Plugins](plugin-api.md), [ADR](plugins.md); envoltorios de crates en [#138](https://github.com/lnavarrocarter/fox-framework/issues/138) |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
 | Sitio Next.js/Nextra | Retirado; guías/API bilingües renderizadas con Fox | [Build y publicación](sites.md) |
 

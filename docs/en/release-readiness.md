@@ -14,7 +14,7 @@ Still open and owner-gated for H7:
 evidence), [#86](https://github.com/lnavarrocarter/fox-framework/issues/86)
 (release gates) and [#56](https://github.com/lnavarrocarter/fox-framework/issues/56)
 (the stable release). Plugins ([#55](https://github.com/lnavarrocarter/fox-framework/issues/55))
-remain deferred. NATS ([#129](https://github.com/lnavarrocarter/fox-framework/issues/129)) is not part of 2.0.0-beta.1; it landed on `main` after the beta (see [events](events.md#nats-jetstream)).
+are not part of 2.0.0-beta.1; the core trait ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137)) landed on `main` after the beta (see [plugins](plugin-api.md)). NATS ([#129](https://github.com/lnavarrocarter/fox-framework/issues/129)) is not part of 2.0.0-beta.1; it landed on `main` after the beta (see [events](events.md#nats-jetstream)).
 
 ## Supported and deferred boundaries
 

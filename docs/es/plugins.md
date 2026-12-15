@@ -3,9 +3,10 @@
 [Guía](index.md) | [English](../en/plugins.md)
 
 **Estado:** aceptado por el propietario el 2026-12-15 ([#55](https://github.com/lnavarrocarter/fox-framework/issues/55)).
-Nada de esta página está implementado. Describe una dirección y el trabajo
-para llegar a ella; la [matriz de migración](migration.md) sigue listando los
-plugins como no portados.
+La fase 1 ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137))
+está implementada tras la feature `plugins`; ver la [guía de plugins](plugin-api.md),
+que también indica dónde la implementación difiere de la API propuesta aquí.
+Las fases 2 y 3 no están implementadas.
 
 ## Contexto
 
