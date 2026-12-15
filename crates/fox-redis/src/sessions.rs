@@ -1,14 +1,10 @@
 //! A [`SessionStore`] for the core `auth` feature over Redis, so several
 //! instances share sessions while users and content stay in SQLite.
 
-use crate::{Redis, RedisError, record};
+use crate::{Redis, RedisError, TARGET, record};
 use fox_framework::auth::{AuthError, SessionFuture, SessionRecord, SessionStore, TokenDigest};
 use redis::Script;
-use std::{
-    fmt::Write as _,
-    sync::LazyLock,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{fmt::Write as _, sync::LazyLock, time::Duration};
 use tracing::Instrument;
 
 /// Default bound on live sessions per user; see
@@ -18,35 +14,64 @@ pub const DEFAULT_SESSIONS_PER_USER: usize = 64;
 /// Largest accepted [`RedisSessionStore::max_sessions_per_user`].
 pub const MAX_SESSIONS_PER_USER: usize = 10_000;
 
-// Values are `<csrf digest hex>|<user id>`, with an empty user id for a
-// pending challenge. Every key name is a hex SHA-256 digest or a user id;
-// raw tokens never reach Redis. The client passes the current time: scripts
-// that call `TIME` before writing need Redis 5 or later, and index scores
-// only order and prune entries (expiry itself is each key's `PX`).
+/// How long a promoted session lives until the client confirms it with its
+/// full TTL. A promotion whose reply is lost (and whose cleanup fails too)
+/// leaves at most this much behind.
+pub const PROVISIONAL_TTL: Duration = Duration::from_secs(30);
 
-/// KEYS: pending index, challenge key.
-/// ARGV: csrf hex, ttl ms, max pending, token hex, token key base, now ms.
-const INSERT_CHALLENGE: &str = r#"
-local now = tonumber(ARGV[6])
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', now)
-local max = tonumber(ARGV[3])
-local count = redis.call('ZCARD', KEYS[1])
-if count >= max then
-  local evicted = redis.call('ZPOPMIN', KEYS[1], count - max + 1)
-  for i = 1, #evicted, 2 do
-    redis.call('DEL', ARGV[5] .. evicted[i])
+// Values are `<csrf digest hex>|` for a pending challenge and
+// `<csrf digest hex>|<user id>|<epoch>` for a session. Every key name is a
+// hex SHA-256 digest, a user id, `pending` or `seq`; raw tokens never reach
+// Redis.
+//
+// No script reads a clock. Index scores come from the `seq` counter, so they
+// only order entries; the indexes expire relative to the server (`PEXPIRE`
+// to at least the longest TTL they hold) and drop members whose key no longer
+// exists instead of comparing times. Every live session or challenge key is
+// in its index until the key itself is deleted, so revocation never misses
+// one, and expired members (always the oldest, as every member of an index
+// has the same TTL) are what eviction removes first.
+
+/// Shared helpers, prepended to the scripts that index.
+const PRELUDE: &str = r#"
+local function prune(index, base)
+  for _, member in ipairs(redis.call('ZRANGE', index, 0, 7)) do
+    if redis.call('EXISTS', base .. member) == 0 then
+      redis.call('ZREM', index, member)
+    end
   end
 end
+local function cap(index, base, max)
+  local count = redis.call('ZCARD', index)
+  if count >= max then
+    local evicted = redis.call('ZPOPMIN', index, count - max + 1)
+    for i = 1, #evicted, 2 do
+      redis.call('DEL', base .. evicted[i])
+    end
+  end
+end
+local function extend(index, ttl)
+  if redis.call('PTTL', index) < ttl then
+    redis.call('PEXPIRE', index, ttl)
+  end
+end
+"#;
+
+/// KEYS: pending index, challenge key, sequence.
+/// ARGV: csrf hex, ttl ms, max pending, token hex, token key base.
+const INSERT_CHALLENGE: &str = r#"
+prune(KEYS[1], ARGV[5])
+cap(KEYS[1], ARGV[5], tonumber(ARGV[3]))
 local ttl = tonumber(ARGV[2])
 redis.call('SET', KEYS[2], ARGV[1] .. '|', 'PX', ttl)
-redis.call('ZADD', KEYS[1], now + ttl, ARGV[4])
-redis.call('PEXPIRE', KEYS[1], ttl)
+redis.call('ZADD', KEYS[1], redis.call('INCR', KEYS[3]), ARGV[4])
+extend(KEYS[1], ttl)
 return 1
 "#;
 
-/// KEYS: challenge key, session key, pending index, user index.
-/// ARGV: expected csrf hex, session value, ttl ms, challenge hex,
-/// session hex, max per user, token key base, now ms.
+/// KEYS: challenge key, session key, pending index, user index, sequence.
+/// ARGV: expected csrf hex, session value, session ttl ms, challenge hex,
+/// session hex, max per user, token key base, provisional ttl ms.
 const PROMOTE: &str = r#"
 local value = redis.call('GET', KEYS[1])
 if not value or value ~= ARGV[1] .. '|' then
@@ -54,21 +79,11 @@ if not value or value ~= ARGV[1] .. '|' then
 end
 redis.call('DEL', KEYS[1])
 redis.call('ZREM', KEYS[3], ARGV[4])
-local now = tonumber(ARGV[8])
-local ttl = tonumber(ARGV[3])
-redis.call('ZREMRANGEBYSCORE', KEYS[4], '-inf', now)
-local max = tonumber(ARGV[6])
-local count = redis.call('ZCARD', KEYS[4])
-if count >= max then
-  local evicted = redis.call('ZPOPMIN', KEYS[4], count - max + 1)
-  for i = 1, #evicted, 2 do
-    redis.call('DEL', ARGV[7] .. evicted[i])
-  end
-end
-redis.call('SET', KEYS[2], ARGV[2], 'PX', ttl)
-redis.call('ZADD', KEYS[4], now + ttl, ARGV[5])
-local last = redis.call('ZRANGE', KEYS[4], -1, -1, 'WITHSCORES')
-redis.call('PEXPIREAT', KEYS[4], tonumber(last[2]))
+prune(KEYS[4], ARGV[7])
+cap(KEYS[4], ARGV[7], tonumber(ARGV[6]))
+redis.call('SET', KEYS[2], ARGV[2], 'PX', tonumber(ARGV[8]))
+redis.call('ZADD', KEYS[4], redis.call('INCR', KEYS[5]), ARGV[5])
+extend(KEYS[4], tonumber(ARGV[3]))
 return 1
 "#;
 
@@ -78,7 +93,7 @@ local value = redis.call('GET', KEYS[1])
 redis.call('DEL', KEYS[1])
 redis.call('ZREM', KEYS[2], ARGV[1])
 if value then
-  local user = string.match(value, '|(%-?%d+)$')
+  local user = string.match(value, '^[^|]*|(%-?%d+)|')
   if user then
     redis.call('ZREM', ARGV[2] .. user, ARGV[1])
   end
@@ -98,8 +113,8 @@ return #members
 
 static SCRIPTS: LazyLock<[Script; 4]> = LazyLock::new(|| {
     [
-        Script::new(INSERT_CHALLENGE),
-        Script::new(PROMOTE),
+        Script::new(&format!("{PRELUDE}{INSERT_CHALLENGE}")),
+        Script::new(&format!("{PRELUDE}{PROMOTE}")),
         Script::new(REVOKE),
         Script::new(REVOKE_USER),
     ]
@@ -117,11 +132,15 @@ static SCRIPTS: LazyLock<[Script; 4]> = LazyLock::new(|| {
 ///   `AuthLimits::pending_challenges` (oldest evicted first);
 /// - `u:<user id>`: sorted set of a user's sessions, bounded by
 ///   [`max_sessions_per_user`](Self::max_sessions_per_user) (oldest evicted
-///   first) and used by revocation.
+///   first) and used to delete them;
+/// - `seq`: a counter that orders both indexes. No script reads a clock.
 ///
 /// Creating a challenge, promoting it to a session and revoking run as Lua
-/// scripts, so each is atomic. Only revocation and lookups are retried on
-/// transport failures; spans (target `fox::redis`) carry no keys. The
+/// scripts, so each is atomic. A promoted session first lives for
+/// [`PROVISIONAL_TTL`] and gets its full TTL once the client confirms it, so a
+/// promotion whose reply is lost cannot leave a long-lived orphan. Only
+/// revocation, confirmation and lookups are retried on transport failures;
+/// spans (target `fox::redis`) carry no keys. The
 /// scripts touch keys they derive from their arguments, so the store needs a
 /// single Redis primary (standalone or Sentinel), not Redis Cluster.
 ///
@@ -187,6 +206,10 @@ impl RedisSessionStore {
         format!("{}u:", self.base)
     }
 
+    fn sequence(&self) -> String {
+        format!("{}seq", self.base)
+    }
+
     async fn script(
         &self,
         operation: &'static str,
@@ -243,13 +266,6 @@ fn unhex(text: &str) -> Option<TokenDigest> {
     Some(TokenDigest::from_bytes(bytes))
 }
 
-fn now_ms() -> String {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis())
-        .to_string()
-}
-
 fn millis(ttl: Duration) -> Result<String, AuthError> {
     match ttl.as_millis() {
         0 => Err(AuthError::InvalidInput),
@@ -258,14 +274,20 @@ fn millis(ttl: Duration) -> Result<String, AuthError> {
 }
 
 fn parse(value: &str) -> Option<SessionRecord> {
-    let (csrf, user) = value.split_once('|')?;
+    let (csrf, rest) = value.split_once('|')?;
+    let csrf = unhex(csrf)?;
+    if rest.is_empty() {
+        return Some(SessionRecord {
+            csrf,
+            user_id: None,
+            epoch: 0,
+        });
+    }
+    let (user, epoch) = rest.split_once('|')?;
     Some(SessionRecord {
-        csrf: unhex(csrf)?,
-        user_id: if user.is_empty() {
-            None
-        } else {
-            Some(user.parse().ok()?)
-        },
+        csrf,
+        user_id: Some(user.parse().ok()?),
+        epoch: epoch.parse().ok()?,
     })
 }
 
@@ -278,14 +300,13 @@ impl SessionStore for RedisSessionStore {
         max_pending: usize,
     ) -> SessionFuture<'_, ()> {
         Box::pin(async move {
-            let keys = vec![self.pending(), self.token(&token)];
+            let keys = vec![self.pending(), self.token(&token), self.sequence()];
             let args = vec![
                 hex(&csrf),
                 millis(ttl)?,
                 max_pending.max(1).to_string(),
                 hex(&token),
                 self.tokens(),
-                now_ms(),
             ];
             self.script("SESSION_CHALLENGE", 0, false, keys, args)
                 .await
@@ -319,48 +340,72 @@ impl SessionStore for RedisSessionStore {
     ) -> SessionFuture<'_, ()> {
         Box::pin(async move {
             let user = session.user_id.ok_or(AuthError::InvalidInput)?;
+            let session_key = self.token(&token);
+            let index = format!("{}{user}", self.users());
             let keys = vec![
                 self.token(&challenge),
-                self.token(&token),
+                session_key.clone(),
                 self.pending(),
-                format!("{}{user}", self.users()),
+                index.clone(),
+                self.sequence(),
             ];
+            let full = millis(ttl)?;
             let args = vec![
                 hex(&csrf),
-                format!("{}|{user}", hex(&session.csrf)),
-                millis(ttl)?,
+                format!("{}|{user}|{}", hex(&session.csrf), session.epoch),
+                full.clone(),
                 hex(&challenge),
                 hex(&token),
                 self.max_per_user.to_string(),
                 self.tokens(),
-                now_ms(),
+                millis(PROVISIONAL_TTL.min(ttl))?,
             ];
-            match self.script("SESSION_PROMOTE", 1, false, keys, args).await {
-                Ok(1) => Ok(()),
-                Ok(_) => Err(AuthError::Forbidden),
-                Err(error) => {
-                    // The script is not retried, but it may still have run
-                    // (for example a timeout after Redis received it). Redis
-                    // runs commands on one connection in order, so deleting
-                    // the new session now leaves no orphan behind. Plain
-                    // commands, so a cold script cache cannot drop it.
-                    let session_key = self.token(&token);
-                    let index = format!("{}{user}", self.users());
-                    let _: Result<i64, _> = self
-                        .redis
-                        .run("DEL", true, redis::cmd("DEL").arg(&session_key))
-                        .await;
-                    let _: Result<i64, _> = self
+            let outcome = match self.script("SESSION_PROMOTE", 1, false, keys, args).await {
+                Ok(1) => {
+                    // Confirm: the full TTL. Idempotent, so it is retried.
+                    let confirmed: Result<i64, _> = self
                         .redis
                         .run(
-                            "ZREM",
+                            "SESSION_CONFIRM",
                             true,
-                            redis::cmd("ZREM").arg(&index).arg(hex(&token)),
+                            redis::cmd("PEXPIRE").arg(&session_key).arg(&full),
                         )
                         .await;
-                    Err(error)
+                    match confirmed {
+                        Ok(1) => return Ok(()),
+                        // Evicted by a concurrent sign-in of the same user.
+                        Ok(_) => Err(AuthError::Internal),
+                        Err(error) => Err(auth_error(error)),
+                    }
                 }
+                Ok(_) => return Err(AuthError::Forbidden),
+                Err(error) => Err(error),
+            };
+            // The promotion may still have run (for example a timeout after
+            // Redis received it). Redis runs commands on one connection in
+            // order, so deleting the new session now leaves no orphan; plain
+            // commands, so a cold script cache cannot drop the cleanup. If it
+            // fails too, the provisional TTL ends the orphan soon. A session
+            // the promotion evicted to respect the per-user bound stays gone.
+            let deleted: Result<i64, _> = self
+                .redis
+                .run("DEL", true, redis::cmd("DEL").arg(&session_key))
+                .await;
+            let unindexed: Result<i64, _> = self
+                .redis
+                .run(
+                    "ZREM",
+                    true,
+                    redis::cmd("ZREM").arg(&index).arg(hex(&token)),
+                )
+                .await;
+            if deleted.is_err() || unindexed.is_err() {
+                tracing::warn!(
+                    target: TARGET,
+                    "cleanup after a failed session promotion failed; the provisional TTL ends it"
+                );
             }
+            outcome
         })
     }
 
@@ -393,29 +438,31 @@ mod tests {
     fn values_round_trip_and_reject_garbage() {
         let digest = TokenDigest::from_bytes([0xab; 32]);
         assert_eq!(unhex(&hex(&digest)), Some(digest));
-        let record = parse(&format!("{}|42", hex(&digest))).unwrap();
-        assert_eq!(record.user_id, Some(42));
-        assert_eq!(parse(&format!("{}|", hex(&digest))).unwrap().user_id, None);
-        assert!(parse("zz|1").is_none());
+        let record = parse(&format!("{}|42|7", hex(&digest))).unwrap();
+        assert_eq!((record.user_id, record.epoch), (Some(42), 7));
+        let challenge = parse(&format!("{}|", hex(&digest))).unwrap();
+        assert_eq!(challenge.user_id, None);
+        assert!(parse(&format!("{}|42", hex(&digest))).is_none());
+        assert!(parse("zz|1|0").is_none());
         assert!(parse(&hex(&digest)).is_none());
         assert!(millis(Duration::ZERO).is_err());
     }
 
     #[test]
-    fn scripts_bound_their_indexes() {
-        assert!(INSERT_CHALLENGE.contains("ZPOPMIN"));
-        assert!(PROMOTE.contains("ZPOPMIN"));
-        assert!(PROMOTE.contains("PEXPIREAT"));
-        assert!(REVOKE_USER.contains("redis.call('DEL', KEYS[1])"));
-    }
-
-    #[test]
-    fn scripts_take_the_time_from_the_client() {
-        // `TIME` followed by writes is refused before Redis 5.
-        for script in [INSERT_CHALLENGE, PROMOTE, REVOKE, REVOKE_USER] {
+    fn scripts_never_read_a_clock_and_bound_their_indexes() {
+        for script in [PRELUDE, INSERT_CHALLENGE, PROMOTE, REVOKE, REVOKE_USER] {
             assert!(!script.contains("'TIME'"));
+            assert!(!script.contains("PEXPIREAT"));
+            assert!(!script.contains("ZREMRANGEBYSCORE"));
         }
-        assert!(INSERT_CHALLENGE.contains("tonumber(ARGV[6])"));
-        assert!(PROMOTE.contains("tonumber(ARGV[8])"));
+        for script in [INSERT_CHALLENGE, PROMOTE] {
+            assert!(script.contains("cap("));
+            assert!(script.contains("prune("));
+            assert!(script.contains("'INCR'"));
+        }
+        assert!(PRELUDE.contains("'EXISTS'"));
+        // The session starts provisional; the client confirms the full TTL.
+        assert!(PROMOTE.contains("'PX', tonumber(ARGV[8])"));
+        assert!(REVOKE_USER.contains("redis.call('DEL', KEYS[1])"));
     }
 }

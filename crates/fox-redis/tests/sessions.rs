@@ -6,7 +6,7 @@
 mod conformance;
 
 use fox_framework::auth::{AuthError, SessionRecord, SessionStore, TokenDigest};
-use fox_redis::{Redis, RedisConfig, RedisSessionStore};
+use fox_redis::{PROVISIONAL_TTL, Redis, RedisConfig, RedisSessionStore};
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -108,6 +108,7 @@ fn session(user: i64) -> SessionRecord {
     SessionRecord {
         csrf: digest(200),
         user_id: Some(user),
+        epoch: 0,
     }
 }
 
@@ -173,7 +174,7 @@ async fn per_user_sessions_are_bounded_and_keys_hold_no_raw_tokens() {
             .strip_prefix("t:")
             .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(
-            rest == "pending" || rest == "u:7" || digest,
+            rest == "pending" || rest == "seq" || rest == "u:7" || digest,
             "unexpected key {key}"
         );
     }
@@ -181,5 +182,101 @@ async fn per_user_sessions_are_bounded_and_keys_hold_no_raw_tokens() {
     assert_eq!(store.get(digest(13)).await.unwrap(), None);
     store.revoke(digest(4)).await.unwrap();
     let left = keys(&mut connection, &prefix).await;
-    assert!(left.is_empty(), "revocation left {left:?}");
+    // Only the ordering counter remains.
+    assert_eq!(
+        left,
+        vec![format!("{namespace}seq")],
+        "revocation left {left:?}"
+    );
+}
+
+async fn raw() -> redis::aio::MultiplexedConnection {
+    redis::Client::open(url())
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_confirmed_session_gets_its_full_ttl() {
+    if !enabled() {
+        return;
+    }
+    let redis = redis().await;
+    let prefix = redis.config().key_prefix.clone();
+    let store = RedisSessionStore::new(redis, "auth").unwrap();
+    let ttl = Duration::from_secs(3600);
+    store
+        .insert_challenge(digest(1), digest(100), ttl, 10)
+        .await
+        .unwrap();
+    store
+        .promote(digest(1), digest(100), session(5), digest(11), ttl)
+        .await
+        .unwrap();
+    let mut connection = raw().await;
+    let hex: String = digest(11)
+        .as_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let remaining: i64 = redis::cmd("PTTL")
+        .arg(format!("{prefix}s:auth:t:{hex}"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    let provisional = i64::try_from(PROVISIONAL_TTL.as_millis()).unwrap();
+    assert!(remaining > provisional, "PTTL {remaining} ms");
+    // The index lives at least as long as its longest member, server-side.
+    let index: i64 = redis::cmd("PTTL")
+        .arg(format!("{prefix}s:auth:u:5"))
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert!(index > provisional, "index PTTL {index} ms");
+}
+
+#[tokio::test]
+async fn expired_challenges_are_pruned_by_existence_and_live_ones_stay_indexed() {
+    if !enabled() {
+        return;
+    }
+    let redis = redis().await;
+    let prefix = redis.config().key_prefix.clone();
+    let store = RedisSessionStore::new(redis, "auth").unwrap();
+    for n in 1..=5 {
+        store
+            .insert_challenge(digest(n), digest(100), Duration::from_millis(50), 3)
+            .await
+            .unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let ttl = Duration::from_secs(60);
+    for n in 10..=12 {
+        store
+            .insert_challenge(digest(n), digest(100), ttl, 3)
+            .await
+            .unwrap();
+    }
+    let mut connection = raw().await;
+    let pending = format!("{prefix}s:auth:pending");
+    let count: usize = redis::cmd("ZCARD")
+        .arg(&pending)
+        .query_async(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(count, 3, "expired members went first");
+    for n in 10..=12 {
+        assert!(store.get(digest(n)).await.unwrap().is_some(), "live {n}");
+    }
+    // At the bound, the oldest live challenge is evicted with its key.
+    store
+        .insert_challenge(digest(13), digest(100), ttl, 3)
+        .await
+        .unwrap();
+    assert_eq!(store.get(digest(10)).await.unwrap(), None);
+    for n in 11..=13 {
+        assert!(store.get(digest(n)).await.unwrap().is_some(), "live {n}");
+    }
 }
