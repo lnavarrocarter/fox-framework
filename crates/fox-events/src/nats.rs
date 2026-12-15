@@ -775,8 +775,8 @@ enum Mode {
     /// The bus closed or shutdown was asked: hand envelopes back (nak, or
     /// dead-letter and term on the last delivery) and acknowledge that.
     HandBack,
-    /// An acknowledgement failed: settle like `HandBack` without
-    /// acknowledging; the server redelivers after `ack_wait`.
+    /// An acknowledgement failed: leave the rest of the batch untouched
+    /// for the server to redeliver after `ack_wait`.
     Detached,
 }
 
@@ -825,6 +825,53 @@ async fn progress(waiting: &[jetstream::Message], timeout: Duration) {
     let sent = tokio::time::timeout(timeout, all).await;
     if !sent.is_ok_and(|outcomes| outcomes.iter().all(Result::is_ok)) {
         tracing::warn!(target: TARGET, "NATS progress acknowledgement failed");
+    }
+}
+
+/// Progress acknowledgements for a batch, sent from a task that lives as
+/// long as the batch: a fan-out is never cut short because an envelope
+/// finished, and the task stops when the batch is dropped.
+struct KeepAlive {
+    next: Arc<std::sync::atomic::AtomicUsize>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl KeepAlive {
+    /// Every `period`, call `send(items, first unsettled index)` and wait
+    /// for it before the next tick.
+    fn start<M, F, Fut>(items: Arc<Vec<M>>, period: Duration, send: F) -> Self
+    where
+        M: Send + Sync + 'static,
+        F: Fn(Arc<Vec<M>>, usize) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send,
+    {
+        let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let from = next.clone();
+        let task = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                let start = from.load(std::sync::atomic::Ordering::SeqCst);
+                if start >= items.len() {
+                    return;
+                }
+                send(items.clone(), start).await;
+            }
+        });
+        Self { next, task }
+    }
+
+    /// Items up to `index` need no more progress.
+    fn settled_through(&self, index: usize) {
+        self.next
+            .store(index + 1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Drop for KeepAlive {
+    fn drop(&mut self) {
+        self.task.abort();
     }
 }
 
@@ -880,24 +927,31 @@ impl JetStreamConsumer {
     ) -> Result<Self, EventError> {
         config.validate()?;
         let stream = nats
-            .jetstream
-            .get_stream(&config.stream)
-            .await
-            .map_err(backend)?;
-        let consumer: PullConsumer = stream
-            .get_or_create_consumer(
-                &config.durable,
-                pull::Config {
-                    durable_name: Some(config.durable.clone()),
-                    ack_policy: AckPolicy::Explicit,
-                    ack_wait: config.ack_wait,
-                    max_deliver: i64::from(config.max_deliver),
-                    filter_subject: config.filter_subject.clone().unwrap_or_default(),
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(backend)?;
+            .bounded(async {
+                nats.jetstream
+                    .get_stream(&config.stream)
+                    .await
+                    .map_err(backend)
+            })
+            .await?;
+        let consumer: PullConsumer = nats
+            .bounded(async {
+                stream
+                    .get_or_create_consumer(
+                        &config.durable,
+                        pull::Config {
+                            durable_name: Some(config.durable.clone()),
+                            ack_policy: AckPolicy::Explicit,
+                            ack_wait: config.ack_wait,
+                            max_deliver: i64::from(config.max_deliver),
+                            filter_subject: config.filter_subject.clone().unwrap_or_default(),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map_err(backend)
+            })
+            .await?;
         let server = &consumer.cached_info().config;
         if server.ack_policy != AckPolicy::Explicit {
             return Err(EventError::Invalid(
@@ -984,47 +1038,37 @@ impl JetStreamConsumer {
     where
         S: Future<Output = ()> + Unpin,
     {
-        let period = (self.ack_wait / 3).max(Duration::from_millis(100));
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         // The fetch is not raced with shutdown: what it pulled is settled.
         let mut batch = Vec::new();
         let mut failure = self.fetch(&mut batch).await;
         if failure.is_some() {
             tracing::warn!(target: TARGET, "reading a NATS batch failed; settling what arrived");
         }
+        let batch = Arc::new(batch);
+        let timeout = self.request_timeout;
+        let keep_alive = KeepAlive::start(
+            batch.clone(),
+            (self.ack_wait / 3).max(Duration::from_millis(100)),
+            move |messages, from| async move { progress(&messages[from..], timeout).await },
+        );
         let mut mode = Mode::Deliver;
         let mut shut = false;
         let mut settled = 0;
-        for index in 0..batch.len() {
+        for (index, message) in batch.iter().enumerate() {
+            if mode == Mode::Detached {
+                // Leave the rest to the server, which redelivers it after
+                // ack_wait: no delivery, no dead letters, no acknowledgements.
+                break;
+            }
             if !shut && (&mut *shutdown).now_or_never().is_some() {
                 shut = true;
                 mode = mode.max(Mode::HandBack);
             }
-            let message = &batch[index];
-            let (outcome, closing) = {
-                let settle = self.settle(message, mode == Mode::Deliver);
-                tokio::pin!(settle);
-                // Progress for the unsettled rest goes out alongside, so the
-                // envelope being handled is never starved by it.
-                let keep_alive = async {
-                    loop {
-                        ticker.tick().await;
-                        progress(&batch[index..], self.request_timeout).await;
-                    }
-                };
-                tokio::select! {
-                    settled = &mut settle => settled,
-                    never = keep_alive => match never {},
-                }
-            };
+            let (outcome, closing) = self.settle(message, mode == Mode::Deliver).await;
             if closing {
                 mode = mode.max(Mode::HandBack);
             }
-            if mode == Mode::Detached {
-                continue;
-            }
-            match acknowledge(message, outcome.kind(), self.request_timeout).await {
+            match acknowledge(message, outcome.kind(), timeout).await {
                 Ok(()) => settled += usize::from(outcome.settles()),
                 Err(error) => {
                     tracing::warn!(target: TARGET, "settling a NATS message failed");
@@ -1032,7 +1076,9 @@ impl JetStreamConsumer {
                     failure.get_or_insert(error);
                 }
             }
+            keep_alive.settled_through(index);
         }
+        drop(keep_alive);
         let outcome = match failure {
             Some(error) => Err(error),
             None => Ok(settled),
@@ -1135,12 +1181,14 @@ impl JetStreamConsumer {
     /// - **hand back**, once the bus closes or `shutdown` completes (checked
     ///   between envelopes): do not deliver; nak, or dead-letter and term
     ///   on the last delivery;
-    /// - **detached**, once an acknowledgement fails: do as for hand back
-    ///   but do not acknowledge; the server redelivers after `ack_wait`.
+    /// - **detached**, once an acknowledgement fails: stop. The rest of the
+    ///   batch is neither delivered, dead-lettered nor acknowledged; the
+    ///   server redelivers it after `ack_wait` (a message that was on its
+    ///   last delivery is not redelivered).
     ///
-    /// While an envelope is handled, the unsettled rest get progress
-    /// acknowledgements every third of `ack_wait`; their failures are only
-    /// logged. Every acknowledgement is bounded by `request_timeout` and
+    /// A task that lives as long as the batch sends progress
+    /// acknowledgements for the unsettled messages every third of
+    /// `ack_wait`; their failures are only logged. Every acknowledgement is bounded by `request_timeout` and
     /// the fetch by `max_wait + request_timeout`, so a stalled server
     /// cannot hold shutdown. NATS errors are logged and retried after
     /// `error_backoff`.
@@ -1365,6 +1413,34 @@ mod tests {
             decode(br#"{"id":"","name":"x","version":1,"occurred_at_ms":0,"payload":null}"#)
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn progress_fan_outs_outlive_fast_envelopes() {
+        // Each fan-out takes 150 ms; envelopes settle every 20 ms. A
+        // fan-out tied to one envelope would always be cut short.
+        let finished = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = finished.clone();
+        let keep_alive = KeepAlive::start(
+            Arc::new((0..100).collect::<Vec<u32>>()),
+            Duration::from_millis(100),
+            move |_, _| {
+                let counter = counter.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            },
+        );
+        for index in 0..50 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            keep_alive.settled_through(index);
+        }
+        assert!(finished.load(std::sync::atomic::Ordering::SeqCst) >= 3);
+        // Nothing left to keep alive: the task ends by itself.
+        keep_alive.settled_through(99);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(keep_alive.task.is_finished());
     }
 
     #[test]

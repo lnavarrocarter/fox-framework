@@ -300,10 +300,12 @@ nats.close().await?;
 - Los sobres que llegaron antes de que fallara la lectura de un lote se
   entregan con normalidad y el error se devuelve cuando el lote está
   resuelto. Cada confirmación está acotada por `request_timeout`; si una
-  falla, el resto del lote no se entrega: se devuelve, o va a dead letters
-  en su última entrega, y el servidor reentrega lo no confirmado tras
-  `ack_wait`. `run` se detiene en el siguiente sobre cuando `shutdown`
-  termina, así que un servidor detenido no retiene el cierre.
+  falla, el resto del lote queda intacto (sin entregar, sin dead letters ni
+  confirmaciones) y el servidor lo reentrega tras `ack_wait`. Un mensaje que
+  estaba en su última entrega no se reentrega ni recibe dead letter: el
+  servidor se detiene en su `max_deliver`. `run` se detiene en el siguiente
+  sobre cuando `shutdown` termina, así que un servidor detenido no retiene
+  el cierre.
 - `CorePublisher` publica sobre NATS core y hace flush, sin JetStream,
   dentro de `request_timeout` aunque el servidor se detenga. Es **como
   máximo una vez**: nada se almacena y los suscriptores desconectados

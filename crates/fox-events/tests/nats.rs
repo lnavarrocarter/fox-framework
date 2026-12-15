@@ -453,57 +453,65 @@ impl Event for Blob {
 }
 
 #[tokio::test]
-async fn a_failed_acknowledgement_still_settles_the_rest_of_the_batch() {
+async fn after_a_failed_acknowledgement_the_rest_is_left_to_the_server() {
     let Some((nats, stream, prefix)) = setup("ackfail").await else {
         return;
     };
     publish_orders(&nats, &prefix, &[1, 2, 3]).await;
-    // The consumer gets its own connection, which the first handler closes:
-    // progress and final acknowledgements fail from then on.
+    // The first consumer gets its own connection, which the first handler
+    // closes: its acknowledgement fails.
     let own = Nats::connect(NatsConfig {
         request_timeout: Duration::from_millis(600),
         ..NatsConfig::new([url().unwrap()])
     })
     .await
     .unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
     let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
-    let closer = own.clone();
+    let closer = Arc::new(Mutex::new(Some(own.clone())));
+    let handled = seen.clone();
     bus.subscribe("billing", move |order: OrderPlaced, _| {
-        let closer = closer.clone();
+        let closer = closer.lock().unwrap().take();
+        let handled = handled.clone();
         async move {
-            if order.id == 1 {
+            if let Some(closer) = closer {
                 closer.close().await.unwrap();
-                // Longer than a progress period, so a progress ack fails
-                // while this envelope is still being handled.
-                tokio::time::sleep(Duration::from_millis(500)).await;
             }
+            handled.lock().unwrap().push(order.id);
             Ok(())
         }
     })
     .unwrap();
+    let config = JetStreamConsumerConfig {
+        ack_wait: Duration::from_secs(1),
+        max_deliver: 2,
+        ..fast(&stream, "billing")
+    };
     let dead = Arc::new(MemoryDeadLetters::new(8));
-    let mut consumer = JetStreamConsumer::new(
-        own,
-        bus,
-        dead.clone(),
-        JetStreamConsumerConfig {
-            ack_wait: Duration::from_secs(1),
-            max_deliver: 1,
-            ..fast(&stream, "billing")
-        },
-    )
-    .await
-    .unwrap();
-    assert!(consumer.poll_once().await.is_err());
-    // The envelopes after the failure were on their last delivery: they are
-    // dead-lettered instead of stranded.
-    let mut letters: Vec<String> = dead
-        .take()
-        .into_iter()
-        .map(|letter| format!("{} {}", letter.reason, letter.envelope.payload["id"]))
-        .collect();
-    letters.sort();
-    assert_eq!(letters, ["max_deliver 2", "max_deliver 3"]);
+    let mut first = JetStreamConsumer::new(own, bus.clone(), dead.clone(), config.clone())
+        .await
+        .unwrap();
+    assert!(first.poll_once().await.is_err());
+    // The batch stopped at the first failed acknowledgement (the first or
+    // the second, depending on when the drain takes effect): nothing after
+    // it was delivered or dead-lettered.
+    let first_round = seen.lock().unwrap().len();
+    assert!(first_round < 3, "{:?}", seen.lock().unwrap());
+    assert!(dead.is_empty());
+    // The server redelivers what was not acknowledged after ack_wait.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let mut second = JetStreamConsumer::new(nats.clone(), bus, dead.clone(), config)
+        .await
+        .unwrap();
+    settle(&mut second, 3).await;
+    let mut handled = seen.lock().unwrap().clone();
+    handled.sort_unstable();
+    // Messages handled before the connection went away come back once more
+    // (their acknowledgement never reached the server); the rest once.
+    assert!(handled.len() <= 3 + first_round, "{handled:?}");
+    handled.dedup();
+    assert_eq!(handled, vec![1, 2, 3]);
+    assert!(dead.is_empty());
     nats.close().await.unwrap();
 }
 
@@ -764,6 +772,18 @@ async fn publishing_and_admin_calls_are_bounded_when_the_server_stalls() {
     .await
     .expect("ensure_stream hung while the server stalled");
     assert!(ensured.is_err());
+    let started = tokio::time::timeout(
+        bounded,
+        JetStreamConsumer::new(
+            proxied.clone(),
+            EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(1))).unwrap(),
+            Arc::new(MemoryDeadLetters::new(1)),
+            JetStreamConsumerConfig::new("STALLED", "billing"),
+        ),
+    )
+    .await
+    .expect("JetStreamConsumer::new hung while the server stalled");
+    assert!(started.is_err());
     let closed = tokio::time::timeout(bounded, proxied.close())
         .await
         .expect("close hung while the server stalled");
@@ -859,5 +879,49 @@ async fn ack_wait_must_cover_a_fetch_and_its_deadline() {
         .await
         .unwrap();
     slow.close().await.unwrap();
+    nats.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_detached_batch_writes_no_dead_letters() {
+    let Some((nats, stream, prefix)) = setup("detached").await else {
+        return;
+    };
+    publish_orders(&nats, &prefix, &[1, 2, 3]).await;
+    let own = Nats::connect(NatsConfig {
+        request_timeout: Duration::from_millis(600),
+        ..NatsConfig::new([url().unwrap()])
+    })
+    .await
+    .unwrap();
+    let bus = EventBus::new(BusConfig::default(), Arc::new(MemoryDeadLetters::new(8))).unwrap();
+    let closer = Arc::new(Mutex::new(Some(own.clone())));
+    bus.subscribe("billing", move |_: OrderPlaced, _| {
+        let closer = closer.lock().unwrap().take();
+        async move {
+            if let Some(closer) = closer {
+                closer.close().await.unwrap();
+            }
+            Ok(())
+        }
+    })
+    .unwrap();
+    // Every message is on its last delivery. Once an acknowledgement
+    // fails, the rest is not settled locally: no dead letters that the
+    // server would not know about.
+    let dead = Arc::new(MemoryDeadLetters::new(8));
+    let mut consumer = JetStreamConsumer::new(
+        own,
+        bus,
+        dead.clone(),
+        JetStreamConsumerConfig {
+            max_deliver: 1,
+            ..fast(&stream, "billing")
+        },
+    )
+    .await
+    .unwrap();
+    assert!(consumer.poll_once().await.is_err());
+    assert!(dead.is_empty(), "{:?}", dead.take());
     nats.close().await.unwrap();
 }
