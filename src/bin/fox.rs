@@ -2,17 +2,26 @@
 
 use std::{env, error::Error, fs, path::Path, process::ExitCode};
 
+#[path = "fox/inspect.rs"]
+mod inspect;
+
 const HELP: &str = "Fox Framework CLI
 
 Usage:
   fox new <directory> [--framework-path <directory>]
   fox site <new|build|preview> <path>  (requires the site feature)
+  fox inspect [<directory>] [--json] [--timeout <seconds>] [-- <cargo build arguments>]
   fox --help
   fox --version
 
 Creates a Rust HTTP application without overwriting an existing directory.
 Before the first crates.io release, supply --framework-path pointing to the
 Fox checkout. The generated app listens on FOX_ADDR (default 127.0.0.1:3000).
+
+`fox inspect` builds the app in <directory> (default .), runs it with
+--fox-describe and prints its routes, middleware, plugins, health checks,
+OpenAPI path, features and config schema; --json prints the full JSON.
+The app must call fox_framework::inspect::maybe_describe before binding.
 ";
 
 fn main() -> ExitCode {
@@ -47,6 +56,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         return site_command(args);
         #[cfg(not(feature = "site"))]
         return Err("site commands require cargo run --features site --bin fox -- site ...".into());
+    }
+    if command == "inspect" {
+        return inspect::command(args);
     }
     if command != "new" {
         return Err(format!("unknown command {:?}\n{HELP}", command).into());

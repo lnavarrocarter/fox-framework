@@ -34,7 +34,8 @@
         {"guide": "health.md", "status": "available", "description": "Liveness and readiness endpoints with structured reports"},
         {"guide": "resilience.md", "status": "available", "description": "Timeouts, retries, circuit breakers and bulkheads for outgoing calls"},
         {"guide": "telemetry.md", "status": "available", "description": "Request span conventions and the OpenTelemetry exporter"},
-        {"guide": "plugin-api.md", "status": "experimental", "description": "Plugins behind the `plugins` feature: ordered start and shutdown, typed services and an inspectable snapshot"}
+        {"guide": "plugin-api.md", "status": "experimental", "description": "Plugins behind the `plugins` feature: ordered start and shutdown, typed services and an inspectable snapshot"},
+        {"guide": "inspect.md", "status": "experimental", "description": "`fox inspect --json`: routes, middleware, plugins, health checks, OpenAPI path, features and config schema as versioned JSON, without values or secrets"}
       ]
     },
     {

@@ -20,6 +20,21 @@ Ctrl-C or SIGTERM drains open connections before the process exits.
 
 A change is done when build, tests, fmt and clippy pass, not when it compiles.
 
+## Inspect the app
+
+```sh
+fox inspect          # short summary
+fox inspect --json   # routes, middleware, plugins, health checks, OpenAPI path,
+                     # features and config schema, as versioned JSON
+```
+
+`fox inspect` builds the app and runs it with `--fox-describe`. `src/main.rs`
+answers through `fox_framework::inspect::maybe_describe(&app)`, which prints
+the description and returns before `bind`; keep that call after the last
+route is added and before anything connects or binds. The output never
+contains config values or secrets. Read it before changing routes, and check
+it again after.
+
 ## Where things live
 
 - `src/main.rs`: configuration, middleware and routes. A route is

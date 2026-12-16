@@ -70,7 +70,10 @@ Las reglas de negocio siguen siendo código host. No se puede seleccionar
 
 `JsonApi::document(title, version)` es determinista y no publica ninguna URL.
 `JsonApi::mount(app)` monta operaciones y rechaza conflictos.
-El documento se publica con una ruta ordinaria explícita, como en el ejemplo.
+El documento se publica con una ruta ordinaria explícita, como en el ejemplo,
+o con `JsonApi::mount_with_openapi(app, path, title, version)`, que monta las
+operaciones y sirve el documento en `GET path`; [`fox inspect`](inspect.md)
+informa entonces esa ruta.
 Las rutas no registradas no se anuncian.
 
 Se rechazan IDs duplicados, métodos/status no soportados, rutas ambiguas y

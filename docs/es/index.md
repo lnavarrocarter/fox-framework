@@ -24,6 +24,7 @@ experimental, sin afirmación de versión estable.
 - [Salas, difusión y presencia sobre sockets](rooms.md)
 - [Salud: liveness y readiness](health.md)
 - [Plugins: trait y registro en el núcleo](plugin-api.md)
+- [Inspect: la app como estructura (`fox inspect --json`)](inspect.md)
 - [Generación configurable de datos IA tipados](ai.md)
 - [Proveedores de modelos: Anthropic, Ollama, GitHub Models y compatibles con OpenAI](models.md)
 - [Agentes: bucles de herramientas acotados sobre cualquier modelo](agents.md)

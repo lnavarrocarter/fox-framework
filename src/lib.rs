@@ -15,6 +15,8 @@ mod error;
 #[cfg(feature = "health")]
 pub mod health;
 #[cfg(feature = "server")]
+pub mod inspect;
+#[cfg(feature = "server")]
 pub mod middleware;
 #[cfg(feature = "models")]
 pub mod models;

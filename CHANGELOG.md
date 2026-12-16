@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- New `fox inspect [--json]` ([#144](https://github.com/lnavarrocarter/fox-framework/issues/144),
+  experimental): describes an app as versioned JSON (`format_version: 1`,
+  schema in `docs/contracts/app-description-v1.schema.json`): routes (sorted,
+  with name, OpenAPI flag and owning plugin), middleware in order, the plugin
+  snapshot, health checks and endpoints, the OpenAPI path, telemetry, enabled
+  features and the static schema of `ServerConfig`/`HealthConfig`, never
+  config values or secrets. The library side is the pure `App::describe()`
+  in the new `inspect` module; apps opt in with
+  `inspect::maybe_describe(&app)`, which answers the `--fox-describe`
+  argument before `bind`. `fox inspect` builds the project, runs its binary
+  with that argument under a timeout, and fails with a hint, without running
+  anything, when the app does not call `maybe_describe`. `fox new` projects
+  and their `AGENTS.md` opt in. New `JsonApi::mount_with_openapi` mounts
+  operations and serves their OpenAPI document at a path.
 - New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
   phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,
   `StartContext`, `ShutdownContext` and the typed `PluginError`, plus

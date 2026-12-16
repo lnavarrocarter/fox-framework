@@ -48,6 +48,7 @@ fn generated_project_compiles_and_existing_directories_are_not_overwritten() {
     );
     let main = fs::read_to_string(Path::new(project).join("src/main.rs")).unwrap();
     assert!(main.contains("FoxFactory"));
+    assert!(main.contains("fox_framework::inspect::maybe_describe(&app)"));
     // Coding agents get build/test commands, layout, conventions and docs.
     let agents = fs::read_to_string(Path::new(project).join("AGENTS.md")).unwrap();
     assert_eq!(agents, include_str!("../src/scaffold/AGENTS.md"));
@@ -57,6 +58,7 @@ fn generated_project_compiles_and_existing_directories_are_not_overwritten() {
         "FOX_ADDR",
         "/llms.txt",
         "/llms-full.txt",
+        "fox inspect",
     ] {
         assert!(agents.contains(expected), "AGENTS.md lacks {expected}");
     }
@@ -109,4 +111,107 @@ fn invalid_arguments_fail_without_creating_a_project() {
             .unwrap()
             .contains(env!("CARGO_PKG_VERSION"))
     );
+}
+
+#[test]
+fn inspect_describes_a_generated_project_as_schema_valid_json() {
+    let temp = Temp::new();
+    let project = temp.0.join("inspect-fox");
+    let framework = env!("CARGO_MANIFEST_DIR");
+    let created = cli(&[
+        "new",
+        project.to_str().unwrap(),
+        "--framework-path",
+        framework,
+    ]);
+    assert!(created.status.success());
+    fs::copy(
+        Path::new(framework).join("Cargo.lock"),
+        project.join("Cargo.lock"),
+    )
+    .unwrap();
+    let target = Path::new(framework).join("target/scaffold-check");
+    let inspect = |json: bool| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fox"));
+        command.arg("inspect").arg(&project);
+        if json {
+            command.arg("--json");
+        }
+        // Offline, reusing the scaffold build, with the cargo running this test.
+        let output = command
+            .args(["--timeout", "120", "--", "--offline", "--target-dir"])
+            .arg(&target)
+            .env("CARGO", env!("CARGO"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let description: serde_json::Value = serde_json::from_str(&inspect(true)).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../docs/contracts/app-description-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<_> = validator
+        .iter_errors(&description)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    assert_eq!(description["format_version"], 1);
+    let routes: Vec<_> = description["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|route| {
+            format!(
+                "{} {}",
+                route["method"].as_str().unwrap(),
+                route["path"].as_str().unwrap()
+            )
+        })
+        .collect();
+    assert_eq!(routes, ["GET /", "GET /health", "GET /hello/:name"]);
+    assert_eq!(
+        description["middleware"][1]["name"],
+        "fox_framework::middleware::security_headers"
+    );
+    assert_eq!(description["features"], serde_json::json!(["server"]));
+    let summary = inspect(false);
+    assert!(summary.contains("Routes (3):"), "{summary}");
+    assert!(summary.contains("GET     /hello/:name"), "{summary}");
+    assert!(summary.contains("OpenAPI: none"), "{summary}");
+}
+
+#[test]
+fn inspect_explains_how_to_opt_in_without_starting_the_app() {
+    let temp = Temp::new();
+    fs::write(
+        temp.0.join("Cargo.toml"),
+        "[package]\nname = \"plain\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::create_dir(temp.0.join("src")).unwrap();
+    fs::write(temp.0.join("src/main.rs"), "fn main() {}\n").unwrap();
+    let output = cli(&["inspect", temp.0.to_str().unwrap(), "--json"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("fox_framework::inspect::maybe_describe(&app)"),
+        "{stderr}"
+    );
+    // Nothing was built: the pre-check fails before cargo runs.
+    assert!(!temp.0.join("target").exists());
+    let missing = cli(&["inspect", temp.0.join("nowhere").to_str().unwrap()]);
+    assert!(
+        String::from_utf8(missing.stderr)
+            .unwrap()
+            .contains("has no Cargo.toml")
+    );
+    assert!(!cli(&["inspect", "--yaml"]).status.success());
 }

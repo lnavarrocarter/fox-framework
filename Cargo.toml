@@ -129,3 +129,7 @@ required-features = ["server"]
 [[test]]
 name = "plugins"
 required-features = ["plugins"]
+
+[[test]]
+name = "inspect"
+required-features = ["health", "plugins"]
