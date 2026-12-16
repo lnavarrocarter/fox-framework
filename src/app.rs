@@ -79,6 +79,8 @@ impl FoxFactory {
             #[cfg(feature = "health")]
             health: None,
             telemetry: Arc::new(crate::telemetry::Conventions),
+            #[cfg(feature = "plugins")]
+            plugins: Default::default(),
         })
     }
 }
@@ -92,6 +94,8 @@ pub struct App {
     #[cfg(feature = "health")]
     pub(crate) health: Option<Arc<crate::health::HealthState>>,
     pub(crate) telemetry: Arc<dyn crate::telemetry::Telemetry>,
+    #[cfg(feature = "plugins")]
+    pub(crate) plugins: crate::plugins::Registry,
 }
 
 impl App {
@@ -114,8 +118,16 @@ impl App {
         mut self,
         check: impl crate::health::HealthCheck,
     ) -> Result<Self, ConfigError> {
-        self.health_state().add(Arc::new(check))?;
+        self.add_health_check(check)?;
         Ok(self)
+    }
+
+    #[cfg(feature = "health")]
+    pub(crate) fn add_health_check(
+        &mut self,
+        check: impl crate::health::HealthCheck,
+    ) -> Result<(), ConfigError> {
+        self.health_state().add(Arc::new(check))
     }
 
     /// Mount the liveness and readiness endpoints described by `config`.
@@ -147,10 +159,15 @@ impl App {
     }
 
     /// Install a request telemetry hook such as `fox_otel`'s; replaces the
-    /// default [`crate::telemetry::Conventions`]. Handlers always run inside
-    /// the conventional `http.request` span.
+    /// default [`crate::telemetry::Conventions`] and any hook installed by a
+    /// plugin, whether that plugin was registered before or after this call.
+    /// Handlers always run inside the conventional `http.request` span.
     pub fn telemetry(mut self, telemetry: impl crate::telemetry::Telemetry) -> Self {
         self.telemetry = Arc::new(telemetry);
+        #[cfg(feature = "plugins")]
+        {
+            self.plugins.app_telemetry = true;
+        }
         self
     }
 
@@ -169,9 +186,22 @@ impl App {
         F: Fn(Request) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response, HttpError>> + Send + 'static,
     {
-        let handler: Handler = Arc::new(move |request| Box::pin(handler(request)));
-        router::register(&mut self.routes, Route::new(method, path, handler)?)?;
+        self.add_route(method, path, handler)?;
         Ok(self)
+    }
+
+    pub(crate) fn add_route<F, Fut>(
+        &mut self,
+        method: Method,
+        path: &str,
+        handler: F,
+    ) -> Result<(), RouteError>
+    where
+        F: Fn(Request) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response, HttpError>> + Send + 'static,
+    {
+        let handler: Handler = Arc::new(move |request| Box::pin(handler(request)));
+        router::register(&mut self.routes, Route::new(method, path, handler)?)
     }
 
     /// Append a global asynchronous middleware, including for 404/405 responses.
@@ -180,24 +210,61 @@ impl App {
         F: Fn(Request, Next) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Response, HttpError>> + Send + 'static,
     {
+        self.add_middleware(middleware);
+        self
+    }
+
+    pub(crate) fn add_middleware<F, Fut>(&mut self, middleware: F)
+    where
+        F: Fn(Request, Next) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Response, HttpError>> + Send + 'static,
+    {
         self.middleware.push(Arc::new(move |request, next| {
             Box::pin(middleware(request, next))
         }));
-        self
     }
 
     /// Bind the configured address before returning. Binding errors propagate.
     /// Call `Server::local_addr` to obtain the bound address, then serve requests.
+    ///
+    /// With the `plugins` feature, registered plugins are then started in
+    /// order (see [`crate::plugins`]). If one fails, those already started
+    /// are shut down, the listener is closed and the
+    /// [`PluginError`](crate::plugins::PluginError) is returned inside an
+    /// [`io::Error`] (kind `Other`; use `get_ref` and `downcast_ref` to read it).
+    ///
+    /// If this future is cancelled while plugins start, or the returned
+    /// `Server` is dropped, or its `serve_until` future is cancelled, before
+    /// plugins were shut down, a bounded best-effort
+    /// shutdown (within `shutdown_timeout`) is spawned on the current Tokio
+    /// runtime and a warning is logged. It cannot run once the runtime
+    /// itself is shutting down, so prefer awaiting `serve_until`.
     pub async fn bind(self) -> io::Result<Server> {
         let listener = TcpListener::bind(self.config.listen_addr).await?;
+        let app = Arc::new(self);
+        // Armed before plugins start, so a cancelled `bind` still shuts down
+        // the plugins that already started.
+        #[cfg(feature = "plugins")]
+        let guard = crate::plugins::ShutdownGuard(app.clone());
+        #[cfg(feature = "plugins")]
+        app.plugins
+            .start(app.config.shutdown_timeout, None)
+            .await
+            .map_err(io::Error::other)?;
         Ok(Server {
             listener,
-            app: Arc::new(self),
+            #[cfg(feature = "plugins")]
+            _plugin_guard: guard,
+            app,
         })
     }
 
     /// Turn the app into an in-process [`Dispatcher`] for transports other than
     /// Fox's HTTP server, such as `fox-lambda`. `listen_addr` is not used.
+    ///
+    /// With the `plugins` feature, an app with plugins also needs
+    /// `Dispatcher::start` before it answers requests, and
+    /// `Dispatcher::shutdown` when the transport stops.
     pub fn into_dispatcher(self) -> Dispatcher {
         Dispatcher {
             app: Arc::new(self),
@@ -210,6 +277,16 @@ impl App {
         peer_addr: SocketAddr,
     ) -> Result<Response, HttpError> {
         let (handler, params) = router::resolve(&self.routes, inner.method(), inner.uri().path())?;
+        #[cfg(feature = "plugins")]
+        let mut inner = inner;
+        #[cfg(feature = "plugins")]
+        if !self.plugins.services.is_empty() {
+            inner
+                .extensions_mut()
+                .insert(crate::plugins::ServiceRegistry(
+                    self.plugins.services.clone(),
+                ));
+        }
         let next = Next {
             middleware: Arc::new(self.middleware.clone()),
             index: 0,
@@ -236,7 +313,7 @@ impl App {
 /// connection and fail with 500.
 #[derive(Clone)]
 pub struct Dispatcher {
-    app: Arc<App>,
+    pub(crate) app: Arc<App>,
 }
 
 impl Dispatcher {
@@ -251,6 +328,9 @@ impl Dispatcher {
         request: http::Request<crate::Bytes>,
         peer: SocketAddr,
     ) -> Response {
+        if let Some(response) = self.unavailable() {
+            return response;
+        }
         crate::server::handle_buffered(&self.app, request, peer, None).await
     }
 
@@ -264,7 +344,22 @@ impl Dispatcher {
         peer: SocketAddr,
         deadline: std::time::Instant,
     ) -> Response {
+        if let Some(response) = self.unavailable() {
+            return response;
+        }
         crate::server::handle_buffered(&self.app, request, peer, Some(deadline)).await
+    }
+
+    /// `503` while the app's plugins are not running (see `Dispatcher::start`).
+    fn unavailable(&self) -> Option<Response> {
+        #[cfg(feature = "plugins")]
+        if !self.app.plugins.ready() {
+            tracing::error!(
+                "plugins are not running: call Dispatcher::start before dispatching; answering 503"
+            );
+            return Some(HttpError::service_unavailable("plugins are not running").into_response());
+        }
+        None
     }
 }
 

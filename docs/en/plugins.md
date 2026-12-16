@@ -3,9 +3,10 @@
 [Guide](index.md) | [Español](../es/plugins.md)
 
 **Status:** accepted by the owner on 2026-12-15 ([#55](https://github.com/lnavarrocarter/fox-framework/issues/55)).
-Nothing in this page is implemented. It describes a direction and the work to
-reach it; the [migration matrix](migration.md) still lists plugins as not
-ported.
+Phase 1 ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137))
+is implemented behind the `plugins` feature; see the [plugin guide](plugin-api.md),
+which also lists where the implementation differs from the API proposed here.
+Phases 2 and 3 are not implemented.
 
 ## Context
 

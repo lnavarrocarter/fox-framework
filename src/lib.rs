@@ -20,6 +20,8 @@ pub mod middleware;
 pub mod models;
 #[cfg(feature = "server")]
 pub mod observe;
+#[cfg(feature = "plugins")]
+pub mod plugins;
 #[cfg(feature = "server")]
 pub mod render;
 #[cfg(feature = "server")]

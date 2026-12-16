@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
+  phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,
+  `StartContext`, `ShutdownContext` and the typed `PluginError`, plus
+  `App::plugin`. Plugins register routes, middleware, health checks, one
+  telemetry hook and typed services (`Request::service`,
+  `StartContext::service`). Dependencies must be registered first;
+  duplicates, unknown dependencies and self-cycles are registration errors.
+  `App::bind` starts plugins in order with per-plugin timeouts and rolls back
+  on failure; `Server::serve_until` shuts them down in reverse after the
+  drain, within the same deadline. `Dispatcher` gains `start`, `shutdown` and
+  `plugins` and answers `503` while plugins are not running.
+  `App::plugins()` returns a serializable `PluginSnapshot`
+  (`format_version: 1`) with each plugin's version, dependencies, state and
+  contributions, never config values. A shutdown during start cancels it and
+  rolls back (`StartCancelled`); a dropped `Server` shuts its plugins down in
+  the background, as does a `bind` cancelled during start; a shutdown makes
+  a rollback or another shutdown in progress finish by its deadline and
+  returns by it; a start or shutdown cancelled midway leaves the app refusing
+  requests until a later shutdown retries what still runs. The
+  application's `App::telemetry` always wins over a plugin's hook. `Dispatcher` also gains `start_until`, `shutdown_until` and
+  `has_plugins`; `start_until` takes a start and a rollback deadline.
+- `fox-lambda` starts the app's plugins during init within the new
+  `LambdaConfig::start_timeout` (8 s, plus up to `shutdown_timeout` to roll
+  back), fails init with `LambdaError::Plugin`
+  (`Fox.Plugin`) when one cannot start, and shuts them down on `SIGTERM`
+  within `LambdaConfig::shutdown_timeout` (300 ms). `FoxLambda::start` and
+  `FoxLambda::shutdown` are public for custom event loops.
 - HTML parsing moves to html5ever 0.40. The parser now pauses at
   `<meta charset>`; Fox keeps feeding it, so documents with that tag keep all
   of their content.

@@ -33,7 +33,8 @@
         {"guide": "rooms.md", "status": "available", "description": "Rooms over WebSockets: broadcast, presence, limits and a multi-instance backplane"},
         {"guide": "health.md", "status": "available", "description": "Liveness and readiness endpoints with structured reports"},
         {"guide": "resilience.md", "status": "available", "description": "Timeouts, retries, circuit breakers and bulkheads for outgoing calls"},
-        {"guide": "telemetry.md", "status": "available", "description": "Request span conventions and the OpenTelemetry exporter"}
+        {"guide": "telemetry.md", "status": "available", "description": "Request span conventions and the OpenTelemetry exporter"},
+        {"guide": "plugin-api.md", "status": "experimental", "description": "Plugins behind the `plugins` feature: ordered start and shutdown, typed services and an inspectable snapshot"}
       ]
     },
     {
@@ -75,7 +76,7 @@
       "guides": [
         {"guide": "architecture.md", "status": "reference", "description": "The current HTTP architecture and proposed extensions"},
         {"guide": "adapters.md", "status": "design", "description": "ADR: how adapter crates are packaged and what each must provide"},
-        {"guide": "plugins.md", "status": "planned", "description": "ADR: the accepted plugin design; nothing in it is implemented yet"},
+        {"guide": "plugins.md", "status": "design", "description": "ADR: the accepted plugin design; phase 1 is implemented in the plugin API guide"},
         {"guide": "security.md", "status": "design", "description": "Security model and implementation checklist, not an audit"},
         {"guide": "migration.md", "status": "reference", "description": "Migrating from Fox 1.x and what was not ported"},
         {"guide": "roadmap.md", "status": "reference", "description": "Milestones and their GitHub tracking"},

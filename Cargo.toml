@@ -31,6 +31,7 @@ streaming = ["server", "dep:base64", "dep:futures-util", "dep:tokio-tungstenite"
 ai = ["server", "dep:reqwest", "models", "resilience", "health"]
 models = ["dep:tokio", "dep:tracing"]
 health = ["server"]
+plugins = ["server"]
 resilience = ["dep:tokio", "dep:tracing"]
 
 [dependencies]
@@ -124,3 +125,7 @@ required-features = ["server"]
 [[test]]
 name = "dispatcher"
 required-features = ["server"]
+
+[[test]]
+name = "plugins"
+required-features = ["plugins"]

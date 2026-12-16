@@ -63,6 +63,24 @@ impl Request {
             .get::<crate::telemetry::TraceContext>()
     }
 
+    /// The service of type `T` provided by a plugin with
+    /// [`PluginRegistrar::provide`](crate::plugins::PluginRegistrar::provide),
+    /// or [`PluginErrorKind::MissingService`](crate::plugins::PluginErrorKind::MissingService).
+    /// With `?` in a handler, a missing service becomes a logged `500`.
+    #[cfg(feature = "plugins")]
+    pub fn service<T: Send + Sync + 'static>(
+        &self,
+    ) -> Result<std::sync::Arc<T>, crate::plugins::PluginError> {
+        match self
+            .inner
+            .extensions()
+            .get::<crate::plugins::ServiceRegistry>()
+        {
+            Some(registry) => registry.0.get::<T>(),
+            None => crate::plugins::Services::default().get::<T>(),
+        }
+    }
+
     /// Parse a JSON body. Requires `application/json` or `application/*+json`.
     pub fn json<T: DeserializeOwned>(&self) -> Result<T, HttpError> {
         let content_type = self

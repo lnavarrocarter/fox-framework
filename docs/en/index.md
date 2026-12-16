@@ -22,6 +22,7 @@ The [engine](engine.md) remains experimental, without a stable-release claim.
 - [Bounded SSE and WebSockets](realtime.md)
 - [Rooms, broadcast and presence over sockets](rooms.md)
 - [Health: liveness and readiness](health.md)
+- [Plugins: core trait and registry](plugin-api.md)
 - [Configurable generation of typed AI data](ai.md)
 - [Model providers: Anthropic, Ollama, GitHub Models and OpenAI-compatible](models.md)
 - [Agents: bounded tool loops over any model](agents.md)
@@ -60,7 +61,7 @@ Use it before the historical design references below.
 - [Migration and compatibility](migration.md)
 - [Roadmap and GitHub milestones](roadmap.md)
 - [ADR: adapter crate layout (H8–H12)](adapters.md)
-- [ADR (accepted): plugin system](plugins.md)
+- [ADR (accepted, phase 1 implemented): plugin system](plugins.md)
 
 ## Reading status
 

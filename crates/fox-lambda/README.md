@@ -33,6 +33,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 - SSE responses are buffered into one body, returned when the stream ends or
   at the deadline; WebSockets are not available.
 - Responses over `max_response_bytes` (Lambda's 6 MiB at most) become 500.
+- Plugins start during init within `start_timeout` (8 s); a failed start fails
+  init with `Fox.Plugin`. They stop on `SIGTERM` within `shutdown_timeout`
+  (300 ms), which Lambda only sends when an extension is registered.
 
 The runtime loop is the official [`lambda_runtime`](https://crates.io/crates/lambda_runtime)
 client (plain HTTP to the local runtime API, no TLS). A SAM template and build

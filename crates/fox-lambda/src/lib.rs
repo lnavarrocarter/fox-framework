@@ -30,7 +30,7 @@
 #![warn(missing_docs)]
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use fox_framework::{App, Bytes, Dispatcher};
+use fox_framework::{App, Bytes, Dispatcher, plugins::PluginError};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
 use percent_encoding::{AsciiSet, CONTROLS, NON_ALPHANUMERIC, utf8_percent_encode};
@@ -107,6 +107,20 @@ pub struct LambdaConfig {
     /// buffered SSE response returns the events sent so far. Defaults to one
     /// second; at most 60 seconds.
     pub deadline_margin: Duration,
+    /// Time [`FoxLambda::run`] gives the app's plugins to start, in total,
+    /// during Lambda's init phase (each plugin is also bounded by its own
+    /// `Plugin::start_timeout`). If a start fails, rolling back the plugins
+    /// already started may take up to [`LambdaConfig::shutdown_timeout`]
+    /// more, so init takes at most `start_timeout + shutdown_timeout`.
+    /// Defaults to 8 seconds (8.3 s in total with the default shutdown
+    /// timeout, under Lambda's 10-second init limit); between 1 ms and
+    /// 15 minutes.
+    pub start_timeout: Duration,
+    /// Time the app's plugins get to shut down after Lambda sends `SIGTERM`.
+    /// Lambda allows the whole shutdown phase at most 2 seconds (500 ms when
+    /// only internal extensions are registered). Defaults to 300 ms; between
+    /// 1 ms and 2 seconds.
+    pub shutdown_timeout: Duration,
 }
 
 impl Default for LambdaConfig {
@@ -116,6 +130,8 @@ impl Default for LambdaConfig {
             base_path: None,
             max_response_bytes: LAMBDA_RESPONSE_LIMIT,
             deadline_margin: Duration::from_secs(1),
+            start_timeout: Duration::from_secs(8),
+            shutdown_timeout: Duration::from_millis(300),
         }
     }
 }
@@ -131,6 +147,20 @@ impl LambdaConfig {
         if self.deadline_margin > Duration::from_secs(60) {
             return Err(LambdaError::Config(
                 "deadline_margin must be at most 60 seconds",
+            ));
+        }
+        if self.start_timeout < Duration::from_millis(1)
+            || self.start_timeout > Duration::from_secs(15 * 60)
+        {
+            return Err(LambdaError::Config(
+                "start_timeout must be between 1 ms and 15 minutes",
+            ));
+        }
+        if self.shutdown_timeout < Duration::from_millis(1)
+            || self.shutdown_timeout > Duration::from_secs(2)
+        {
+            return Err(LambdaError::Config(
+                "shutdown_timeout must be between 1 ms and 2 seconds",
             ));
         }
         if let Some(base) = &self.base_path {
@@ -164,6 +194,9 @@ pub enum LambdaError {
     UnsupportedEvent,
     /// The Lambda runtime client failed.
     Runtime(String),
+    /// A plugin failed to start (or to shut down). [`FoxLambda::run`]
+    /// returns it before polling for events, so the init phase fails.
+    Plugin(PluginError),
 }
 
 impl fmt::Display for LambdaError {
@@ -174,11 +207,19 @@ impl fmt::Display for LambdaError {
                 f.write_str("not an API Gateway (REST or HTTP API) or Function URL event")
             }
             Self::Runtime(message) => write!(f, "Lambda runtime error: {message}"),
+            Self::Plugin(error) => write!(f, "plugin lifecycle failed: {error}"),
         }
     }
 }
 
-impl std::error::Error for LambdaError {}
+impl std::error::Error for LambdaError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Plugin(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 impl From<LambdaError> for lambda_runtime::Diagnostic {
     fn from(error: LambdaError) -> Self {
@@ -186,6 +227,7 @@ impl From<LambdaError> for lambda_runtime::Diagnostic {
             LambdaError::Config(_) => "Fox.Config",
             LambdaError::UnsupportedEvent => "Fox.UnsupportedEvent",
             LambdaError::Runtime(_) => "Fox.Runtime",
+            LambdaError::Plugin(_) => "Fox.Plugin",
         };
         Self {
             error_type: error_type.into(),
@@ -270,6 +312,35 @@ impl FoxLambda {
         })
     }
 
+    /// Start the app's plugins in order, within
+    /// [`LambdaConfig::start_timeout`] (plus up to
+    /// [`LambdaConfig::shutdown_timeout`] to roll back after a failure). [`FoxLambda::run`] calls it before
+    /// polling for events; call it yourself before [`FoxLambda::handle`] when
+    /// you drive events another way. Until plugins have started, an app with
+    /// plugins answers every request with 503. Does nothing (and succeeds)
+    /// for an app without plugins; fails if called twice on one with plugins.
+    pub async fn start(&self) -> Result<(), LambdaError> {
+        if !self.dispatcher.has_plugins() {
+            return Ok(());
+        }
+        let deadline = Instant::now() + self.config.start_timeout;
+        self.dispatcher
+            .start_until(deadline, deadline + self.config.shutdown_timeout)
+            .await
+            .map_err(LambdaError::Plugin)
+    }
+
+    /// Shut the app's plugins down in reverse order within
+    /// [`LambdaConfig::shutdown_timeout`]. [`FoxLambda::run`] calls it when
+    /// Lambda sends `SIGTERM`. Does nothing if they are not running.
+    pub async fn shutdown(&self) -> Result<(), LambdaError> {
+        let deadline = Instant::now() + self.config.shutdown_timeout;
+        self.dispatcher
+            .shutdown_until(deadline)
+            .await
+            .map_err(LambdaError::Plugin)
+    }
+
     /// Answer one event payload with the matching response payload, with no
     /// invocation deadline (only `request_timeout` applies).
     ///
@@ -342,21 +413,55 @@ impl FoxLambda {
         Ok(payload)
     }
 
-    /// Poll the Lambda runtime API for events until the environment stops.
+    /// Start the app's plugins, then poll the Lambda runtime API for events
+    /// until the environment stops.
+    ///
+    /// If a plugin fails to start, the error is logged and returned before
+    /// any event is polled, so the init phase fails and Lambda reports it.
+    /// With plugins, `run` also listens for `SIGTERM` (and `SIGINT`) with
+    /// [`fox_framework::shutdown_signal`]: on the signal it shuts the plugins
+    /// down within [`LambdaConfig::shutdown_timeout`] and returns `Ok`. Lambda
+    /// only sends `SIGTERM` when at least one extension is registered (for
+    /// example a telemetry layer); without one, the environment is frozen and
+    /// killed without a signal, and plugin shutdown cannot run. Apps without
+    /// plugins install no signal handler.
     ///
     /// The runtime client reads the variables Lambda sets
     /// (`AWS_LAMBDA_RUNTIME_API`, `AWS_LAMBDA_FUNCTION_NAME`, ...) and panics
     /// when they are missing, so call this only inside Lambda or an emulator.
     pub async fn run(self) -> Result<(), LambdaError> {
+        if let Err(error) = self.start().await {
+            tracing::error!(%error, "plugins failed to start; failing Lambda init");
+            return Err(error);
+        }
+        let plugins = self.dispatcher.has_plugins().then(|| self.clone());
         let handler =
             lambda_runtime::service_fn(move |event: lambda_runtime::LambdaEvent<Value>| {
                 let this = self.clone();
                 let deadline = UNIX_EPOCH + Duration::from_millis(event.context.deadline);
                 async move { this.handle_until(event.payload, deadline).await }
             });
-        lambda_runtime::run(handler)
-            .await
-            .map_err(|error| LambdaError::Runtime(error.to_string()))
+        let events = async {
+            lambda_runtime::run(handler)
+                .await
+                .map_err(|error| LambdaError::Runtime(error.to_string()))
+        };
+        let Some(this) = plugins else {
+            return events.await;
+        };
+        tokio::select! {
+            result = events => {
+                // The runtime loop only ends on an error; stop plugins anyway.
+                if let Err(error) = this.shutdown().await {
+                    tracing::warn!(%error, "plugin shutdown incomplete");
+                }
+                result
+            }
+            () = fox_framework::shutdown_signal() => {
+                tracing::info!("shutdown signal received; stopping plugins");
+                this.shutdown().await
+            }
+        }
     }
 
     fn request(
