@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Stable diagnostic codes and `fox check` ([#145](https://github.com/lnavarrocarter/fox-framework/issues/145)).
+  Every template, core configuration and site contract failure has a code
+  (`FOX-T`, `FOX-C`, `FOX-K`, plus `FOX-P` for the checker) with a title,
+  explanation and fix hint in `diagnostics::catalogue()`; codes are never
+  reused, and `docs/contracts/diagnostic-codes.tsv` locks them. Additive
+  accessors: `template::Diagnostic::fox_code`, `hint` and `catalogue_entry`,
+  `BundleDiagnostic::fox_code`, `ConfigError::fox_code`, `hint` and
+  `catalogue_entry`, and `site::SiteError::fox_code`. New
+  `diagnostics::Diagnostic` and `Report` (JSON, `format_version: 1`) with
+  1-based line/column spans, `site::check` (validates a `fox.site.json`, its
+  templates, data and bindings without writing), and
+  `diagnostics::check_project_with` with a `Check` extension point. New CLI
+  command `fox check [--json] [path]` (exit 0 clean, 1 errors, 2 usage).
+  Template spans are sharper: duplicate inputs point at the name, non-literal
+  defaults at the expression, and HTML rejections such as
+  `unsupported_html_element` at the offending line instead of the whole body.
+  Guide: `docs/en/diagnostics.md`.
 - New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
   phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,
   `StartContext`, `ShutdownContext` and the typed `PluginError`, plus

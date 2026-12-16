@@ -41,6 +41,11 @@ impl From<Diagnostic> for BundleDiagnostic {
 }
 
 impl BundleDiagnostic {
+    /// Stable catalogue code of the underlying engine diagnostic.
+    pub fn fox_code(&self) -> &'static str {
+        self.diagnostic.fox_code()
+    }
+
     fn at(mut self, module: &str, span: SourceSpan) -> Self {
         if self.module.is_none() {
             self.module = Some(module.to_owned());

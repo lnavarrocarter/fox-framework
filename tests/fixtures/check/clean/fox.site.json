@@ -1,0 +1,14 @@
+{
+  "format_version": 1,
+  "data_type": "Page",
+  "records": {
+    "Page": {
+      "title": {"type": "string"},
+      "features": {"type": "string[]"}
+    }
+  },
+  "templates": {"page.fox": "page.fox", "feature.fox": "feature.fox"},
+  "pages": [{"route": "/", "template": "page.fox", "data": "page.json"}],
+  "assets": [{"route": "/site.css", "source": "site.css"}],
+  "output": "dist"
+}

@@ -1,0 +1,166 @@
+//! `fox check`: golden JSON on a broken fixture project, a clean project, and
+//! exit codes. Regenerate the golden file with `FOX_BLESS=1`.
+
+use fox_framework::diagnostics::{FORMAT_VERSION, Report, Severity};
+use std::{
+    path::Path,
+    process::{Command, Output},
+};
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/check");
+
+fn fox(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fox"))
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+fn fixture(name: &str) -> String {
+    format!("{FIXTURES}/{name}")
+}
+
+#[test]
+fn broken_project_matches_the_golden_json_and_exits_1() {
+    let output = fox(&["check", "--json", &fixture("broken")]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let golden = Path::new(FIXTURES).join("broken.json");
+    if std::env::var_os("FOX_BLESS").is_some() {
+        std::fs::write(&golden, &stdout).unwrap();
+    }
+    assert_eq!(
+        stdout,
+        std::fs::read_to_string(&golden).unwrap(),
+        "run with FOX_BLESS=1 to update"
+    );
+
+    // The golden file is the versioned format, and every diagnostic is fixable.
+    let report: Report = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(report.format_version, FORMAT_VERSION);
+    for diagnostic in &report.diagnostics {
+        let info = fox_framework::diagnostics::lookup(&diagnostic.code).unwrap();
+        assert_eq!(diagnostic.hint, info.hint);
+        assert!(diagnostic.file.is_some());
+    }
+    let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    for code in [
+        "FOX-K0002",
+        "FOX-T0063",
+        "FOX-T0066",
+        "FOX-T0024",
+        "FOX-P0001",
+    ] {
+        assert!(codes.contains(&code), "{code} missing from {codes:?}");
+    }
+    let typo = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "FOX-T0063")
+        .unwrap();
+    assert_eq!(typo.file.as_deref(), Some("site/page.fox"));
+    let span = typo.span.unwrap();
+    assert_eq!(
+        (span.line, span.column, span.end_line, span.end_column),
+        (5, 17, 5, 23)
+    );
+    // HTML rejections point at the offending line, not the whole document.
+    let script = report
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "FOX-T0066")
+        .unwrap();
+    assert_eq!(script.span.map(|s| s.line), Some(5));
+}
+
+#[test]
+fn human_output_names_code_file_line_and_hint() {
+    let output = fox(&["check", &fixture("broken")]);
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("error[FOX-T0063]: Interpolation names an undeclared input: `$titel`"),
+        "{text}"
+    );
+    assert!(text.contains("  --> site/page.fox:5:17\n"), "{text}");
+    assert!(
+        text.contains("  hint: Declare `Input::name: type ...;`"),
+        "{text}"
+    );
+    assert!(text.contains("info[FOX-P0001]"), "{text}");
+}
+
+#[test]
+fn clean_project_exits_0_with_an_empty_report() {
+    let output = fox(&["check", "--json", &fixture("clean")]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: Report = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report.diagnostics.is_empty());
+    assert_eq!(report.summary.errors, 0);
+    let names: Vec<&str> = report.checks.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["site-manifests", "templates"]);
+    assert_eq!(report.checks[1].files, 2, "both templates were compiled");
+
+    let output = fox(&["check", &fixture("clean")]);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .starts_with("fox check: 0 errors")
+    );
+}
+
+#[test]
+fn notes_and_warnings_alone_exit_0() {
+    let output = fox(&["check", "--json", &fixture("broken/views")]);
+    assert_eq!(output.status.code(), Some(0));
+    let report: Report = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report.diagnostics.len(), 1);
+    assert_eq!(report.diagnostics[0].severity, Severity::Info);
+}
+
+#[test]
+fn a_new_project_is_clean_and_its_agents_file_mentions_fox_check() {
+    let directory = std::env::temp_dir().join(format!("fox-check-new-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir(&directory).unwrap();
+    let project = directory.join("hello-check");
+    let created = fox(&["new", project.to_str().unwrap()]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let output = fox(&["check", "--json", project.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0));
+    let report: Report = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(report.diagnostics.is_empty());
+    let agents = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
+    assert!(agents.contains("fox check --json"));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn usage_errors_exit_2() {
+    for args in [
+        &["check", "--bogus"][..],
+        &["check", "a", "b"],
+        &["check", "/nonexistent/fox-check-path"],
+    ] {
+        let output = fox(args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Usage: fox check"));
+    }
+    let help = fox(&["check", "--help"]);
+    assert_eq!(help.status.code(), Some(0));
+}

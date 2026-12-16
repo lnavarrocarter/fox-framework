@@ -35,6 +35,17 @@ impl fmt::Display for SiteError {
     }
 }
 impl Error for SiteError {}
+impl SiteError {
+    /// Stable catalogue code, such as `FOX-K0008`, for this error. I/O,
+    /// JSON and engine failures without a specific code map to `FOX-K0001`;
+    /// [`check`] reports those with their precise codes and positions.
+    pub fn fox_code(&self) -> &'static str {
+        use crate::diagnostics::{Source, catalogue};
+        catalogue::by_kind(Source::Contract, &self.0)
+            .unwrap_or_else(|| catalogue::unclassified(Source::Contract))
+            .code
+    }
+}
 impl From<io::Error> for SiteError {
     fn from(error: io::Error) -> Self {
         Self(error.to_string())
@@ -978,4 +989,351 @@ Input::title: string = () => data.title;
     write_new(&root, "site.css", b"body{font:1.1rem system-ui;line-height:1.6;margin:auto;padding:2rem;max-width:60rem}*{box-sizing:border-box}pre{overflow:auto}img{max-width:100%}")?;
     write_new(&root, ".gitignore", b"/dist/\n/.fox-*\n")?;
     Ok(())
+}
+
+/// What [`check`] found for one manifest.
+#[derive(Clone, Debug, Default)]
+pub struct SiteCheck {
+    /// Diagnostics, with `file` relative to the manifest's directory.
+    pub diagnostics: Vec<crate::diagnostics::Diagnostic>,
+    /// Template and Markdown paths the manifest names, relative to its directory.
+    pub templates: BTreeSet<String>,
+    /// Number of files read, including the manifest.
+    pub files: usize,
+}
+
+/// Check a site manifest without writing anything: parse `fox.site.json`,
+/// register its records, compile every page's templates, validate page data
+/// and bindings, render each page in memory, then apply every remaining rule
+/// that [`render`] applies (routes, assets, limits).
+///
+/// Unlike [`render`], it does not stop at the first broken page: each page is
+/// compiled, and every diagnostic carries a catalogue code, the file it is
+/// about and, for templates and JSON, a line/column span.
+pub fn check(manifest: impl AsRef<Path>) -> SiteCheck {
+    let mut checker = Checker::default();
+    checker.run(manifest.as_ref());
+    checker.out
+}
+
+type Finding = crate::diagnostics::Diagnostic;
+
+#[derive(Default)]
+struct Checker {
+    out: SiteCheck,
+    /// Module sources by manifest path and kind; `None` when reading failed.
+    modules: BTreeMap<(String, bool), Option<String>>,
+}
+
+impl Checker {
+    fn push(&mut self, diagnostic: Finding) {
+        self.out.diagnostics.push(diagnostic);
+    }
+
+    fn read(&mut self, root: &Dir, path: &str) -> Option<Vec<u8>> {
+        self.out.files += 1;
+        match read_file(root, path, SiteLimits::default().input_bytes) {
+            Ok(bytes) => Some(bytes),
+            Err(error) => {
+                let mut code = error.fox_code();
+                if code == "FOX-K0001" {
+                    code = "FOX-K0011";
+                }
+                let message = format!("cannot read `{path}`: {error}");
+                self.push(Finding::new(code, message).in_file(path));
+                None
+            }
+        }
+    }
+
+    fn json(&mut self, root: &Dir, path: &str, what: &str) -> Option<Value> {
+        let bytes = self.read(root, path)?;
+        match serde_json::from_slice(&bytes) {
+            Ok(value) => Some(value),
+            Err(error) => {
+                self.push(json_finding(&error, path, what));
+                None
+            }
+        }
+    }
+
+    fn module(&mut self, root: &Dir, module: &Module) -> Option<String> {
+        let (path, markdown) = module_path(module);
+        self.out.templates.insert(path.clone());
+        if let Some(cached) = self.modules.get(&(path.clone(), markdown)) {
+            return cached.clone();
+        }
+        let source = self.read(root, &path).and_then(|bytes| {
+            let Ok(text) = String::from_utf8(bytes) else {
+                let message = format!("`{path}` is not valid UTF-8");
+                self.push(Finding::new("FOX-K0013", message).in_file(&path));
+                return None;
+            };
+            if !markdown {
+                return Some(text);
+            }
+            match markdown_fragment(&text) {
+                Ok(source) => Some(source),
+                Err(error) => {
+                    self.push(Finding::new(error.fox_code(), error.to_string()).in_file(&path));
+                    None
+                }
+            }
+        });
+        self.modules.insert((path, markdown), source.clone());
+        source
+    }
+
+    fn run(&mut self, manifest: &Path) {
+        let name = manifest
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("fox.site.json")
+            .to_owned();
+        let root = match Dir::open_ambient_dir(
+            manifest
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+            cap_std::ambient_authority(),
+        ) {
+            Ok(root) => root,
+            Err(error) => {
+                let message = format!("cannot open the manifest directory: {error}");
+                self.push(Finding::new("FOX-K0011", message).in_file(&name));
+                return;
+            }
+        };
+        let Some(raw) = self.read(&root, &name) else {
+            return;
+        };
+        let config: Config = match serde_json::from_slice(&raw) {
+            Ok(config) => config,
+            Err(error) => {
+                self.push(json_finding(&error, &name, "site manifest"));
+                return;
+            }
+        };
+        for module in config.templates.values() {
+            self.out.templates.insert(module_path(module).0);
+        }
+        let Some(engine) = self.engine(&config, &name) else {
+            return;
+        };
+        let engine = Arc::new(engine);
+        for page in &config.pages {
+            self.page(&root, &engine, &config, page, &name);
+        }
+        let clean = !self
+            .out
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == crate::diagnostics::Severity::Error);
+        if clean && let Err(error) = prepare(manifest) {
+            self.push(Finding::new(error.fox_code(), error.to_string()).in_file(&name));
+        }
+    }
+
+    fn engine(&mut self, config: &Config, name: &str) -> Option<crate::template::Engine> {
+        let template = |error: &crate::template::Diagnostic, context: String| {
+            let mut finding = Finding::from_template(error, None, Some(name));
+            finding.message = format!("{} ({context})", finding.message);
+            finding
+        };
+        let mut builder = EngineBuilder::new(config.data_type.clone());
+        for (record, fields) in &config.records {
+            let mut parsed = Vec::new();
+            for (field, spec) in fields {
+                match Type::parse(&spec.ty) {
+                    Ok(ty) if spec.optional => parsed.push((field.clone(), Field::optional(ty))),
+                    Ok(ty) => parsed.push((field.clone(), Field::required(ty))),
+                    Err(error) => {
+                        let context = format!("record `{record}`, field `{field}`");
+                        self.push(template(&error, context));
+                        return None;
+                    }
+                }
+            }
+            let registered = Record::new(parsed).and_then(|r| builder.record(record.clone(), r));
+            builder = match registered {
+                Ok(next) => next,
+                Err(error) => {
+                    self.push(template(&error, format!("record `{record}`")));
+                    return None;
+                }
+            };
+        }
+        match builder.build() {
+            Ok(engine) => Some(engine),
+            Err(error) => {
+                let context = format!("records and data type `{}`", config.data_type);
+                self.push(template(&error, context));
+                None
+            }
+        }
+    }
+
+    fn page(
+        &mut self,
+        root: &Dir,
+        engine: &Arc<crate::template::Engine>,
+        config: &Config,
+        page: &Page,
+        name: &str,
+    ) {
+        let mut sources = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        let mut complete = true;
+        for (id, module) in config.templates.iter().chain(&page.modules) {
+            match self.module(root, module) {
+                Some(source) => {
+                    sources.insert(id.clone(), source);
+                    files.insert(id.clone(), module_path(module));
+                }
+                None => complete = false,
+            }
+        }
+        let data = self.json(root, &page.data, "page data");
+        let bindings = match &page.bindings {
+            Some(path) => self.json(root, path, "page bindings"),
+            None => Some(json!({})),
+        };
+        let data = data.filter(|data| match engine.validate_data(data) {
+            Ok(()) => true,
+            Err(error) => {
+                let mut finding = Finding::from_template(&error, None, Some(&page.data));
+                let schema = engine.data_schema();
+                let at = match first_mismatch(&schema, &schema, data, String::new()) {
+                    Some(pointer) if !pointer.is_empty() => format!(" at `{pointer}`"),
+                    _ => String::new(),
+                };
+                finding.message = format!(
+                    "{}{at} (page data does not match data type `{}`)",
+                    finding.message, config.data_type
+                );
+                self.push(finding);
+                false
+            }
+        });
+        if !complete {
+            return;
+        }
+        let locate = |error: &crate::template::BundleDiagnostic| {
+            let id = error.module.as_deref().unwrap_or_default();
+            match files.get(id) {
+                Some((path, markdown)) => {
+                    let source = if *markdown { None } else { sources.get(id) };
+                    Finding::from_template(
+                        &error.diagnostic,
+                        source.map(String::as_str),
+                        Some(path),
+                    )
+                }
+                None => {
+                    let mut finding = Finding::from_template(&error.diagnostic, None, Some(name));
+                    finding.message = format!(
+                        "{} (page `{}`, template `{}`)",
+                        finding.message, page.route, page.template
+                    );
+                    finding
+                }
+            }
+        };
+        let finding = match engine.compile_bundle(&page.template, &sources) {
+            Err(error) => Some(locate(&error)),
+            Ok(plan) => match (data, bindings) {
+                (Some(data), Some(bindings)) => {
+                    plan.render(&data, &bindings).err().map(|e| locate(&e))
+                }
+                _ => None,
+            },
+        };
+        if let Some(finding) = finding {
+            self.push(finding);
+        }
+    }
+}
+
+fn module_path(module: &Module) -> (String, bool) {
+    match module {
+        Module::Source(path) => (path.clone(), false),
+        Module::Markdown(md) => (md.markdown.clone(), true),
+    }
+}
+
+/// JSON Pointer to the first value in `value` that does not fit the
+/// engine-exported data schema `node`, or `None` if it fits. It follows the
+/// engine's order: unknown fields, then missing fields, then field values.
+fn first_mismatch(root: &Value, node: &Value, value: &Value, at: String) -> Option<String> {
+    let child = |key: &str| format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
+    if let Some(name) = node
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix("#/$defs/"))
+    {
+        return first_mismatch(root, root.get("$defs")?.get(name)?, value, at);
+    }
+    if let Some(variants) = node.get("anyOf").and_then(Value::as_array) {
+        if value.is_null() {
+            return None;
+        }
+        return first_mismatch(root, variants.first()?, value, at);
+    }
+    let fits = match node.get("type").and_then(Value::as_str)? {
+        "string" => value.is_string(),
+        "boolean" => value.is_boolean(),
+        "number" => value.is_number(),
+        "array" => {
+            let items = node.get("items")?;
+            let Some(values) = value.as_array() else {
+                return Some(at);
+            };
+            return values
+                .iter()
+                .enumerate()
+                .find_map(|(i, v)| first_mismatch(root, items, v, format!("{at}/{i}")));
+        }
+        "object" => {
+            let Some(map) = value.as_object() else {
+                return Some(at);
+            };
+            let Some(properties) = node.get("properties").and_then(Value::as_object) else {
+                let inner = node.get("additionalProperties")?;
+                return map
+                    .iter()
+                    .find_map(|(k, v)| first_mismatch(root, inner, v, child(k)));
+            };
+            if let Some(unknown) = map.keys().find(|k| !properties.contains_key(*k)) {
+                return Some(child(unknown));
+            }
+            let required = node.get("required").and_then(Value::as_array);
+            if let Some(missing) = required
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .find(|name| !map.contains_key(*name))
+            {
+                return Some(child(missing));
+            }
+            return map
+                .iter()
+                .find_map(|(k, v)| first_mismatch(root, &properties[k], v, child(k)));
+        }
+        _ => true,
+    };
+    (!fits).then_some(at)
+}
+
+fn json_finding(error: &serde_json::Error, path: &str, what: &str) -> Finding {
+    let code = if error.is_data() {
+        "FOX-K0003"
+    } else {
+        "FOX-K0002"
+    };
+    Finding::new(code, format!("{what}: {error}"))
+        .in_file(path)
+        .at(crate::diagnostics::Span::point(
+            error.line(),
+            error.column(),
+        ))
 }

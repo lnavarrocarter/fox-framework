@@ -1,0 +1,270 @@
+//! `fox check`: find a project's checkable files and check them.
+
+use super::{CheckRun, Diagnostic, Report};
+use std::{
+    collections::BTreeSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const MAX_ENTRIES: usize = 10_000;
+const MAX_DEPTH: usize = 32;
+const MANIFEST: &str = "fox.site.json";
+
+/// The files `fox check` found in a project.
+///
+/// Discovery walks the directory tree without following symlinks and skips
+/// hidden entries, `target` and `node_modules`.
+#[derive(Clone, Debug)]
+pub struct Project {
+    root: PathBuf,
+    manifests: Vec<String>,
+    templates: Vec<String>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Project {
+    /// Discover a project at `path`: a directory, a `fox.site.json` or a
+    /// `.fox` file. Fails only if `path` itself cannot be read or is another
+    /// kind of file; problems below it become diagnostics.
+    pub fn discover(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref();
+        let metadata = fs::metadata(path)?;
+        let mut project = Self {
+            root: path.to_path_buf(),
+            manifests: Vec::new(),
+            templates: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        if metadata.is_file() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            project.root = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."))
+                .to_path_buf();
+            if name == MANIFEST {
+                project.manifests.push(name.into());
+            } else if name.ends_with(".fox") {
+                project.templates.push(name.into());
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "expected a directory, a fox.site.json or a .fox file",
+                ));
+            }
+            return Ok(project);
+        }
+        let mut entries = 0;
+        project.walk(Path::new(""), 0, &mut entries);
+        project.manifests.sort();
+        project.templates.sort();
+        Ok(project)
+    }
+
+    fn walk(&mut self, relative: &Path, depth: usize, entries: &mut usize) {
+        let directory = self.root.join(relative);
+        let listing = match fs::read_dir(&directory) {
+            Ok(listing) => listing,
+            Err(error) => {
+                self.unreadable(relative, &error);
+                return;
+            }
+        };
+        let mut children = Vec::new();
+        for entry in listing {
+            match entry {
+                Ok(entry) => children.push(entry),
+                Err(error) => self.unreadable(relative, &error),
+            }
+        }
+        children.sort_by_key(|entry| entry.file_name());
+        for entry in children {
+            *entries += 1;
+            if *entries > MAX_ENTRIES {
+                self.limit(relative);
+                return;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name.starts_with('.') || name == "target" || name == "node_modules" {
+                continue;
+            }
+            let child = relative.join(&name);
+            let kind = match entry.file_type() {
+                Ok(kind) => kind,
+                Err(error) => {
+                    self.unreadable(&child, &error);
+                    continue;
+                }
+            };
+            if kind.is_dir() {
+                if depth + 1 >= MAX_DEPTH {
+                    self.limit(&child);
+                } else {
+                    self.walk(&child, depth + 1, entries);
+                }
+            } else if kind.is_file() {
+                if name == MANIFEST {
+                    self.manifests.push(display(&child));
+                } else if name.ends_with(".fox") {
+                    self.templates.push(display(&child));
+                }
+            }
+        }
+    }
+
+    fn unreadable(&mut self, path: &Path, error: &io::Error) {
+        let shown = if path.as_os_str().is_empty() {
+            ".".to_owned()
+        } else {
+            display(path)
+        };
+        self.diagnostics.push(
+            Diagnostic::new("FOX-P0003", format!("cannot read `{shown}`: {error}")).in_file(shown),
+        );
+    }
+
+    fn limit(&mut self, path: &Path) {
+        if !self.diagnostics.iter().any(|d| d.code == "FOX-P0004") {
+            let shown = display(path);
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "FOX-P0004",
+                    format!("stopped walking the project at `{shown}`"),
+                )
+                .in_file(shown),
+            );
+        }
+    }
+
+    /// The project directory every reported path is relative to.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// `fox.site.json` files, relative to [`Project::root`], with `/` separators.
+    pub fn manifests(&self) -> &[String] {
+        &self.manifests
+    }
+
+    /// `.fox` files, relative to [`Project::root`], with `/` separators.
+    pub fn templates(&self) -> &[String] {
+        &self.templates
+    }
+}
+
+fn display(path: &Path) -> String {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// An additional project check, run after the built-in ones.
+///
+/// This is the extension point for checks that need more than files, such as
+/// application-level checks from `fox inspect` (issue #144). A check appends
+/// diagnostics with `file` relative to [`Project::root`] and returns how many
+/// files it read; its [`Check::name`] appears in [`Report::checks`].
+pub trait Check {
+    /// Stable name, shown in the report's `checks`.
+    fn name(&self) -> &'static str;
+    /// Run the check, appending diagnostics; return the number of files read.
+    fn run(&self, project: &Project, diagnostics: &mut Vec<Diagnostic>) -> usize;
+}
+
+/// Check a project with the built-in checks.
+///
+/// Built-in checks:
+/// - `site-manifests`: every `fox.site.json` (see `site::check`, which needs
+///   the `site` feature): manifest schema, records, every page's templates,
+///   page data and bindings, an in-memory render and the publication rules.
+/// - `templates`: `.fox` files no manifest references are reported as not
+///   checked (`FOX-P0001`), because their types are registered in Rust.
+pub fn check_project(path: impl AsRef<Path>) -> io::Result<Report> {
+    check_project_with(path, &[])
+}
+
+/// Check a project with the built-in checks and `extra` checks.
+pub fn check_project_with(path: impl AsRef<Path>, extra: &[&dyn Check]) -> io::Result<Report> {
+    let project = Project::discover(path)?;
+    let mut diagnostics = project.diagnostics.clone();
+    let mut checks = Vec::new();
+    let covered = site_manifests(&project, &mut diagnostics, &mut checks);
+    let mut unchecked = 0;
+    for template in &project.templates {
+        if !covered.contains(template) {
+            unchecked += 1;
+            diagnostics.push(
+                Diagnostic::new(
+                    "FOX-P0001",
+                    format!(
+                        "`{template}` is not referenced by a fox.site.json, so it was not compiled"
+                    ),
+                )
+                .in_file(template.clone()),
+            );
+        }
+    }
+    checks.push(CheckRun {
+        name: "templates".into(),
+        files: project.templates.len() - unchecked,
+    });
+    for check in extra {
+        let files = check.run(&project, &mut diagnostics);
+        checks.push(CheckRun {
+            name: check.name().into(),
+            files,
+        });
+    }
+    Ok(Report::new(checks, diagnostics))
+}
+
+#[cfg(feature = "site")]
+fn site_manifests(
+    project: &Project,
+    diagnostics: &mut Vec<Diagnostic>,
+    checks: &mut Vec<CheckRun>,
+) -> BTreeSet<String> {
+    let mut covered = BTreeSet::new();
+    let mut files = 0;
+    for manifest in &project.manifests {
+        let directory = manifest.rsplit_once('/').map(|(dir, _)| dir);
+        let prefix = |path: &str| match directory {
+            Some(dir) => format!("{dir}/{path}"),
+            None => path.to_owned(),
+        };
+        let result = crate::site::check(project.root.join(manifest));
+        files += result.files;
+        covered.extend(result.templates.iter().map(|path| prefix(path)));
+        diagnostics.extend(result.diagnostics.into_iter().map(|mut diagnostic| {
+            diagnostic.file = diagnostic.file.as_deref().map(prefix);
+            diagnostic
+        }));
+    }
+    checks.push(CheckRun {
+        name: "site-manifests".into(),
+        files,
+    });
+    covered
+}
+
+#[cfg(not(feature = "site"))]
+fn site_manifests(
+    project: &Project,
+    diagnostics: &mut Vec<Diagnostic>,
+    _checks: &mut Vec<CheckRun>,
+) -> BTreeSet<String> {
+    for manifest in &project.manifests {
+        diagnostics.push(
+            Diagnostic::new(
+                "FOX-P0002",
+                format!("`{manifest}` was not checked: this build has no `site` feature"),
+            )
+            .in_file(manifest.clone()),
+        );
+    }
+    BTreeSet::new()
+}

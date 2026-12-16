@@ -93,6 +93,14 @@ name = "cli"
 required-features = ["server"]
 
 [[test]]
+name = "diagnostics"
+required-features = ["site", "health", "streaming"]
+
+[[test]]
+name = "check"
+required-features = ["site"]
+
+[[test]]
 name = "http"
 required-features = ["server"]
 

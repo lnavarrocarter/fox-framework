@@ -1,0 +1,928 @@
+//! One trigger per diagnostic code: each case provokes the failure through the
+//! public API and checks its code, its span and that it carries the
+//! catalogue's hint. A final test proves every catalogue code has a trigger
+//! here or a stated reason why the public API cannot reach it.
+
+use fox_framework::{
+    ConfigError, FoxFactory, Method, ServerConfig,
+    diagnostics::{Diagnostic, Status, catalogue, check_project, lookup},
+    health::{self, HealthConfig},
+    observe::Observability,
+    render::HttpRenderer,
+    site,
+    streaming::{Realtime, StreamLimits, WebSocketOrigins, rooms::RoomsConfig},
+    template::{
+        Cancellation, Engine, EngineBuilder, Field, Helper, Limits, Record, RenderOptions, Type,
+    },
+    web::{Cors, CorsConfig, RateLimitConfig, RateLimiter, StaticAsset, StaticAssets},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+/// Codes the public API cannot reach in a build with every feature, and why.
+const UNREACHABLE: &[(&str, &str)] = &[
+    (
+        "FOX-T0001",
+        "fallback for engine kinds without a code; the catalogue test maps every kind",
+    ),
+    (
+        "FOX-T0015",
+        "defensive: the parser only produces scalar literals; collections are separate expressions",
+    ),
+    (
+        "FOX-T0074",
+        "defensive: the compiler places control markers itself; HTML parsing cannot move one without an earlier, more specific error",
+    ),
+    (
+        "FOX-T0075",
+        "defensive: guards the HTML tree sink against cycles; html5ever's tree builder does not produce them",
+    ),
+    (
+        "FOX-T0079",
+        "defensive: static analysis orders computed inputs so none is read unresolved",
+    ),
+    (
+        "FOX-T0080",
+        "render-time guard; static analysis reports FOX-T0030 first (see preempted_by_static_analysis)",
+    ),
+    (
+        "FOX-T0081",
+        "render-time guard; static analysis reports FOX-T0031 first (see preempted_by_static_analysis)",
+    ),
+    (
+        "FOX-T0082",
+        "render-time guard; static analysis reports FOX-T0031 first (see preempted_by_static_analysis)",
+    ),
+    (
+        "FOX-T0083",
+        "defensive: static analysis rejects member access on non-record types before rendering",
+    ),
+    (
+        "FOX-T0085",
+        "render-time guard; static analysis reports FOX-T0030 first (see preempted_by_static_analysis)",
+    ),
+    (
+        "FOX-T0086",
+        "render-time guard; static analysis reports FOX-T0028 first (see preempted_by_static_analysis)",
+    ),
+    (
+        "FOX-C0001",
+        "fallback for ConfigError messages without a code; the catalogue test maps every message",
+    ),
+    (
+        "FOX-C0024",
+        "defensive: an origin that passed the canonical-origin check is always a valid header value",
+    ),
+    (
+        "FOX-C0026",
+        "defensive: valid `Method` names always form a valid header value",
+    ),
+    (
+        "FOX-C0029",
+        "defensive: valid header names always form a valid header value",
+    ),
+    (
+        "FOX-C0036",
+        "defensive: a MIME type that passed validation is always a valid header value",
+    ),
+    (
+        "FOX-C0037",
+        "defensive: site publication routes are validated to start with `/` before assets are built",
+    ),
+    (
+        "FOX-K0021",
+        "defensive: Markdown converted from UTF-8 text is always UTF-8",
+    ),
+    (
+        "FOX-P0002",
+        "only emitted by a `fox` built without the `site` feature; this test needs `site`",
+    ),
+];
+
+type Case = (&'static str, Option<(usize, usize)>, Option<Diagnostic>);
+
+static SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "fox-diagnostics-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, path: &str, contents: impl AsRef<[u8]>) -> &Self {
+        let path = self.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+        self
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn builder() -> EngineBuilder {
+    EngineBuilder::new("Page")
+        .record(
+            "Card",
+            Record::new([("heading", Field::required(Type::String))]).unwrap(),
+        )
+        .unwrap()
+        .record(
+            "Page",
+            Record::new([
+                ("title", Field::required(Type::String)),
+                ("url", Field::required(Type::String)),
+                ("tags", Field::required(Type::Array(Box::new(Type::String)))),
+                ("labels", Field::required(Type::Map(Box::new(Type::String)))),
+                ("subtitle", Field::optional(Type::String)),
+                (
+                    "cards",
+                    Field::required(Type::Array(Box::new(Type::Named("Card".into())))),
+                ),
+                (
+                    "maybe",
+                    Field::optional(Type::Nullable(Box::new(Type::Array(Box::new(
+                        Type::String,
+                    ))))),
+                ),
+            ])
+            .unwrap(),
+        )
+        .unwrap()
+        .helper(Helper::new(
+            "text.upper",
+            "1",
+            vec![Type::String],
+            Type::String,
+            |args, _| Ok(json!(args[0].as_str().unwrap().to_uppercase())),
+        ))
+        .unwrap()
+        .helper(Helper::new("fail", "1", vec![], Type::String, |_, _| {
+            Err(fox_framework::template::Diagnostic::new("boom", None))
+        }))
+        .unwrap()
+        .helper(Helper::new("bad", "1", vec![], Type::String, |_, _| {
+            Ok(json!(1))
+        }))
+        .unwrap()
+}
+
+fn engine() -> Arc<Engine> {
+    Arc::new(builder().build().unwrap())
+}
+
+fn data() -> Value {
+    json!({"title":"Fox", "url":"/start", "tags":["a"], "labels":{"k":"v"},
+           "cards":[{"heading":"One"}]})
+}
+
+fn from_template(error: &fox_framework::template::Diagnostic, source: &str) -> Diagnostic {
+    Diagnostic::from_template(error, Some(source), Some("page.fox"))
+}
+
+/// Compile one document and return its failure.
+fn compile(source: &str) -> Option<Diagnostic> {
+    engine()
+        .compile(source)
+        .err()
+        .map(|e| from_template(&e, source))
+}
+
+/// Compile and render one document and return the render failure.
+fn render(source: &str, data: Value, bindings: Value) -> Option<Diagnostic> {
+    let template = match engine().compile(source) {
+        Ok(template) => template,
+        Err(error) => return Some(from_template(&error, source)),
+    };
+    template
+        .render(&data, &bindings)
+        .err()
+        .map(|e| from_template(&e, source))
+}
+
+fn sources(items: &[(&str, &str)]) -> BTreeMap<String, String> {
+    items
+        .iter()
+        .map(|(id, source)| ((*id).into(), (*source).into()))
+        .collect()
+}
+
+/// Compile a bundle whose entry is `page.fox`, and render it if it compiles.
+fn bundle(items: &[(&str, &str)]) -> Option<Diagnostic> {
+    let sources = sources(items);
+    let error = match engine().compile_bundle("page.fox", &sources) {
+        Err(error) => error,
+        Ok(plan) => plan.render(&data(), &json!({})).err()?,
+    };
+    let module = error.module.clone();
+    let source = module.as_deref().and_then(|id| sources.get(id));
+    Some(Diagnostic::from_template(
+        &error.diagnostic,
+        source.map(String::as_str),
+        module.as_deref(),
+    ))
+}
+
+fn registration<T>(result: Result<T, fox_framework::template::Diagnostic>) -> Option<Diagnostic> {
+    result
+        .err()
+        .map(|e| Diagnostic::from_template(&e, None, None))
+}
+
+fn config<T>(result: Result<T, ConfigError>) -> Option<Diagnostic> {
+    result.err().map(|e| Diagnostic::from_config(&e))
+}
+
+fn limits(change: impl FnOnce(&mut Limits)) -> Limits {
+    let mut limits = Limits::default();
+    change(&mut limits);
+    limits
+}
+
+/// An engine with tighter limits; building it may already hit a limit.
+fn limited(limits: Limits) -> Result<Arc<Engine>, fox_framework::template::Diagnostic> {
+    builder().limits(limits).build().map(Arc::new)
+}
+
+fn server(change: impl FnOnce(&mut ServerConfig)) -> Option<Diagnostic> {
+    let mut settings = ServerConfig::default();
+    change(&mut settings);
+    config(FoxFactory::create(settings))
+}
+
+fn health_config(change: impl FnOnce(&mut HealthConfig)) -> Option<Diagnostic> {
+    let mut settings = HealthConfig::default();
+    change(&mut settings);
+    let app = FoxFactory::create(ServerConfig::default()).unwrap();
+    config(app.health_endpoints(settings))
+}
+
+type Probe = std::future::Ready<Result<(), Box<dyn std::error::Error + Send + Sync>>>;
+
+fn check(name: &str) -> health::FnCheck<impl Fn() -> Probe + Send + Sync + use<>> {
+    health::from_fn(name.to_owned(), || std::future::ready(Ok(())))
+}
+
+fn cors(change: impl FnOnce(&mut CorsConfig)) -> Option<Diagnostic> {
+    let mut settings = CorsConfig {
+        origins: vec!["https://app.example".into()],
+        methods: vec![Method::GET],
+        headers: vec![],
+        credentials: false,
+    };
+    change(&mut settings);
+    config(Cors::new(settings))
+}
+
+fn rate(change: impl FnOnce(&mut RateLimitConfig)) -> Option<Diagnostic> {
+    let mut settings = RateLimitConfig::default();
+    change(&mut settings);
+    config(RateLimiter::new(settings))
+}
+
+fn assets(entries: &[(&str, &str)]) -> Option<Diagnostic> {
+    config(StaticAssets::new(entries.iter().map(|(path, mime)| {
+        StaticAsset::new(*path, b"x".to_vec(), *mime)
+    })))
+}
+
+const PAGE: &str = r#"Input::title: string = () => data.title;
+<!DOCTYPE html><html><head><title>$title</title></head><body><p>$title</p></body></html>"#;
+
+/// A valid site; `change` edits its manifest before `site::check` runs.
+fn site_case(change: impl FnOnce(&mut Value, &Temp)) -> Option<Diagnostic> {
+    let temp = Temp::new();
+    temp.write("page.fox", PAGE)
+        .write("page.json", r#"{"title":"Fox"}"#)
+        .write("site.css", "body{}");
+    let mut manifest = json!({
+        "format_version": 1, "data_type": "Page",
+        "records": {"Page": {"title": {"type": "string"}}},
+        "templates": {"page.fox": "page.fox"},
+        "pages": [{"route": "/", "template": "page.fox", "data": "page.json"}],
+        "assets": [{"route": "/site.css", "source": "site.css"}],
+        "output": "dist"
+    });
+    change(&mut manifest, &temp);
+    if !temp.0.join("fox.site.json").exists() {
+        temp.write(
+            "fox.site.json",
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        );
+    }
+    site::check(temp.0.join("fox.site.json"))
+        .diagnostics
+        .into_iter()
+        .next()
+}
+
+fn component(child: &str, props: &str) -> Option<Diagnostic> {
+    let page = format!(
+        r#"Use::child = "child.fox";<main><fox:component name="child" props='{props}'></fox:component></main>"#
+    );
+    bundle(&[("page.fox", &page), ("child.fox", child)])
+}
+
+const CHILD: &str = r#"Fragment::flow;Input::text: string;<p>$text</p>"#;
+const SLOTTED: &str =
+    r#"Fragment::flow;Slot::body: flow;<div><fox:slot name="body"></fox:slot></div>"#;
+
+fn fill(inner: &str) -> Option<Diagnostic> {
+    let page = format!(
+        r#"Use::child = "child.fox";<main><fox:component name="child" props='{{}}'>{inner}</fox:component></main>"#
+    );
+    bundle(&[("page.fox", &page), ("child.fox", SLOTTED)])
+}
+
+fn template_cases() -> Vec<Case> {
+    let recursive = || {
+        registration(
+            EngineBuilder::new("Node")
+                .record(
+                    "Node",
+                    Record::new([("next", Field::optional(Type::Named("Node".into())))]).unwrap(),
+                )
+                .unwrap()
+                .build(),
+        )
+    };
+    let cancelled = || {
+        let cancellation = Cancellation::default();
+        cancellation.cancel();
+        let source = "<p>x</p>";
+        engine()
+            .compile_with(source, cancellation)
+            .err()
+            .map(|e| from_template(&e, source))
+    };
+    let modules = || {
+        let mut items: Vec<(String, String)> = (0..129)
+            .map(|i| (format!("m{i}.fox"), "Fragment::flow;<p>x</p>".to_owned()))
+            .collect();
+        items.push(("page.fox".into(), "<p>x</p>".into()));
+        let items: Vec<(&str, &str)> = items
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        bundle(&items)
+    };
+    vec![
+        // Registration.
+        ("FOX-T0002", None, registration(EngineBuilder::new("Page").record("bad name", Record::new([("x", Field::required(Type::String))]).unwrap()))),
+        ("FOX-T0003", None, registration(EngineBuilder::new("Page").helper(Helper::new("", "1", vec![], Type::String, |_, _| Ok(json!("")))))),
+        ("FOX-T0004", None, registration(EngineBuilder::new("Missing").build())),
+        ("FOX-T0005", None, registration(Record::new([("bad name", Field::required(Type::String))]))),
+        ("FOX-T0006", None, recursive()),
+        ("FOX-T0007", None, registration(EngineBuilder::new("Page").record("Page", Record::new([("x", Field::required(Type::Named("Nope".into())))]).unwrap()).unwrap().build())),
+        ("FOX-T0008", None, registration(builder().limits(limits(|l| l.depth = 0)).build())),
+        // Declarations and expressions.
+        ("FOX-T0009", Some((1, 30)), compile("Input::title: string = () => ;<p></p>")),
+        ("FOX-T0010", Some((1, 9)), compile("Input::título: string = \"Fox\";<p></p>")),
+        ("FOX-T0011", Some((1, 11)), compile("Input::x: 1 = \"a\";<p></p>")),
+        ("FOX-T0012", Some((1, 20)), compile("Input::x: string = \"abc;<p></p>")),
+        ("FOX-T0013", Some((1, 25)), compile("Input::amount: number = 01;<p></p>")),
+        ("FOX-T0014", Some((1, 25)), compile("Input::amount: number = 1e400;<p></p>")),
+        ("FOX-T0016", Some((2, 8)), compile("Input::a: string = \"x\";\nInput::a: string = \"y\";<p></p>")),
+        ("FOX-T0017", Some((1, 20)), compile("Input::a: string = data.title;<p></p>")),
+        ("FOX-T0018", Some((1, 1)), compile("Input::title?: string = () => \"Fox\";<p></p>")),
+        ("FOX-T0019", Some((1, 68)), component(CHILD, r#"{["text"]:"x"}"#)),
+        ("FOX-T0020", Some((1, 79)), component(CHILD, r#"{"text":"x","text":"y"}"#)),
+        // Names and types.
+        ("FOX-T0021", Some((2, 30)), compile("Input::title: string = \"Fox\";\nInput::label: string = () => inputs.Title;<p></p>")),
+        ("FOX-T0022", Some((1, 29)), compile("Input::text: string = () => locals.card.heading;<p></p>")),
+        ("FOX-T0023", Some((1, 26)), compile("Input::x: string = () => helpers.nope();<p></p>")),
+        ("FOX-T0024", Some((1, 26)), compile("Input::x: string = () => data.nope;<p></p>")),
+        ("FOX-T0025", Some((1, 26)), compile("Input::x: string = () => inputs;<p></p>")),
+        ("FOX-T0026", Some((1, 26)), compile("Input::x: string = () => locals;<p></p>")),
+        ("FOX-T0027", Some((1, 26)), compile("Input::x: string = () => helpers.text.upper();<p></p>")),
+        ("FOX-T0028", Some((1, 45)), compile("Input::x: string = () => helpers.text.upper(1);<p></p>")),
+        ("FOX-T0029", Some((1, 26)), compile("Input::x: string = () => \"a\" + 1;<p></p>")),
+        ("FOX-T0030", Some((1, 26)), compile("Input::x: number = () => \"a\";<p></p>")),
+        ("FOX-T0031", Some((1, 26)), compile("Input::x: string = () => data.title.foo ?? \"x\";<p></p>")),
+        ("FOX-T0032", Some((1, 24)), bundle(&[("page.fox", r#"<main><fox:each items="data.maybe" as="item"></fox:each></main>"#)])),
+        ("FOX-T0033", Some((1, 1)), compile("Input::label: string = () => inputs.label;<p></p>")),
+        // Modules and composition.
+        ("FOX-T0034", None, {
+            let sources = sources(&[("a/%2e.fox", "<p>x</p>")]);
+            engine().compile_bundle("a/%2e.fox", &sources).err().map(|e| Diagnostic::from_template(&e.diagnostic, None, None))
+        }),
+        ("FOX-T0035", Some((1, 1)), bundle(&[("page.fox", r#"Use::missing = "missing.fox";<p>x</p>"#)])),
+        ("FOX-T0036", Some((1, 1)), bundle(&[("page.fox", r#"Use::a = "a.fox";<p>x</p>"#), ("a.fox", r#"Use::b = "b.fox";Fragment::flow;<p>a</p>"#), ("b.fox", r#"Use::a = "a.fox";Fragment::flow;<p>b</p>"#)])),
+        ("FOX-T0037", Some((1, 16)), bundle(&[("page.fox", "Fragment::flow;<p>x</p>")])),
+        ("FOX-T0038", Some((1, 1)), bundle(&[("page.fox", r#"Use::child "child.fox";<p>x</p>"#)])),
+        ("FOX-T0039", Some((1, 16)), bundle(&[("page.fox", r#"Use::c = "c.fox";<p>x</p>"#), ("c.fox", "Fragment::flow;Fragment::flow;<p>x</p>")])),
+        ("FOX-T0040", Some((1, 1)), bundle(&[("page.fox", r#"Use::c = "c.fox";<p>x</p>"#), ("c.fox", "Fragment::block;<p>x</p>")])),
+        ("FOX-T0041", Some((1, 1)), bundle(&[("page.fox", "Slot::body;<p>x</p>")])),
+        ("FOX-T0042", Some((1, 7)), bundle(&[("page.fox", "<main><fox:loop></fox:loop></main>")])),
+        ("FOX-T0043", Some((1, 7)), bundle(&[("page.fox", "<main><fox:if test=true></fox:if></main>")])),
+        ("FOX-T0044", Some((1, 27)), bundle(&[("page.fox", r#"<main><fox:if test="true" test="false"></fox:if></main>"#)])),
+        ("FOX-T0045", Some((1, 7)), bundle(&[("page.fox", "<main><fox:if></fox:if></main>")])),
+        ("FOX-T0046", Some((1, 62)), bundle(&[("page.fox", r#"<main><fox:if test="true"><fox:each items="data.tags" as="t"></fox:if></fox:each></main>"#)])),
+        ("FOX-T0047", Some((1, 7)), bundle(&[("page.fox", r#"<main><fox:if test="true"><p>x</p></main>"#)])),
+        ("FOX-T0048", Some((1, 7)), bundle(&[("page.fox", "<main></fox:if></main>")])),
+        ("FOX-T0049", Some((1, 7)), bundle(&[("page.fox", r#"<main><fox:component name="missing" props='{}'></fox:component></main>"#)])),
+        ("FOX-T0050", Some((1, 67)), component(CHILD, "data")),
+        ("FOX-T0051", Some((1, 87)), component(CHILD, r#"{"text":"x","extra":"y"}"#)),
+        ("FOX-T0052", Some((1, 75)), component("Fragment::flow;Input::text: string = () => \"c\";<p>$text</p>", r#"{"text":"x"}"#)),
+        ("FOX-T0053", Some((1, 67)), component(CHILD, "{}")),
+        ("FOX-T0054", Some((1, 71)), fill("text")),
+        ("FOX-T0055", Some((1, 7)), bundle(&[("page.fox", r#"<main><fox:fill name="x"></fox:fill></main>"#)])),
+        ("FOX-T0056", Some((1, 71)), fill(r#"<fox:fill name="unknown"></fox:fill>"#)),
+        ("FOX-T0057", Some((1, 104)), fill(r#"<fox:fill name="body"></fox:fill><fox:fill name="body"></fox:fill>"#)),
+        ("FOX-T0058", Some((1, 32)), fill("")),
+        ("FOX-T0059", Some((1, 7)), bundle(&[("page.fox", r#"<main><fox:slot name="nope"></fox:slot></main>"#)])),
+        ("FOX-T0060", Some((1, 47)), bundle(&[("page.fox", r#"Slot::body?: flow;<main><fox:slot name="body">x</fox:slot></main>"#)])),
+        ("FOX-T0061", Some((1, 79)), bundle(&[("page.fox", r#"Slot::body?: flow;<main><fox:slot name="body"></fox:slot><fox:if test="false"><fox:slot name="body"></fox:slot></fox:if></main>"#)])),
+        ("FOX-T0062", Some((1, 46)), bundle(&[("page.fox", r#"<main><fox:each items="data.cards" as="card"><fox:each items="data.cards" as="card"></fox:each></fox:each></main>"#)])),
+        // HTML.
+        ("FOX-T0063", Some((2, 4)), compile("Input::title: string = () => data.title;\n<p>$titel</p>")),
+        ("FOX-T0064", Some((1, 1)), compile("<p>{{title}}</p>")),
+        ("FOX-T0065", Some((1, 1)), compile("<action>x</action>")),
+        ("FOX-T0066", Some((1, 1)), compile("<p>x</p><script>x</script>")),
+        ("FOX-T0067", Some((1, 24)), compile("Input::t: string = \"a\";<p onclick=\"$t\">x</p>")),
+        ("FOX-T0068", Some((1, 1)), compile("<p>fox-internal-slot-1</p>")),
+        ("FOX-T0069", Some((1, 16)), component("Fragment::flow;<html><body><p>x</p></body></html>", "{}")),
+        ("FOX-T0070", Some((1, 26)), bundle(&[("page.fox", r#"Use::child = "child.fox";<p><fox:component name="child" props='{}'></fox:component></p>"#), ("child.fox", "Fragment::flow;<article>child</article>")])),
+        ("FOX-T0071", Some((1, 26)), bundle(&[("page.fox", r#"Use::child = "child.fox";<main><fox:component name="child" props='{}'></fox:component></main>"#), ("child.fox", "<p>document child</p>")])),
+        ("FOX-T0072", Some((1, 26)), bundle(&[("page.fox", r#"Use::child = "child.fox";<a href="/x"><fox:component name="child" props='{}'></fox:component></a>"#), ("child.fox", r#"Fragment::phrasing;<a href="/y">y</a>"#)])),
+        ("FOX-T0073", Some((1, 1)), bundle(&[("page.fox", r#"<table><fox:if test="true"><tr><td>x</td></tr></fox:if></table>"#)])),
+        // Data, bindings and rendering.
+        ("FOX-T0076", None, render("<p>x</p>", data(), json!(1))),
+        ("FOX-T0077", None, registration(engine().validate_data(&json!({"title":1, "url":"/", "tags":[], "labels":{}, "cards":[]})))),
+        ("FOX-T0078", None, registration(engine().validate_data(&json!({"url":"/", "tags":[], "labels":{}, "cards":[]})))),
+        ("FOX-T0084", Some((1, 26)), render("Input::x: string = () => data.tags[-1] ?? \"none\";<p>$x</p>", data(), json!({}))),
+        ("FOX-T0087", Some((1, 26)), render("Input::x: string = () => helpers.fail();<p>$x</p>", data(), json!({}))),
+        ("FOX-T0088", Some((1, 26)), render("Input::x: string = () => helpers.bad();<p>$x</p>", data(), json!({}))),
+        ("FOX-T0089", Some((1, 41)), render("Input::t: string[] = () => data.tags;<p>$t</p>", data(), json!({}))),
+        ("FOX-T0090", Some((1, 44)), render("Input::u: string = () => data.url;<a href=\"$u\">x</a>", json!({"title":"t", "url":"javascript:alert(1)", "tags":[], "labels":{}, "cards":[]}), json!({}))),
+        ("FOX-T0091", None, {
+            let template = engine().compile("<p>x</p>").unwrap();
+            template.render_with(&data(), &json!({}), RenderOptions { limits: Some(limits(|l| l.work += 1)), ..RenderOptions::default() }).err().map(|e| from_template(&e, "<p>x</p>"))
+        }),
+        ("FOX-T0092", None, cancelled()),
+        // Resource limits.
+        ("FOX-T0093", None, registration(limited(limits(|l| l.source_bytes = 4)).and_then(|e| e.compile("<p>long</p>").map(drop)))),
+        ("FOX-T0094", None, registration(limited(limits(|l| l.input_bytes = 4)).and_then(|e| e.validate_data(&data())))),
+        ("FOX-T0095", None, {
+            let template = engine().compile("<p>long enough</p>").unwrap();
+            template.render_with(&data(), &json!({}), RenderOptions { limits: Some(limits(|l| l.output_bytes = 4)), ..RenderOptions::default() }).err().map(|e| from_template(&e, ""))
+        }),
+        ("FOX-T0096", None, registration(limited(limits(|l| l.work = 10)).and_then(|e| e.compile("<p>long enough to need work</p>").map(drop)))),
+        ("FOX-T0097", None, registration(limited(limits(|l| l.depth = 2)).and_then(|e| e.validate_data(&json!({"title":"t", "url":"/", "tags":[], "labels":{}, "cards":[{"heading":"h"}]}))))),
+        ("FOX-T0098", None, modules()),
+    ]
+}
+
+fn config_cases() -> Vec<Case> {
+    let app = || FoxFactory::create(ServerConfig::default()).unwrap();
+    let renderer = || {
+        let bundle = engine()
+            .compile_bundle("page.fox", &sources(&[("page.fox", "<p>x</p>")]))
+            .unwrap();
+        config(HttpRenderer::new(Arc::new(bundle), 0))
+    };
+    vec![
+        ("FOX-C0002", None, server(|c| c.max_body_bytes = 0)),
+        (
+            "FOX-C0003",
+            None,
+            server(|c| c.request_timeout = Duration::ZERO),
+        ),
+        (
+            "FOX-C0004",
+            None,
+            server(|c| c.request_timeout = Duration::MAX),
+        ),
+        ("FOX-C0005", None, server(|c| c.max_connections = 0)),
+        (
+            "FOX-C0006",
+            None,
+            health_config(|c| c.liveness_path = "no-slash".into()),
+        ),
+        (
+            "FOX-C0007",
+            None,
+            health_config(|c| c.readiness_path = c.liveness_path.clone()),
+        ),
+        (
+            "FOX-C0008",
+            None,
+            health_config(|c| c.cache_ttl = Duration::from_secs(61)),
+        ),
+        (
+            "FOX-C0009",
+            None,
+            health_config(|c| c.total_timeout = Duration::ZERO),
+        ),
+        (
+            "FOX-C0010",
+            None,
+            health_config(|c| c.shutdown_grace = Duration::from_secs(301)),
+        ),
+        (
+            "FOX-C0011",
+            None,
+            config(app().health_check(check("Bad Name"))),
+        ),
+        (
+            "FOX-C0012",
+            None,
+            config(app().health_check(check("db").with_timeout(Duration::ZERO))),
+        ),
+        (
+            "FOX-C0013",
+            None,
+            config((0..65).try_fold(app(), |app, i| app.health_check(check(&format!("c{i}"))))),
+        ),
+        (
+            "FOX-C0014",
+            None,
+            config(
+                app()
+                    .health_check(check("db"))
+                    .and_then(|a| a.health_check(check("db"))),
+            ),
+        ),
+        (
+            "FOX-C0015",
+            None,
+            config(
+                app()
+                    .health_endpoints(HealthConfig::default())
+                    .and_then(|a| {
+                        a.health_endpoints(HealthConfig {
+                            liveness_path: "/l2".into(),
+                            readiness_path: "/r2".into(),
+                            ..HealthConfig::default()
+                        })
+                    }),
+            ),
+        ),
+        ("FOX-C0016", None, config(Observability::new(5000))),
+        ("FOX-C0017", None, renderer()),
+        (
+            "FOX-C0018",
+            None,
+            config(Realtime::new(StreamLimits {
+                queue_capacity: 0,
+                ..StreamLimits::default()
+            })),
+        ),
+        (
+            "FOX-C0019",
+            None,
+            config(WebSocketOrigins::new(["not a url".to_owned()])),
+        ),
+        (
+            "FOX-C0020",
+            None,
+            config(WebSocketOrigins::new(["https://a.example/".to_owned()])),
+        ),
+        (
+            "FOX-C0021",
+            None,
+            config(
+                RoomsConfig {
+                    max_connections: 0,
+                    ..RoomsConfig::default()
+                }
+                .validate(),
+            ),
+        ),
+        ("FOX-C0022", None, cors(|c| c.origins.clear())),
+        (
+            "FOX-C0023",
+            None,
+            cors(|c| c.origins = vec!["https://a.example/".into()]),
+        ),
+        (
+            "FOX-C0025",
+            None,
+            cors(|c| c.methods = vec![Method::from_bytes(b"*").unwrap()]),
+        ),
+        (
+            "FOX-C0027",
+            None,
+            cors(|c| c.headers = vec!["bad header".into()]),
+        ),
+        ("FOX-C0028", None, cors(|c| c.headers = vec!["*".into()])),
+        ("FOX-C0030", None, rate(|c| c.capacity = 0)),
+        ("FOX-C0031", None, rate(|c| c.refill_per_second = 1e-300)),
+        ("FOX-C0032", None, rate(|c| c.refill_per_second = 1e300)),
+        ("FOX-C0033", None, assets(&[("/.env", "text/plain")])),
+        (
+            "FOX-C0034",
+            None,
+            assets(&[("/a.css", "text/css"), ("/A.css", "text/css")]),
+        ),
+        ("FOX-C0035", None, assets(&[("/a.css", "not a mime")])),
+    ]
+}
+
+fn contract_cases() -> Vec<Case> {
+    let first = |manifest: &str| {
+        let temp = Temp::new();
+        temp.write("fox.site.json", manifest);
+        site::check(temp.0.join("fox.site.json"))
+            .diagnostics
+            .into_iter()
+            .next()
+    };
+    let site_error = |result: Result<site::Publication, site::SiteError>| {
+        result
+            .err()
+            .map(|e| Diagnostic::new(e.fox_code(), e.to_string()))
+    };
+    vec![
+        (
+            "FOX-K0001",
+            None,
+            site_error(site::render("/nonexistent-fox-dir/fox.site.json")),
+        ),
+        (
+            "FOX-K0002",
+            Some((2, 23)),
+            first("{\n  \"format_version\": 1,,\n}"),
+        ),
+        (
+            "FOX-K0003",
+            Some((1, 30)),
+            first(r#"{"format_version": 1, "colour": "red"}"#),
+        ),
+        (
+            "FOX-K0004",
+            None,
+            site_case(|m, _| m["format_version"] = json!(2)),
+        ),
+        (
+            "FOX-K0005",
+            None,
+            site_case(|m, _| m["output"] = json!(".hidden")),
+        ),
+        (
+            "FOX-K0006",
+            None,
+            site_case(|m, _| m["pages"][0]["data"] = json!("../page.json")),
+        ),
+        (
+            "FOX-K0007",
+            None,
+            site_case(|m, _| m["pages"][0]["route"] = json!("no-slash")),
+        ),
+        (
+            "FOX-K0008",
+            None,
+            site_case(|m, _| m["assets"][0]["route"] = json!("/")),
+        ),
+        (
+            "FOX-K0009",
+            None,
+            site_case(|m, t| {
+                t.write("secret.txt", "x");
+                m["assets"][0]["source"] = json!("secret.txt");
+            }),
+        ),
+        (
+            "FOX-K0010",
+            None,
+            site_case(|m, _| {
+                m["pages"] = json!([]);
+                m["assets"] = json!([]);
+            }),
+        ),
+        (
+            "FOX-K0011",
+            None,
+            site_case(|m, _| m["pages"][0]["data"] = json!("missing.json")),
+        ),
+        (
+            "FOX-K0012",
+            None,
+            site_case(|m, t| {
+                t.write("dir.json/inner", "x");
+                m["pages"][0]["data"] = json!("dir.json");
+            }),
+        ),
+        (
+            "FOX-K0013",
+            None,
+            site_case(|_, t| {
+                t.write("page.fox", [0xff, 0xfe]);
+            }),
+        ),
+        (
+            "FOX-K0014",
+            None,
+            site_case(|m, t| {
+                for width in 3..8 {
+                    m["limits"] = json!({"input_bytes": 10usize.pow(width as u32) - 1});
+                    let size = serde_json::to_vec_pretty(m).unwrap().len();
+                    if size < 10usize.pow(width as u32) - 1 {
+                        m["limits"] = json!({"input_bytes": size});
+                        t.write("fox.site.json", serde_json::to_vec_pretty(m).unwrap());
+                        return;
+                    }
+                }
+            }),
+        ),
+        (
+            "FOX-K0015",
+            None,
+            site_case(|m, _| {
+                m["assets"] = json!([]);
+                m["limits"] = json!({"files": 2});
+            }),
+        ),
+        (
+            "FOX-K0016",
+            None,
+            site_case(|m, _| m["limits"] = json!({"output_bytes": 4})),
+        ),
+        (
+            "FOX-K0017",
+            None,
+            site_case(|m, _| m["pages"][0]["modules"] = json!({"page.fox": "page.fox"})),
+        ),
+        (
+            "FOX-K0018",
+            None,
+            site_case(|m, t| {
+                t.write("big.md", "a".repeat(300 * 1024));
+                m["templates"]["big.fox"] = json!({"markdown": "big.md"});
+            }),
+        ),
+        (
+            "FOX-K0019",
+            None,
+            site_case(|m, t| {
+                t.write("many.md", "a\n\n".repeat(30_000));
+                m["templates"]["many.fox"] = json!({"markdown": "many.md"});
+            }),
+        ),
+        (
+            "FOX-K0020",
+            None,
+            site_case(|m, t| {
+                t.write("dup.md", "# A {#x}\n\n# B {#x}\n");
+                m["templates"]["dup.fox"] = json!({"markdown": "dup.md"});
+            }),
+        ),
+        ("FOX-K0022", None, site_error(site::render(".."))),
+    ]
+}
+
+fn project_cases() -> Vec<Case> {
+    let loose = Temp::new();
+    loose.write("views/card.fox", "<p>card</p>");
+    let deep = Temp::new();
+    deep.write(&format!("{}x.txt", "d/".repeat(34)), "");
+    let unreadable = Temp::new();
+    unreadable.write("locked/x.fox", "<p>x</p>");
+    let locked = unreadable.0.join("locked");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let first = |temp: &Temp, code: &str| {
+        check_project(&temp.0)
+            .unwrap()
+            .diagnostics
+            .into_iter()
+            .find(|d| d.code == code)
+    };
+    let mut cases: Vec<Case> = vec![
+        ("FOX-P0001", None, first(&loose, "FOX-P0001")),
+        ("FOX-P0004", None, first(&deep, "FOX-P0004")),
+    ];
+    // Root can read a mode-000 directory; the case only applies otherwise.
+    if fs::read_dir(&locked).is_err() {
+        cases.push(("FOX-P0003", None, first(&unreadable, "FOX-P0003")));
+    } else {
+        cases.push((
+            "FOX-P0003",
+            None,
+            Some(Diagnostic::new(
+                "FOX-P0003",
+                "skipped: running with permission to read mode-000 directories",
+            )),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    cases
+}
+
+fn all_cases() -> Vec<Case> {
+    let mut cases = template_cases();
+    cases.extend(config_cases());
+    cases.extend(contract_cases());
+    cases.extend(project_cases());
+    cases
+}
+
+#[test]
+fn every_code_is_triggered_with_its_code_span_and_hint() {
+    let mut failures = Vec::new();
+    for (code, span, diagnostic) in all_cases() {
+        let Some(diagnostic) = diagnostic else {
+            failures.push(format!("{code}: trigger produced no failure"));
+            continue;
+        };
+        let info = lookup(code).unwrap_or_else(|| panic!("{code} is not catalogued"));
+        let actual = diagnostic.span.map(|s| (s.line, s.column));
+        if diagnostic.code != code || actual != span || diagnostic.hint != info.hint {
+            failures.push(format!(
+                "{code}: got {} span {actual:?} ({}), expected span {span:?}",
+                diagnostic.code, diagnostic.message
+            ));
+        }
+        assert!(!diagnostic.hint.is_empty());
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn every_catalogue_code_has_a_trigger_or_a_reason() {
+    let triggered: BTreeSet<&str> = all_cases().iter().map(|(code, _, _)| *code).collect();
+    let unreachable: BTreeSet<&str> = UNREACHABLE.iter().map(|(code, _)| *code).collect();
+    for info in catalogue().iter().filter(|i| i.status == Status::Active) {
+        assert!(
+            triggered.contains(info.code) ^ unreachable.contains(info.code),
+            "{} needs exactly one of: a trigger case, or an UNREACHABLE reason",
+            info.code
+        );
+    }
+    for (code, reason) in UNREACHABLE {
+        assert!(lookup(code).is_some() && !reason.is_empty());
+    }
+}
+
+/// The closest sources to the render-time guards fail earlier, at compile
+/// time, with the code a person or model can act on.
+#[test]
+fn preempted_by_static_analysis() {
+    for (source, code) in [
+        (
+            "Input::x: string | null = () => data.subtitle;<p>$x</p>",
+            "FOX-T0030",
+        ),
+        (
+            "Input::x: string = () => data.maybe[0] ?? \"none\";<p>$x</p>",
+            "FOX-T0031",
+        ),
+        (
+            "Input::i?: number;\nInput::x: string = () => data.tags[inputs.i] ?? \"none\";<p>$x</p>",
+            "FOX-T0031",
+        ),
+        (
+            "Input::o?: string;\nInput::x: string[] = () => [inputs.o];<p>x</p>",
+            "FOX-T0030",
+        ),
+        (
+            "Input::o?: string;\nInput::x: string = () => helpers.text.upper(inputs.o) ?? \"x\";<p>$x</p>",
+            "FOX-T0028",
+        ),
+    ] {
+        assert_eq!(
+            compile(source).map(|d| d.code).as_deref(),
+            Some(code),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn json_errors_point_at_the_broken_position() {
+    let temp = Temp::new();
+    temp.write(
+        "fox.site.json",
+        "{\n  \"format_version\": 1,\n  \"data_type\": \"Page\"\n  \"records\": {}\n}",
+    );
+    let diagnostic = &site::check(temp.0.join("fox.site.json")).diagnostics[0];
+    assert_eq!(diagnostic.code, "FOX-K0002");
+    assert_eq!(diagnostic.file.as_deref(), Some("fox.site.json"));
+    assert_eq!(diagnostic.span.map(|s| (s.line, s.column)), Some((4, 3)));
+}

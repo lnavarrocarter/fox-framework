@@ -370,6 +370,8 @@ impl HtmlPlan {
             error: None,
             allocated: std::mem::size_of::<Node>(),
             span,
+            whole: span,
+            lines: source_lines(source, offset, &expanded),
         });
         let sink = Arena {
             nodes: RefCell::new(vec![Node {
@@ -1144,10 +1146,46 @@ struct ParseState<'a> {
     budget: &'a mut Budget,
     error: Option<Diagnostic>,
     allocated: usize,
+    /// Span attributed to the next failure: the current token's line when
+    /// known, otherwise the whole HTML body.
     span: SourceSpan,
+    whole: SourceSpan,
+    /// Absolute span of each source line, when the tokenized text has the
+    /// same lines as the source.
+    lines: Vec<SourceSpan>,
+}
+
+/// Absolute spans of each line of `source`, or none when `tokenized` (the
+/// text html5ever reads) has a different number of lines, so tokenizer line
+/// numbers would not match source lines. Lowering only replaces bytes, never
+/// adds newlines, so equal counts mean every line is preserved.
+fn source_lines(source: &str, offset: usize, tokenized: &str) -> Vec<SourceSpan> {
+    if source.matches('\n').count() != tokenized.matches('\n').count() {
+        return Vec::new();
+    }
+    let mut start = 0;
+    source
+        .split_inclusive('\n')
+        .map(|line| {
+            let span = SourceSpan {
+                start: offset + start,
+                end: offset + start + line.trim_end_matches(['\r', '\n']).len(),
+            };
+            start += line.len();
+            span
+        })
+        .collect()
 }
 
 impl ParseState<'_> {
+    /// Attribute later failures to tokenizer line `line` (1-based).
+    fn focus(&mut self, line: u64) {
+        let index = usize::try_from(line).ok().and_then(|l| l.checked_sub(1));
+        self.span = index
+            .and_then(|index| self.lines.get(index).copied())
+            .unwrap_or(self.whole);
+    }
+
     fn charge(&mut self, units: usize) -> bool {
         if self.error.is_some() {
             return false;
@@ -1201,6 +1239,7 @@ impl TokenSink for Guard<'_, '_> {
     fn process_token(&self, token: Token, line: u64) -> TokenSinkResult<Handle> {
         {
             let mut state = self.state.borrow_mut();
+            state.focus(line);
             if !state.charge(1) {
                 return TokenSinkResult::Continue;
             }
@@ -1747,6 +1786,8 @@ mod tests {
             error: None,
             allocated,
             span: SourceSpan { start: 0, end: 1 },
+            whole: SourceSpan { start: 0, end: 1 },
+            lines: Vec::new(),
         });
         let arena = Arena {
             nodes: RefCell::new(vec![Node {
