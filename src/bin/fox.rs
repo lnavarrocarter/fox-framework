@@ -10,7 +10,8 @@ const HELP: &str = "Fox Framework CLI
 Usage:
   fox new <directory> [--framework-path <directory>]
   fox site <new|build|preview> <path>  (requires the site feature)
-  fox inspect [<directory>] [--json] [--timeout <seconds>] [-- <cargo build arguments>]
+  fox inspect [<directory>] [--json] [--timeout <seconds>] [--build-timeout <seconds>]
+              [--assume-opt-in] [-- <cargo build arguments>]
   fox --help
   fox --version
 

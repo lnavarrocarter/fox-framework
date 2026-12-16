@@ -71,7 +71,14 @@ Plugins connect in `Plugin::start`, which `describe` never calls.
 - `<directory>` defaults to the current directory, which must contain
   `Cargo.toml`.
 - `--timeout <seconds>` bounds the run of the app (default 30, at most
-  3600). The build is bounded separately, at 600 seconds.
+  3600).
+- `--build-timeout <seconds>` bounds `cargo build` (default 600, at most
+  86400); a slower build is stopped and the error names this option.
+- `--assume-opt-in` skips the static check described below, for apps that
+  call `maybe_describe` through a wrapper or from another crate. The risk:
+  the binary then runs, and may start serving, until it prints a
+  description or `--timeout` passes; then it is stopped with every process
+  it started.
 - Arguments after `--` go to `cargo build`, for example `--offline`,
   `--release`, `--features ...` or `--bin <name>` when the project has
   several binaries.
@@ -81,17 +88,25 @@ Plugins connect in `Plugin::start`, which `describe` never calls.
 Every failure exits with status 1 and explains what to do:
 
 - When the selected binary never calls `maybe_describe(` (or
-  `maybe_describe_with(`), `fox inspect` stops **before building or running
-  anything** and prints the line to add. It reads only that binary's crate
-  and its package's library crate: the root file and the files reachable
-  through `mod` declarations (including `#[path]`), ignoring comments and
-  strings. Another binary's call does not count.
+  `maybe_describe_with(`, or a name imported with
+  `use ...::maybe_describe as name`), `fox inspect` stops **before building
+  or running anything** and prints the line to add and the
+  `--assume-opt-in` escape hatch. It reads only that binary's crate and its
+  package's library crate: the root file and the files reachable through
+  `mod` declarations (including `#[path]` and attributes on the same line),
+  ignoring comments and strings. Another binary's call does not count, and
+  neither do wrappers or calls in other crates: use `--assume-opt-in` for
+  those.
 - When the binary exits without printing a description, or does not finish
   within the timeout (it probably started serving), it is stopped and the
   same hint is printed. On Unix the app runs in its own process group, and
   the whole group is stopped, including any process it started that still
   holds its output. Ctrl-C or SIGTERM on `fox inspect` stops that group
-  too before `fox inspect` exits.
+  too before `fox inspect` exits. The group is signalled in-process, and
+  only while its leader has not been reaped, so its id cannot belong to an
+  unrelated group yet. If the group cannot be signalled, or on platforms
+  without process groups, only the app itself is stopped and
+  `fox inspect` prints a warning saying so.
 - A description with an unknown `format_version` names the version and asks
   for the matching `fox` CLI.
 

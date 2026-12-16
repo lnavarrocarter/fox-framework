@@ -11,7 +11,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitStatus, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -21,21 +21,33 @@ use std::{
 const DESCRIBE_FLAG: &str = fox_framework::inspect::DESCRIBE_FLAG;
 const FORMAT_VERSION: u64 = 1;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-const BUILD_TIMEOUT: Duration = Duration::from_secs(600);
+const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(600);
+const MAX_BUILD_TIMEOUT_SECONDS: u64 = 86_400;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long output is still collected after the process has ended.
 const READ_GRACE: Duration = Duration::from_secs(5);
 const MAX_TIMEOUT_SECONDS: u64 = 3600;
 const OPT_IN_HINT: &str = "hint: call `if fox_framework::inspect::maybe_describe(&app)? { return Ok(()); }` in main after building the app and before `app.bind()`; see https://lnavarrocarter.github.io/fox-framework/en/inspect.html";
 
-pub(crate) const USAGE: &str =
-    "fox inspect [<directory>] [--json] [--timeout <seconds>] [-- <cargo build arguments>]";
+pub(crate) const USAGE: &str = "fox inspect [<directory>] [--json] [--timeout <seconds>] [--build-timeout <seconds>] [--assume-opt-in] [-- <cargo build arguments>]";
 
 struct Options {
     directory: PathBuf,
     json: bool,
     timeout: Duration,
+    build_timeout: Duration,
+    /// Skip the static opt-in check (for wrappers or calls in other crates).
+    assume_opt_in: bool,
     cargo_args: Vec<OsString>,
+}
+
+/// The value of `--name <seconds>`, within `1..=max`.
+fn seconds(name: &str, value: Option<OsString>, max: u64) -> Result<Duration, Box<dyn Error>> {
+    value
+        .and_then(|value| value.to_str()?.parse::<u64>().ok())
+        .filter(|seconds| (1..=max).contains(seconds))
+        .map(Duration::from_secs)
+        .ok_or_else(|| format!("{name} requires a number of seconds between 1 and {max}").into())
 }
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, Box<dyn Error>> {
@@ -43,6 +55,8 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, Box<dyn Er
         directory: PathBuf::from("."),
         json: false,
         timeout: DEFAULT_TIMEOUT,
+        build_timeout: DEFAULT_BUILD_TIMEOUT,
+        assume_opt_in: false,
         cargo_args: Vec::new(),
     };
     let mut directory = None;
@@ -51,13 +65,13 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, Box<dyn Er
             options.cargo_args = args.by_ref().collect();
         } else if arg == "--json" {
             options.json = true;
+        } else if arg == "--assume-opt-in" {
+            options.assume_opt_in = true;
         } else if arg == "--timeout" {
-            let seconds = args
-                .next()
-                .and_then(|value| value.to_str()?.parse::<u64>().ok())
-                .filter(|seconds| (1..=MAX_TIMEOUT_SECONDS).contains(seconds))
-                .ok_or("--timeout requires a number of seconds between 1 and 3600")?;
-            options.timeout = Duration::from_secs(seconds);
+            options.timeout = seconds("--timeout", args.next(), MAX_TIMEOUT_SECONDS)?;
+        } else if arg == "--build-timeout" {
+            options.build_timeout =
+                seconds("--build-timeout", args.next(), MAX_BUILD_TIMEOUT_SECONDS)?;
         } else if arg.to_string_lossy().starts_with('-') {
             return Err(format!("unknown inspect option {arg:?}\nusage: {USAGE}").into());
         } else if directory.replace(PathBuf::from(arg)).is_some() {
@@ -95,15 +109,24 @@ fn describe(options: &Options) -> Result<Value, Box<dyn Error>> {
         return Err(missing().into());
     }
     let target = select_target(&manifest, directory, &options.cargo_args)?;
-    if !target.calls_opt_in() {
+    if !options.assume_opt_in && !target.calls_opt_in() {
         return Err(format!(
-            "the binary `{}` ({}) never calls maybe_describe, so it cannot describe itself; nothing was built or run\n{OPT_IN_HINT}",
+            "the binary `{}` ({}) never calls maybe_describe, so it cannot describe itself; nothing was built or run\n{OPT_IN_HINT}\n\
+             If it does opt in through a wrapper or another crate, pass --assume-opt-in to skip this check. \
+             Risk: the binary then runs (and may start serving) until it prints a description or --timeout passes; \
+             then it is stopped with every process it started.",
             target.name,
             target.bin_src.display()
         )
         .into());
     }
-    let executable = build(&manifest, directory, &options.cargo_args, &target.name)?;
+    let executable = build(
+        &manifest,
+        directory,
+        &options.cargo_args,
+        &target.name,
+        options.build_timeout,
+    )?;
     let output = run_bounded(
         Command::new(&executable)
             .arg(DESCRIBE_FLAG)
@@ -183,15 +206,24 @@ struct Target {
 
 impl Target {
     /// Whether the binary's crate, or its package's library crate, calls
-    /// `maybe_describe` (or `maybe_describe_with`) outside comments and
-    /// strings, in a file reachable through `mod` declarations.
+    /// `maybe_describe` (or `maybe_describe_with`, or an alias imported with
+    /// `use ... maybe_describe as name`) outside comments and strings, in a
+    /// file reachable through `mod` declarations.
     fn calls_opt_in(&self) -> bool {
-        std::iter::once(&self.bin_src)
+        let code: Vec<String> = std::iter::once(&self.bin_src)
             .chain(&self.lib_src)
             .flat_map(|root| module_files(root))
-            .any(|file| {
-                fs::read_to_string(file).is_ok_and(|source| has_opt_in_call(&strip(&source, false)))
-            })
+            .filter_map(|file| fs::read_to_string(file).ok())
+            .map(|source| strip(&source, false))
+            .collect();
+        let mut names = vec![
+            "maybe_describe".to_owned(),
+            "maybe_describe_with".to_owned(),
+        ];
+        for code in &code {
+            names.extend(aliases(code));
+        }
+        code.iter().any(|code| has_call(code, &names))
     }
 }
 
@@ -376,22 +408,81 @@ fn is_ident(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Whether code (without comments and strings) calls `maybe_describe(` or
-/// `maybe_describe_with(`, rather than only naming or defining it.
-fn has_opt_in_call(code: &str) -> bool {
-    code.match_indices("maybe_describe").any(|(index, word)| {
-        let before = &code[..index];
-        if before.chars().next_back().is_some_and(is_ident) {
-            return false;
-        }
-        let words: Vec<_> = before.split_whitespace().rev().take(1).collect();
-        if words.first().is_some_and(|word| *word == "fn") {
-            return false;
-        }
-        let rest = &code[index + word.len()..];
-        let rest = rest.strip_prefix("_with").unwrap_or(rest);
-        rest.trim_start().starts_with('(')
+/// Occurrences of the whole identifier `name` in `code`, as byte offsets.
+fn identifier_at<'a>(code: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    code.match_indices(name).filter_map(move |(index, _)| {
+        let before = code[..index].chars().next_back();
+        let after = code[index + name.len()..].chars().next();
+        (!before.is_some_and(is_ident) && !after.is_some_and(is_ident)).then_some(index)
     })
+}
+
+/// Names that `use ... maybe_describe as name` or
+/// `use ... maybe_describe_with as name` give the opt-in functions.
+fn aliases(code: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for original in ["maybe_describe", "maybe_describe_with"] {
+        for index in identifier_at(code, original) {
+            let rest = code[index + original.len()..].trim_start();
+            let Some(rest) = rest.strip_prefix("as") else {
+                continue;
+            };
+            if !rest.starts_with(char::is_whitespace) {
+                continue;
+            }
+            let alias: String = rest
+                .trim_start()
+                .chars()
+                .take_while(|c| is_ident(*c))
+                .collect();
+            if !alias.is_empty() && alias != "_" {
+                found.push(alias);
+            }
+        }
+    }
+    found
+}
+
+/// Whether code (without comments and strings) calls one of `names`, as in
+/// `name(`, rather than only naming or defining it.
+fn has_call(code: &str, names: &[String]) -> bool {
+    names.iter().any(|name| {
+        identifier_at(code, name).any(|index| {
+            let defines = code[..index]
+                .split_whitespace()
+                .next_back()
+                .is_some_and(|word| word == "fn");
+            !defines && code[index + name.len()..].trim_start().starts_with('(')
+        })
+    })
+}
+
+/// Split leading attributes such as `#[path = "x.rs"]` or `#[cfg(test)]` off
+/// a line: returns the `path` attribute's value, if any, and the rest.
+fn leading_attributes(mut line: &str) -> (Option<String>, &str) {
+    let mut path = None;
+    while let Some(attribute) = line.strip_prefix("#[") {
+        let mut depth = 1;
+        let end = attribute.char_indices().find_map(|(index, c)| {
+            match c {
+                '[' => depth += 1,
+                ']' => depth -= 1,
+                _ => {}
+            }
+            (depth == 0).then_some(index)
+        });
+        let Some(end) = end else {
+            return (path, "");
+        };
+        let body = attribute[..end].trim();
+        if let Some(value) = body.strip_prefix("path")
+            && value.trim_start().starts_with('=')
+        {
+            path = value.split('"').nth(1).map(str::to_owned);
+        }
+        line = attribute[end + 1..].trim_start();
+    }
+    (path, line)
 }
 
 /// `root` and every file reachable from it through `mod name;` declarations,
@@ -416,12 +507,13 @@ fn module_files(root: &Path) -> Vec<PathBuf> {
         };
         let mut path_attribute = None;
         for line in strip(&source, true).lines() {
-            let line = line.trim();
-            if line.starts_with("#[path") {
-                path_attribute = line.split('"').nth(1).map(|path| parent.join(path));
-                continue;
+            // Attributes may share the line with the `mod` they annotate, or
+            // stand on lines of their own before it.
+            let (path, line) = leading_attributes(line.trim());
+            if let Some(path) = path {
+                path_attribute = Some(parent.join(path));
             }
-            if line.starts_with("#[") || line.is_empty() {
+            if line.is_empty() {
                 continue;
             }
             let tokens: Vec<_> = line.split_whitespace().collect();
@@ -464,6 +556,7 @@ fn build(
     directory: &Path,
     cargo_args: &[OsString],
     bin: &str,
+    timeout: Duration,
 ) -> Result<PathBuf, Box<dyn Error>> {
     let mut command = Command::new(cargo());
     command
@@ -478,8 +571,12 @@ fn build(
     if cargo_option(cargo_args, &["--bin"]).is_none() {
         command.args(["--bin", bin]);
     }
-    let output = run_bounded(&mut command, BUILD_TIMEOUT)?
-        .ok_or("cargo build did not finish within 600 s")?;
+    let output = run_bounded(&mut command, timeout)?.ok_or_else(|| {
+        format!(
+            "cargo build did not finish within {} s and was stopped; raise the limit with --build-timeout <seconds>",
+            timeout.as_secs()
+        )
+    })?;
     if !output.status.success() {
         return Err(format!("cargo build failed:\n{}", tail(&output.stderr)).into());
     }
@@ -503,21 +600,58 @@ struct Output {
     stderr: Vec<u8>,
 }
 
-/// Stop `child` and, on Unix, every process in its process group, such as a
-/// server or a `sleep` it spawned that still holds its output pipes.
-fn stop(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        // `std` cannot signal a process group without `unsafe`, which this
-        // crate forbids, so ask the system's `kill`.
-        let _ = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{}", child.id())])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+/// Process-group control. The child runs in its own process group so that
+/// everything it starts can be stopped together. The group is signalled only
+/// while its leader is unreaped (alive, or exited but not yet waited for), so
+/// its id cannot have been reused by an unrelated group.
+#[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox"))))]
+mod group {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+    use std::process::{Child, Command};
+
+    pub(super) fn isolate(command: &mut Command) {
+        std::os::unix::process::CommandExt::process_group(command, 0);
     }
-    let _ = child.kill();
+
+    /// Whether `child` has exited, without reaping it.
+    pub(super) fn exited(child: &mut Child) -> std::io::Result<bool> {
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        Ok(waitid(WaitId::Pid(Pid::from_child(child)), options)?.is_some())
+    }
+
+    /// SIGKILL the whole group, then the child itself. Call it before the
+    /// child is reaped. Returns a warning if the group could not be signalled.
+    pub(super) fn stop(child: &mut Child) -> Option<String> {
+        let warning = match kill_process_group(Pid::from_child(child), Signal::KILL) {
+            Ok(()) | Err(Errno::SRCH) => None,
+            Err(error) => Some(format!(
+                "could not stop process group {} ({error}); stopped only its leader, so processes it started may still run",
+                child.id()
+            )),
+        };
+        let _ = child.kill();
+        warning
+    }
+}
+
+/// Without process groups: only the child itself is stopped.
+#[cfg(not(all(unix, not(any(target_os = "openbsd", target_os = "redox")))))]
+mod group {
+    use std::process::{Child, Command};
+
+    pub(super) fn isolate(_: &mut Command) {}
+
+    pub(super) fn exited(child: &mut Child) -> std::io::Result<bool> {
+        Ok(child.try_wait()?.is_some())
+    }
+
+    pub(super) fn stop(child: &mut Child) -> Option<String> {
+        let _ = child.kill();
+        Some(
+            "process groups are not supported here; processes the app started may still run".into(),
+        )
+    }
 }
 
 /// Termination requests to `fox inspect` itself, through tokio (already a
@@ -573,8 +707,7 @@ fn run_bounded(command: &mut Command, timeout: Duration) -> Result<Option<Output
         .enable_all()
         .build()?;
     let mut interrupts = runtime.block_on(async { Interrupts::listen() })?;
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(command, 0);
+    group::isolate(command);
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -602,12 +735,13 @@ fn run_bounded(command: &mut Command, timeout: Duration) -> Result<Option<Output
     }
     drop(sender);
     let deadline = Instant::now() + timeout;
-    let waited: Result<Option<ExitStatus>, String> = runtime.block_on(async {
+    // `Ok(true)`: exited (not reaped yet); `Ok(false)`: timed out.
+    let waited: Result<bool, String> = runtime.block_on(async {
         loop {
-            match child.try_wait() {
-                Ok(Some(status)) => return Ok(Some(status)),
-                Ok(None) if Instant::now() >= deadline => return Ok(None),
-                Ok(None) => {}
+            match group::exited(&mut child) {
+                Ok(true) => return Ok(true),
+                Ok(false) if Instant::now() >= deadline => return Ok(false),
+                Ok(false) => {}
                 Err(error) => return Err(error.to_string()),
             }
             tokio::select! {
@@ -619,9 +753,12 @@ fn run_bounded(command: &mut Command, timeout: Duration) -> Result<Option<Output
             }
         }
     });
-    stop(&mut child);
-    let _ = child.wait();
-    let status = waited?;
+    // Stop the group while the leader is unreaped, then reap it.
+    if let Some(warning) = group::stop(&mut child) {
+        eprintln!("fox: warning: {warning}");
+    }
+    let status = child.wait()?;
+    let status = waited?.then_some(status);
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let grace = Instant::now() + READ_GRACE;
     for _ in 0..2 {
@@ -796,12 +933,20 @@ mod tests {
         assert_eq!(options.timeout, Duration::from_secs(5));
         assert_eq!(options.cargo_args, [OsString::from("--offline")]);
         assert_eq!(parsed(&[]).unwrap().directory, PathBuf::from("."));
+        assert!(!parsed(&[]).unwrap().assume_opt_in);
+        assert_eq!(parsed(&[]).unwrap().build_timeout, DEFAULT_BUILD_TIMEOUT);
+        let options = parsed(&["--assume-opt-in", "--build-timeout", "1800"]).unwrap();
+        assert!(options.assume_opt_in);
+        assert_eq!(options.build_timeout, Duration::from_secs(1800));
         for bad in [
             &["--yaml"][..],
             &["a", "b"],
             &["--timeout"],
             &["--timeout", "0"],
             &["--timeout", "x"],
+            &["--build-timeout"],
+            &["--build-timeout", "0"],
+            &["--build-timeout", "86401"],
         ] {
             assert!(parsed(bad).is_err(), "{bad:?}");
         }
@@ -809,7 +954,15 @@ mod tests {
 
     #[test]
     fn only_real_calls_count_as_opting_in() {
-        let calls = |source: &str| has_opt_in_call(&strip(source, false));
+        let calls = |source: &str| {
+            let code = strip(source, false);
+            let mut names = vec![
+                "maybe_describe".to_owned(),
+                "maybe_describe_with".to_owned(),
+            ];
+            names.extend(aliases(&code));
+            has_call(&code, &names)
+        };
         assert!(calls("if fox_framework::inspect::maybe_describe(&app)? {"));
         assert!(calls(
             "if inspect::maybe_describe_with (args, &app, &mut out)? {"
@@ -823,12 +976,43 @@ mod tests {
             "fn maybe_describe(app: &App) -> bool { false }",
             "use fox_framework::inspect::maybe_describe;",
             "my_maybe_describe(&app);",
+            "use fox_framework::inspect::maybe_describe as describe;\nlet x = describe;",
         ] {
             assert!(!calls(source), "{source}");
         }
+        // An alias imported with `use ... as` counts when it is called.
+        assert!(calls(
+            "use fox_framework::inspect::maybe_describe as describe;\nif describe(&app)? {}"
+        ));
+        assert!(calls(
+            "use fox_framework::inspect::{self, maybe_describe_with as with};\nwith(a, &app, &mut o)?;"
+        ));
+        assert!(!calls("use x::maybe_describe as _;\n_(&app);"));
         // Comments are removed; line breaks and code are kept.
         assert_eq!(strip("a // b\nc /* d */ e", true), "a \nc     e");
         assert_eq!(strip(r#"x("//") 'a' '"'"#, false).trim_end(), "x(    )");
+    }
+
+    /// The group is signalled before its leader is reaped: `exited` leaves
+    /// the exited child a zombie (so its process group id stays reserved),
+    /// and only `wait` after `stop` reaps it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exit_is_detected_without_reaping_the_group_leader() {
+        let mut command = Command::new("true");
+        group::isolate(&mut command);
+        let mut child = command.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !group::exited(&mut child).unwrap() {
+            assert!(Instant::now() < deadline, "`true` did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let stat = fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        let state = stat.rsplit(')').next().unwrap().trim_start();
+        assert!(state.starts_with('Z'), "{stat}");
+        assert_eq!(group::stop(&mut child), None);
+        assert!(child.wait().unwrap().success());
+        assert!(!Path::new(&format!("/proc/{}", child.id())).exists());
     }
 
     #[test]
@@ -841,7 +1025,8 @@ mod tests {
         let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
         write(
             "src/bin/app.rs",
-            "mod a;\npub(crate) mod nested;\n#[path = \"../other/x.rs\"]\nmod renamed;\n// mod skipped;\nfn main() {}\n",
+            "mod a;\npub(crate) mod nested;\n#[path = \"../other/x.rs\"]\nmod renamed;\n// mod skipped;\n\
+             #[path = \"../other/y.rs\"] mod inline_path;\n#[cfg(test)] #[allow(dead_code)] mod tested;\nfn main() {}\n",
         );
         // A non-root file's modules live in a directory named after it.
         write("src/bin/a.rs", "mod b;\n");
@@ -849,6 +1034,8 @@ mod tests {
         write("src/bin/nested/mod.rs", "mod deep;\n");
         write("src/bin/nested/deep.rs", "");
         write("src/other/x.rs", "");
+        write("src/other/y.rs", "");
+        write("src/bin/tested.rs", "");
         write("src/bin/sibling.rs", "fn main() {}");
         let mut found: Vec<_> = module_files(&root.join("src/bin/app.rs"))
             .into_iter()
@@ -865,11 +1052,13 @@ mod tests {
             found,
             [
                 "src/bin/../other/x.rs",
+                "src/bin/../other/y.rs",
                 "src/bin/a.rs",
                 "src/bin/a/b.rs",
                 "src/bin/app.rs",
                 "src/bin/nested/deep.rs",
                 "src/bin/nested/mod.rs",
+                "src/bin/tested.rs",
             ]
         );
     }

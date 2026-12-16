@@ -13,7 +13,10 @@
   `inspect::maybe_describe(&app)`, which answers the `--fox-describe`
   argument before `bind`. `fox inspect` builds the project, runs its binary
   with that argument under a timeout, and fails with a hint, without running
-  anything, when the app does not call `maybe_describe`. `fox new` projects
+  anything, when the selected binary does not call `maybe_describe`
+  (`--assume-opt-in` skips that check; `--build-timeout` bounds the build).
+  On Unix the app runs in its own process group, stopped as a whole on
+  timeout, exit, Ctrl-C or SIGTERM. `fox new` projects
   and their `AGENTS.md` opt in. New `JsonApi::mount_with_openapi` mounts
   operations and serves their OpenAPI document at a path.
 - New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),

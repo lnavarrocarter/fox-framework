@@ -280,9 +280,25 @@ fn main() {
     let stderr = String::from_utf8(bad.stderr).unwrap();
     assert!(stderr.contains("`bad`"), "{stderr}");
     assert!(stderr.contains("never calls maybe_describe"), "{stderr}");
+    // The refusal names the escape hatch and its risk.
+    assert!(stderr.contains("--assume-opt-in"), "{stderr}");
+    assert!(stderr.contains("Risk:"), "{stderr}");
     // Refused before building or running anything.
     assert!(!temp.0.join("target").exists());
     assert!(!temp.0.join("bad-started").exists());
+    // --assume-opt-in skips the check: the binary is built and run, and its
+    // missing description is reported.
+    let assumed = inspect_crate(
+        &temp,
+        &["--assume-opt-in", "--", "--offline", "--bin", "bad"],
+    );
+    assert!(!assumed.status.success());
+    let stderr = String::from_utf8(assumed.stderr).unwrap();
+    assert!(
+        stderr.contains("exited without printing a Fox app description"),
+        "{stderr}"
+    );
+    assert!(temp.0.join("bad-started").exists());
     let ambiguous = inspect_crate(&temp, &["--", "--offline"]);
     let stderr = String::from_utf8(ambiguous.stderr).unwrap();
     assert!(stderr.contains("several binaries (bad, good)"), "{stderr}");

@@ -71,7 +71,14 @@ cosa que haga bind o conecte. Los plugins conectan en `Plugin::start`, que
 - `<directory>` es por defecto el directorio actual, que debe contener
   `Cargo.toml`.
 - `--timeout <seconds>` acota la ejecución de la app (30 por defecto, como
-  mucho 3600). El build se acota aparte, a 600 segundos.
+  mucho 3600).
+- `--build-timeout <seconds>` acota `cargo build` (600 por defecto, como
+  mucho 86400); un build más lento se detiene y el error nombra esta opción.
+- `--assume-opt-in` omite la comprobación estática descrita abajo, para
+  apps que llaman a `maybe_describe` a través de un wrapper o desde otro
+  crate. El riesgo: el binario se ejecuta, y puede empezar a servir, hasta
+  que imprima una descripción o pase `--timeout`; entonces se detiene junto
+  con todo proceso que haya lanzado.
 - Los argumentos tras `--` van a `cargo build`, por ejemplo `--offline`,
   `--release`, `--features ...` o `--bin <name>` cuando el proyecto tiene
   varios binarios.
@@ -81,17 +88,25 @@ cosa que haga bind o conecte. Los plugins conectan en `Plugin::start`, que
 Todo fallo sale con estado 1 y explica qué hacer:
 
 - Si el binario seleccionado nunca llama a `maybe_describe(` (o
-  `maybe_describe_with(`), `fox inspect` se detiene **antes de compilar o
-  ejecutar nada** e imprime la línea que hay que añadir. Solo lee el crate
-  de ese binario y el crate de biblioteca de su paquete: el archivo raíz y
-  los archivos alcanzables por declaraciones `mod` (incluido `#[path]`),
-  ignorando comentarios y cadenas. La llamada de otro binario no cuenta.
+  `maybe_describe_with(`, o a un nombre importado con
+  `use ...::maybe_describe as nombre`), `fox inspect` se detiene **antes de
+  compilar o ejecutar nada** e imprime la línea que hay que añadir y la
+  salida `--assume-opt-in`. Solo lee el crate de ese binario y el crate de
+  biblioteca de su paquete: el archivo raíz y los archivos alcanzables por
+  declaraciones `mod` (incluidos `#[path]` y atributos en la misma línea),
+  ignorando comentarios y cadenas. La llamada de otro binario no cuenta, ni
+  los wrappers ni las llamadas en otros crates: para esos, usa
+  `--assume-opt-in`.
 - Si el binario termina sin imprimir una descripción, o no termina dentro
   del timeout (probablemente empezó a servir), se detiene y se imprime la
   misma pista. En Unix la app corre en su propio grupo de procesos, y se
   detiene el grupo entero, incluido cualquier proceso que haya lanzado y que
   aún tenga abierta su salida. Ctrl-C o SIGTERM sobre `fox inspect` también
-  detienen ese grupo antes de que `fox inspect` termine.
+  detienen ese grupo antes de que `fox inspect` termine. El grupo se señala
+  desde el propio proceso, y solo mientras su líder no ha sido recogido
+  (reaped), así que su id aún no puede pertenecer a otro grupo. Si no se
+  puede señalar el grupo, o en plataformas sin grupos de procesos, solo se
+  detiene la app y `fox inspect` imprime un aviso que lo dice.
 - Una descripción con un `format_version` desconocido nombra la versión y
   pide el CLI `fox` correspondiente.
 
