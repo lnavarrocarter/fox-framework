@@ -166,3 +166,5 @@ FOX-K0023	Contract	rules_not_checked
 FOX-P0007	Project	directory_link_not_followed
 FOX-P0008	Project	non_utf8_name
 FOX-P0009	Project	template_not_compiled
+FOX-P0010	Project	unreadable_path_outside_sites
+FOX-P0011	Project	non_utf8_name_outside_sites

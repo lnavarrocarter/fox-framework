@@ -74,7 +74,53 @@ impl Project {
         project.manifests.dedup();
         project.templates.sort();
         project.templates.dedup();
+        project.classify();
         Ok(project)
+    }
+
+    /// Once every manifest is known, an unreadable path (`FOX-P0003`) or a
+    /// non-UTF-8 name (`FOX-P0008`) stays an error only where it can hide
+    /// something a site needs: inside a site's directory tree, or named like
+    /// a `.fox` file or a `fox.site.json` (or the project root itself).
+    /// Elsewhere it becomes a warning (`FOX-P0010`, `FOX-P0011`).
+    fn classify(&mut self) {
+        let sites: Vec<String> = self
+            .manifests
+            .iter()
+            .map(|m| {
+                m.rsplit_once('/')
+                    .map_or(String::new(), |(dir, _)| dir.to_owned())
+            })
+            .collect();
+        let in_site = |path: &str| {
+            sites.iter().any(|dir| {
+                dir.is_empty()
+                    || path == dir
+                    || path
+                        .strip_prefix(dir.as_str())
+                        .is_some_and(|r| r.starts_with('/'))
+            })
+        };
+        let named = |path: &str| {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            name.ends_with(".fox") || name == MANIFEST
+        };
+        for diagnostic in &mut self.diagnostics {
+            let path = diagnostic.file.clone().unwrap_or_default();
+            let keep = path == "." || in_site(&path) || named(&path);
+            let code = match diagnostic.code.as_str() {
+                "FOX-P0003" if !keep => "FOX-P0010",
+                "FOX-P0008" if !keep => "FOX-P0011",
+                _ => continue,
+            };
+            let mut message = diagnostic.message.clone();
+            if code == "FOX-P0010" {
+                message.push_str(
+                    "; it is outside every site found, but any site under it was not checked",
+                );
+            }
+            *diagnostic = Diagnostic::new(code, message).in_file(path);
+        }
     }
 
     fn walk(&mut self, relative: &Path, depth: usize, walk: &mut Walk) {

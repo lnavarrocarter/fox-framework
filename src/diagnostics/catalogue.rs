@@ -1610,7 +1610,7 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Error,
         [
             "Project path cannot be read",
-            "`fox check` could not read a file or directory in the project.",
+            "`fox check` could not read a file or directory inside a site, named like a `.fox` file or `fox.site.json`, or the project root itself.",
             "Check the path's permissions, or remove the broken entry.",
         ],
     ),
@@ -1665,7 +1665,7 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Error,
         [
             "Path name is not UTF-8",
-            "A file or directory name in the project is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built.",
+            "A file or directory name inside a site, or named like a `.fox` file or `fox.site.json`, is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built.",
             "Rename the file or directory with a UTF-8 name.",
         ],
     ),
@@ -1678,6 +1678,28 @@ static CATALOGUE: &[CodeInfo] = &[
             "Template not compiled",
             "The `.fox` file passed to `fox check` is referenced by its `fox.site.json`, but other errors reported with it (in the manifest's schema, records or data) stopped the check before the template was compiled.",
             "Fix the errors reported with it, then run `fox check` on the template again.",
+        ],
+    ),
+    entry(
+        "FOX-P0010",
+        Source::Project,
+        "unreadable_path_outside_sites",
+        Severity::Warning,
+        [
+            "Path outside every site cannot be read",
+            "`fox check` could not read a file or directory that is outside every site it found and is not named like a `.fox` file or a `fox.site.json`. Any site under it was not checked.",
+            "Check the path's permissions if it holds a site, or run `fox check` on the site's directory.",
+        ],
+    ),
+    entry(
+        "FOX-P0011",
+        Source::Project,
+        "non_utf8_name_outside_sites",
+        Severity::Warning,
+        [
+            "Name outside every site is not UTF-8",
+            "A file or directory name outside every site `fox check` found is not valid UTF-8. It is not named like a `.fox` file or a `fox.site.json`, so no site uses it; anything under a directory with that name was not checked.",
+            "Rename it with a UTF-8 name if a site should use it.",
         ],
     ),
 ];

@@ -1483,7 +1483,9 @@ impl Checker {
             .filter(|id| !self.reached.contains(*id) && sources.contains_key(*id))
             .collect();
         for id in unreached {
-            let Err(error) = engine.check_module(id, &sources) else {
+            let Some((error, sources, files)) =
+                self.unreached_failure(root, engine, config, id, &sources, &files)
+            else {
                 if let Some((path, _)) = files.get(id) {
                     self.out.compiled.insert(path.clone());
                 }
@@ -1514,6 +1516,53 @@ impl Checker {
         }
     }
 }
+
+impl Checker {
+    /// Compile unreached shared template `id`: `None` if it compiles, else
+    /// the error with the module set it was found in. A shared template may
+    /// import a module that pages supply in their `modules`, so when the
+    /// shared set lacks an import, it is compiled within each such page's
+    /// module set, as that page's bundle would.
+    fn unreached_failure(
+        &mut self,
+        root: &Dir,
+        engine: &Arc<crate::template::Engine>,
+        config: &Config,
+        id: &str,
+        sources: &BTreeMap<String, String>,
+        files: &BTreeMap<String, (String, bool)>,
+    ) -> Option<ModuleFailure> {
+        let error = engine.check_module(id, sources).err()?;
+        if !missing_import(&error) {
+            return Some((error, sources.clone(), files.clone()));
+        }
+        for page in config.pages.iter().filter(|page| !page.modules.is_empty()) {
+            let (mut page_sources, mut page_files) = (sources.clone(), files.clone());
+            for (module_id, module) in &page.modules {
+                if let Some(source) = self.module(root, module) {
+                    page_sources.insert(module_id.clone(), source);
+                    page_files.insert(module_id.clone(), module_path(module));
+                }
+            }
+            match engine.check_module(id, &page_sources) {
+                Ok(()) => return None,
+                Err(found) if !missing_import(&found) => {
+                    return Some((found, page_sources, page_files));
+                }
+                Err(_) => {}
+            }
+        }
+        Some((error, sources.clone(), files.clone()))
+    }
+}
+
+/// A module's compile error, with the module sources and files it was
+/// compiled with (to locate the error).
+type ModuleFailure = (
+    crate::template::BundleDiagnostic,
+    BTreeMap<String, String>,
+    BTreeMap<String, (String, bool)>,
+);
 
 /// Whether a bundle error is an import of a module missing from `sources`.
 fn missing_import(error: &crate::template::BundleDiagnostic) -> bool {

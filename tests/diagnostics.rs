@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -805,12 +805,18 @@ fn project_cases() -> Vec<Case> {
     let deep = Temp::new();
     deep.write(&format!("{}x.txt", "d/".repeat(34)), "");
     let unreadable = Temp::new();
-    unreadable.write("locked/x.fox", "<p>x</p>");
-    let locked = unreadable.0.join("locked");
+    // Inside a site, an unreadable directory is an error; outside, a warning.
+    unreadable
+        .write("site/fox.site.json", "{")
+        .write("site/locked/x.fox", "<p>x</p>")
+        .write("other/x.fox", "<p>x</p>");
+    let locked = unreadable.0.join("site/locked");
+    let other = unreadable.0.join("other");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
     }
     let first = |temp: &Temp, code: &str| {
         check_project(&temp.0)
@@ -848,37 +854,33 @@ fn project_cases() -> Vec<Case> {
         let named = Temp::new();
         use std::os::unix::ffi::OsStrExt;
         let name = std::ffi::OsStr::from_bytes(b"bad-\xff.fox");
+        let image = std::ffi::OsStr::from_bytes(b"bad-\xff.png");
         if fs::write(named.0.join(name), "<p>x</p>").is_ok() {
+            fs::write(named.0.join(image), "").unwrap();
             cases.push(("FOX-P0008", None, first(&named, "FOX-P0008")));
+            cases.push(("FOX-P0011", None, first(&named, "FOX-P0011")));
         } else {
             // Some file systems refuse non-UTF-8 names outright.
-            cases.push((
-                "FOX-P0008",
-                None,
-                Some(Diagnostic::new(
-                    "FOX-P0008",
-                    "skipped: no non-UTF-8 names here",
-                )),
-            ));
+            for code in ["FOX-P0008", "FOX-P0011"] {
+                let skipped = Diagnostic::new(code, "skipped: no non-UTF-8 names here");
+                cases.push((code, None, Some(skipped)));
+            }
         }
     }
     // Root can read a mode-000 directory; the case only applies otherwise.
-    if fs::read_dir(&locked).is_err() {
-        cases.push(("FOX-P0003", None, first(&unreadable, "FOX-P0003")));
-    } else {
-        cases.push((
-            "FOX-P0003",
-            None,
-            Some(Diagnostic::new(
-                "FOX-P0003",
-                "skipped: running with permission to read mode-000 directories",
-            )),
-        ));
+    for code in ["FOX-P0003", "FOX-P0010"] {
+        if fs::read_dir(&locked).is_err() {
+            cases.push((code, None, first(&unreadable, code)));
+        } else {
+            let skipped = "skipped: running with permission to read mode-000 directories";
+            cases.push((code, None, Some(Diagnostic::new(code, skipped))));
+        }
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
     }
     cases
 }
@@ -1662,4 +1664,120 @@ fn a_template_shows_errors_in_the_modules_it_imports() {
     let report = check_project(temp.0.join("site/page.fox")).unwrap();
     // card.fox is in page.fox's import closure; other.fox is not.
     assert_eq!(errors_in(&report), [("FOX-T0063", Some("card.fox"))]);
+}
+
+/// A copy of the clean fixture site under `dir` in `temp`.
+fn clean_site(temp: &Temp, dir: &str) {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check/clean");
+    for entry in fs::read_dir(fixture).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+        temp.write(&format!("{dir}/{name}"), fs::read(&path).unwrap());
+    }
+}
+
+/// Unreadable paths and non-UTF-8 names are errors inside a site or when
+/// named like a `.fox` file or a manifest, and warnings elsewhere, so an
+/// unrelated locked directory or Latin-1 file name does not fail a clean
+/// project.
+#[cfg(unix)]
+#[test]
+fn unreadable_and_non_utf8_paths_fail_only_where_a_site_can_use_them() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    let latin1 = |name: &[u8]| std::ffi::OsStr::from_bytes(name).to_owned();
+    let temp = Temp::new();
+    clean_site(&temp, "site");
+    temp.write("pgdata/base/x", "").write("site/locked/x", "");
+    let outside = temp.0.join("assets");
+    fs::create_dir_all(&outside).unwrap();
+    if fs::write(outside.join(latin1(b"caf\xe9.png")), "").is_err() {
+        return; // The file system refuses non-UTF-8 names.
+    }
+    let report = check_project(&temp.0).unwrap();
+    let only_warnings = report
+        .diagnostics
+        .iter()
+        .all(|d| d.severity == Severity::Warning);
+    assert!(
+        only_warnings && !report.has_errors(),
+        "{:?}",
+        report.diagnostics
+    );
+    assert!(report.diagnostics.iter().any(|d| d.code == "FOX-P0011"));
+
+    // Locked directories outside and inside the site.
+    let lock = |path: &str, mode| {
+        fs::set_permissions(temp.0.join(path), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock("pgdata", 0o000);
+    lock("site/locked", 0o000);
+    let readable = fs::read_dir(temp.0.join("pgdata")).is_ok();
+    fs::write(temp.0.join("site").join(latin1(b"caf\xe9.png")), "").unwrap();
+    fs::write(outside.join(latin1(b"p\xe1gina.fox")), "").unwrap();
+    let report = check_project(&temp.0).unwrap();
+    lock("pgdata", 0o755);
+    lock("site/locked", 0o755);
+    let found: Vec<_> = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.as_str(), d.severity))
+        .collect();
+    let expected_errors = ["FOX-P0008", "FOX-P0008"];
+    let errors: Vec<_> = found
+        .iter()
+        .filter(|(_, s)| *s == Severity::Error)
+        .map(|(c, _)| *c)
+        .filter(|c| *c != "FOX-P0003")
+        .collect();
+    assert_eq!(errors, expected_errors, "{found:?}");
+    if !readable {
+        // Root reads mode-000 directories; otherwise both are reported.
+        assert!(found.contains(&("FOX-P0003", Severity::Error)), "{found:?}");
+        assert!(
+            found.contains(&("FOX-P0010", Severity::Warning)),
+            "{found:?}"
+        );
+    }
+}
+
+/// A shared template that imports a module pages supply in `modules` is
+/// compiled with that page's modules, not reported as importing an unknown
+/// module; an import nothing supplies is still an error.
+#[test]
+fn shared_templates_compile_with_modules_pages_supply() {
+    let layout = r#"Use::hero = "hero.fox";
+Fragment::flow;<section><fox:component name="hero" props='{"text":"x"}'></fox:component></section>"#;
+    let supplied = site_all(|manifest, temp| {
+        temp.write("layout.fox", layout).write("hero.fox", CHILD);
+        manifest["templates"]["layout.fox"] = json!("layout.fox");
+        manifest["pages"][0]["modules"] = json!({"hero.fox": "hero.fox"});
+    });
+    assert!(errors(supplied.clone()).is_empty(), "{supplied:?}");
+    let missing = site_all(|manifest, temp| {
+        temp.write("layout.fox", layout);
+        manifest["templates"]["layout.fox"] = json!("layout.fox");
+    });
+    assert_eq!(
+        codes(&errors(missing.clone())),
+        [("FOX-T0035", Some("layout.fox"))],
+        "{missing:?}"
+    );
+}
+
+/// Records are registered without resolving references, so a later record
+/// that names an earlier valid one reports nothing after an earlier bad
+/// record: only the bad record's error.
+#[test]
+fn a_bad_record_reports_no_errors_for_valid_later_records() {
+    let found = site_all(|manifest, _| {
+        manifest["records"] = json!({
+            "A": {"x": {"type": "string["}},
+            "B": {"x": {"type": "string"}},
+            "C": {"b": {"type": "B"}, "list": {"type": "B[]"}},
+            "Page": {"title": {"type": "string"}}
+        });
+    });
+    let found = errors(found);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].message.contains("record `A`"), "{found:?}");
 }
