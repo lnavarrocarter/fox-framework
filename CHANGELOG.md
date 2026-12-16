@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `site::build` now releases its build lock explicitly. Before, the `flock`
+  could outlive the build while a child process forked by another thread
+  still shared the lock file's open description, so an immediate next build
+  could see "site build is locked".
 - Stable diagnostic codes and `fox check` ([#145](https://github.com/lnavarrocarter/fox-framework/issues/145)).
   Every template, core configuration and site contract failure has a code
   (`FOX-T`, `FOX-C`, `FOX-K`, plus `FOX-P` for the checker) with a title,

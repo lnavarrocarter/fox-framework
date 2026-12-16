@@ -766,6 +766,20 @@ fn recover(root: &Dir, limits: &SiteLimits) -> Result<(), SiteError> {
     Ok(())
 }
 
+/// The held build lock, released explicitly when the build ends.
+///
+/// Closing the file is not enough: `flock` belongs to the open file
+/// description, and a child process another thread forks while the build
+/// runs shares it until the child calls `exec` (close-on-exec only closes
+/// it then). Unlocking releases the description's lock for every holder.
+struct BuildLock(std::fs::File);
+
+impl Drop for BuildLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Render and publish atomically staged files, replacing only intact owned output.
 ///
 /// A journal permits recovery if interrupted between the two directory renames.
@@ -785,6 +799,7 @@ pub fn build(manifest: impl AsRef<Path>) -> Result<Publication, SiteError> {
     }
     lock.try_lock()
         .map_err(|e| SiteError(format!("site build is locked: {e}")))?;
+    let _lock = BuildLock(lock);
     recover(&root, &limits)?;
     let old = match root.open_dir_nofollow(&output) {
         Ok(directory) => {
@@ -1628,4 +1643,37 @@ fn json_finding(error: &serde_json::Error, source: &[u8], path: &str, what: &str
     Finding::new(code, message)
         .in_file(path)
         .at(crate::diagnostics::Span::point(line, column))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BuildLock;
+
+    /// A build's lock is released when the build ends even if another
+    /// descriptor for the same open file is still alive, as in a child
+    /// process forked by another thread that has not yet called `exec`.
+    #[test]
+    fn the_build_lock_is_released_while_an_inherited_descriptor_lives() {
+        let path = std::env::temp_dir().join(format!("fox-build-lock-{}", std::process::id()));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        file.try_lock().unwrap();
+        // Shares the open file description, like an inherited descriptor.
+        let inherited = file.try_clone().unwrap();
+        drop(BuildLock(file));
+        let next = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let result = next.try_lock();
+        drop(inherited);
+        std::fs::remove_file(&path).unwrap();
+        result.unwrap();
+    }
 }
