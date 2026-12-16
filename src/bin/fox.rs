@@ -19,10 +19,9 @@ Creates a Rust HTTP application without overwriting an existing directory.
 Before the first crates.io release, supply --framework-path pointing to the
 Fox checkout. The generated app listens on FOX_ADDR (default 127.0.0.1:3000).
 
-`fox inspect` builds the app in <directory> (default .), runs it with
---fox-describe and prints its routes, middleware, plugins, health checks,
-OpenAPI path, features and config schema; --json prints the full JSON.
-The app must call fox_framework::inspect::maybe_describe before binding.
+`fox inspect` builds and runs the project's examples/fox-describe.rs, which
+prints the app's routes, middleware, plugins, health checks, OpenAPI path,
+features and config schema without serving; --json prints the full JSON.
 ";
 
 fn main() -> ExitCode {
@@ -108,10 +107,23 @@ fn run() -> Result<(), Box<dyn Error>> {
     fs::create_dir(directory)?;
     fs::create_dir(directory.join("src"))?;
     fs::write(directory.join("Cargo.toml"), manifest)?;
-    fs::write(
-        directory.join("src/main.rs"),
-        include_str!("../../examples/hello.rs"),
-    )?;
+    // The app is built in src/lib.rs, served by src/main.rs and described,
+    // without serving, by examples/fox-describe.rs (see `fox inspect`).
+    let library = name.replace('-', "_");
+    fs::create_dir(directory.join("examples"))?;
+    for (path, template) in [
+        ("src/lib.rs", include_str!("../scaffold/lib.rs")),
+        ("src/main.rs", include_str!("../scaffold/main.rs")),
+        (
+            "examples/fox-describe.rs",
+            include_str!("../scaffold/fox-describe.rs"),
+        ),
+    ] {
+        fs::write(
+            directory.join(path),
+            template.replace("__CRATE__", &library),
+        )?;
+    }
     fs::write(directory.join(".gitignore"), "/target/\n")?;
     fs::write(
         directory.join("AGENTS.md"),

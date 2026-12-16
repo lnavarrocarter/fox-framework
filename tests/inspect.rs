@@ -1,9 +1,9 @@
-//! `App::describe` and `maybe_describe`: golden output, JSON Schema, no
+//! `App::describe` and `describe_json`: golden output, JSON Schema, no
 //! secrets or config values, deterministic order and no side effects.
 
 use fox_framework::api::{JsonApi, Operation};
 use fox_framework::health::{HealthConfig, from_fn};
-use fox_framework::inspect::{AppDescription, DESCRIBE_FLAG, maybe_describe_with};
+use fox_framework::inspect::{AppDescription, describe_json};
 use fox_framework::observe::Observability;
 use fox_framework::plugins::{BoxFuture, Plugin, PluginError, PluginRegistrar, StartContext};
 use fox_framework::template::{EngineBuilder, Field, Record, Type};
@@ -254,21 +254,14 @@ fn describing_runs_no_checks_and_starts_no_plugins() {
 }
 
 #[test]
-fn maybe_describe_needs_the_flag_alone() {
+fn describe_json_is_one_line_of_the_description() {
     let calls = Arc::new(AtomicUsize::new(0));
     let app = representative_app(&calls, false);
-    let mut out = Vec::new();
-    assert!(!maybe_describe_with(Vec::<String>::new(), &app, &mut out).unwrap());
-    assert!(!maybe_describe_with(["--port", "3000"], &app, &mut out).unwrap());
-    assert!(out.is_empty());
-    let error = maybe_describe_with([DESCRIBE_FLAG, "extra"], &app, &mut out).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(out.is_empty());
-    assert!(maybe_describe_with([DESCRIBE_FLAG], &app, &mut out).unwrap());
-    let text = String::from_utf8(out).unwrap();
-    assert_eq!(text.lines().count(), 1);
-    let printed: Value = serde_json::from_str(&text).unwrap();
+    let json = describe_json(&app);
+    assert_eq!(json.lines().count(), 1);
+    let printed: Value = serde_json::from_str(&json).unwrap();
     assert_eq!(printed, serde_json::to_value(app.describe()).unwrap());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[test]

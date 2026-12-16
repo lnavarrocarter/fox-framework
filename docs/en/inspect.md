@@ -13,108 +13,108 @@ Status: **experimental**; the JSON shape is versioned and stable within
 ```sh
 fox inspect            # a short summary
 fox inspect --json     # the full description, as JSON
-fox inspect path/to/app --json -- --offline --bin api
+fox inspect path/to/app --json -- --offline -p api
 ```
 
 ## How it works
 
-A CLI cannot see the routes of a compiled Rust program by itself, so the
-application opts in, explicitly:
+A CLI cannot see the routes of a compiled Rust program by itself, and
+running the application's server to ask it would be unsafe. So the project
+has a dedicated **describe target** that never serves:
 
-1. The library builds the description. `App::describe()` returns an
-   `AppDescription` and is pure: it does not bind, start plugins, run health
-   checks, call handlers, connect anything or read the environment.
-2. The app's `main` calls `fox_framework::inspect::maybe_describe(&app)`
-   after the app is built and before `bind`. When the process was started
-   with `--fox-describe` as its only argument, it prints the description as
-   one line of JSON and returns `Ok(true)`, and `main` returns. Otherwise it
-   returns `Ok(false)` and prints nothing. `--fox-describe` with other
-   arguments is an error, never a silent server start.
-3. `fox inspect` resolves the binary with `cargo metadata`, builds it with
-   `cargo build`, runs it with `--fox-describe` and takes the last stdout
-   line that is a JSON object with a `format_version`, so log lines printed
-   before or after the description do not break it.
+1. The app is built by one function, `pub fn app(config: ServerConfig)` in
+   `src/lib.rs`. `src/main.rs` calls it and binds the result.
+2. `examples/fox-describe.rs` calls the same function and prints
+   `fox_framework::inspect::describe_json(&app)`, one line of JSON from the
+   pure `App::describe()`. It never binds, starts plugins, runs health
+   checks or connects anything.
+3. `fox inspect` finds that target with `cargo metadata`, builds it with
+   `cargo build --example fox-describe`, runs it and reads the last stdout
+   line that is a JSON object with a `format_version`, so log lines before
+   or after the description do not break it.
 
-```rust,ignore
-let app = FoxFactory::create(config)?
-    .middleware(middleware::request_logging)
-    .route(Method::GET, "/", |_| async { Ok(text("hello")) })?;
-// `fox inspect` runs the app with `--fox-describe`: print the app's
-// structure as JSON and stop before binding anything.
-if fox_framework::inspect::maybe_describe(&app)? {
-    return Ok(());
-}
-let server = app.bind().await?;
+Projects created by `fox new` have this layout:
+
+```text
+src/lib.rs                pub fn app(config: ServerConfig) -> Result<App, ...>
+src/main.rs               reads FOX_ADDR, calls app(config), binds and serves
+examples/fox-describe.rs  calls app(ServerConfig::default()), prints the description
 ```
 
-Projects created by `fox new` already make this call. There is no
-environment variable and no hidden behaviour: the flag is a command-line
-argument that only `maybe_describe` reads, and an app without the call
-ignores it.
+The describe target is this file, with your library's name:
 
-The code in `main` before the call does run, so keep the call after the last
-route, middleware and plugin, and before anything that binds or connects.
-Plugins connect in `Plugin::start`, which `describe` never calls.
+```rust,ignore
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app = my_app::app(fox_framework::ServerConfig::default())?;
+    println!("{}", fox_framework::inspect::describe_json(&app));
+    Ok(())
+}
+```
+
+Keep `app` free of side effects (no connections, no environment reads):
+connect in a plugin's `start` or after `bind`. The describe target passes
+`ServerConfig::default()`; config values never reach the description
+anyway.
+
+`fox inspect` looks for a target named `fox-describe` in the selected
+package (the user's `-p`, the package in the directory, or every member of a
+virtual workspace). An example is preferred over a binary of that name,
+because examples are never installed or deployed.
 
 ### Why this mechanism
 
-- A static reading of the source would miss routes added by plugins, loops
-  or helper functions; the app's own description is exact.
-- Running the real binary with a flag answers from the same build that would
-  serve requests, with the same features.
-- An explicit call keeps the behaviour visible in `main`, where an agent or
-  reviewer reads it. A hidden hook, or an environment variable, could make a
-  production process print instead of serving.
+- The app's own description is exact: a static reading of the source would
+  miss routes added by plugins, loops or helper functions.
+- The describe target builds the app with the same function as `main`, so
+  what is described is what is served.
+- The safe default never runs the server: there is no flag that a
+  production process could receive by mistake, and no source scanning that
+  could guess wrong.
 
 ## Options and failures
 
 - `<directory>` defaults to the current directory, which must contain
   `Cargo.toml`.
-- `--timeout <seconds>` bounds the run of the app (default 30, at most
-  3600).
+- `--timeout <seconds>` bounds the run of the describe target (default 30,
+  at most 3600).
 - `--build-timeout <seconds>` bounds `cargo build` (default 600, at most
   86400); a slower build is stopped and the error names this option.
-- `--assume-opt-in` skips the static check described below, for apps that
-  call `maybe_describe` through a wrapper or from another crate. The risk:
-  the binary then runs, and may start serving, until it prints a
-  description or `--timeout` passes; then it is stopped with every process
-  it started.
-- Arguments after `--` go to `cargo build`, for example `--offline`,
-  `--release`, `--features ...` or `--bin <name>` when the project has
-  several binaries. Unless you pass `-p`, `fox inspect` adds
-  `-p <package>` for the selected binary, so a binary outside a virtual
-  workspace's `default-members` is found.
+- Arguments after `--` go to `cargo build` untouched, for example
+  `--offline`, `--release`, `--features ...` or `-p <package>` in a
+  workspace (`-p name`, `-pname`, `--package=name` and `name@version` all
+  work). When you give no `-p`, `fox inspect` adds `-p <package>` for the
+  package it found, so a package outside a virtual workspace's
+  `default-members` is built.
+- `-- --example <name>` runs another example instead of `fox-describe`.
+- `--assume-opt-in -- --bin <name>` runs a binary that prints the
+  description when started without arguments. The risk: if it serves
+  instead, it runs until `--timeout` passes; then it is stopped with every
+  process it started. `--bin` without `--assume-opt-in` is refused before
+  anything is built.
 - `cargo` is taken from the `CARGO` variable that cargo sets for its
   subprocesses, else from `PATH`.
 
 Every failure exits with status 1 and explains what to do:
 
-- When the selected binary never calls `maybe_describe(` (or
-  `maybe_describe_with(`, or a name imported with
-  `use ...::maybe_describe as name`), `fox inspect` stops **before building
-  or running anything** and prints the line to add and the
-  `--assume-opt-in` escape hatch. It reads only that binary's crate and its
-  package's library crate: the root file and the files reachable through
-  `mod` declarations (including `#[path]` and attributes on the same line),
-  ignoring comments and strings. Another binary's call does not count, and
-  neither do wrappers or calls in other crates: use `--assume-opt-in` for
-  those.
-- When the binary exits without printing a description, or does not finish
-  within the timeout (it probably started serving), it is stopped and the
-  same hint is printed. On Unix the app runs in its own process group, and
-  the whole group is stopped, including any process it started that still
-  holds its output. SIGINT (Ctrl-C), SIGTERM, SIGHUP (terminal closed) or
-  SIGQUIT on `fox inspect` stops that group too before `fox inspect`
-  exits. SIGKILL cannot be caught: if `fox inspect` is killed that way, the
-  app keeps running. Linux's `PR_SET_PDEATHSIG` would avoid that, but
-  setting it on the child needs `unsafe` code, which the CLI forbids. The group is signalled in-process, and
-  only while its leader has not been reaped, so its id cannot belong to an
+- Without a `fox-describe` target (and without `--example` or
+  `--assume-opt-in -- --bin`), `fox inspect` stops **before building or
+  running anything** and prints the five-line example file to add.
+- When the target exits without printing a description, or does not finish
+  within the timeout, it is stopped. On Unix it runs in its own process
+  group, and the whole group is stopped, including any process it started
+  that still holds its output. SIGINT (Ctrl-C), SIGTERM, SIGHUP (terminal
+  closed) or SIGQUIT on `fox inspect` stops that group too, whenever it
+  arrives during the command. The group is signalled in-process, and only
+  while its leader has not been reaped, so its id cannot belong to an
   unrelated group yet. If the group cannot be signalled, or on platforms
-  without process groups, only the app itself is stopped and
-  `fox inspect` prints a warning saying so.
-- Output is read as it arrives. A process the app started outside its
+  without process groups, only the target itself is stopped and
+  `fox inspect` prints a warning saying so. SIGKILL cannot be caught: if
+  `fox inspect` is killed that way, the target keeps running. Linux's
+  `PR_SET_PDEATHSIG` would avoid that, but setting it on the child needs
+  `unsafe` code, which the CLI forbids.
+- Output is read as it arrives. A process the target started outside its
   process group (a `setsid` daemon, for example) may keep stdout open after
-  the app exits; `fox inspect` then keeps what it read within 5 seconds,
+  the target exits; `fox inspect` then keeps what it read within 5 seconds,
   and says that the output was cut short if no description is in it.
 - A description with an unknown `format_version` names the version and asks
   for the matching `fox` CLI.
@@ -198,13 +198,14 @@ because they are part of the framework, not of the app.
 
 ## Limits
 
-- Building the app is required, and the code in `main` before
-  `maybe_describe` runs.
+- Building the describe target is required, and it runs whatever `app`
+  does; keep `app` free of side effects.
 - The description covers what Fox knows: it does not list the fields of your
   own configuration types, the bodies routes accept (use the OpenAPI
   document for `JsonApi` routes), nor services outside plugins.
-- `fox inspect` runs one binary of one package; workspaces with several
-  apps are inspected one `--bin` (or directory) at a time.
+- `fox inspect` runs one target of one package; workspaces with several
+  apps are inspected one `-p` (or directory) at a time.
 
-The API reference documents `fox_framework::inspect`, `App::describe` and
+The API reference documents `fox_framework::inspect` (`describe_json`),
+`App::describe` and
 `JsonApi::mount_with_openapi`.

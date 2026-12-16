@@ -14,30 +14,28 @@
 //! New fields may be added within a version; removing a field or changing
 //! its meaning bumps the version.
 //!
-//! An application opts in to `fox inspect` by calling [`maybe_describe`] in
-//! `main` after building the app and before binding it:
+//! `fox inspect` never runs the application's server. It runs a dedicated
+//! describe target, `examples/fox-describe.rs`, which builds the app with
+//! the same function `main` uses and prints [`describe_json`]:
 //!
 //! ```no_run
-//! use fox_framework::{FoxFactory, Method, ServerConfig, text};
-//!
-//! # #[tokio::main] async fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! let app = FoxFactory::create(ServerConfig::default())?
-//!     .route(Method::GET, "/", |_| async { Ok(text("hi")) })?;
-//! if fox_framework::inspect::maybe_describe(&app)? {
-//!     return Ok(()); // `fox inspect` asked for the description; it was printed.
+//! # mod my_app {
+//! #     use fox_framework::{App, FoxFactory, Method, ServerConfig, text};
+//! #     pub fn app(config: ServerConfig) -> Result<App, Box<dyn std::error::Error>> {
+//! #         Ok(FoxFactory::create(config)?.route(Method::GET, "/", |_| async { Ok(text("hi")) })?)
+//! #     }
+//! # }
+//! fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     let app = my_app::app(fox_framework::ServerConfig::default())?;
+//!     println!("{}", fox_framework::inspect::describe_json(&app));
+//!     Ok(())
 //! }
-//! let server = app.bind().await?;
-//! # Ok(()) }
 //! ```
 
 use crate::App;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{ffi::OsStr, io, time::Duration};
-
-/// The only command-line argument that makes [`maybe_describe`] print the
-/// description. `fox inspect` passes it to the application binary.
-pub const DESCRIBE_FLAG: &str = "--fox-describe";
+use std::time::Duration;
 
 /// The `fox-framework` cargo features this module knows, in sorted order.
 const FEATURES: [(&str, bool); 9] = [
@@ -472,40 +470,18 @@ pub fn config_schema() -> Vec<ConfigSchema> {
     schemas
 }
 
-/// If the process was started with [`DESCRIBE_FLAG`] as its only argument,
-/// print `app.describe()` as one line of JSON to stdout and return
-/// `Ok(true)`: `main` should then return without binding. Otherwise return
-/// `Ok(false)` and print nothing.
+/// `app.describe()` as one line of JSON: what a `fox-describe` target
+/// prints for `fox inspect`. Pure, like [`App::describe`].
 ///
-/// It reads the process arguments, never environment variables. The flag
-/// with other arguments is an `InvalidInput` error rather than a silent
-/// server start. See [`maybe_describe_with`] to pass the arguments yourself.
-pub fn maybe_describe(app: &App) -> io::Result<bool> {
-    maybe_describe_with(std::env::args_os().skip(1), app, &mut io::stdout().lock())
-}
-
-/// [`maybe_describe`] with explicit arguments (without the program name)
-/// and output.
-pub fn maybe_describe_with<I, S>(args: I, app: &App, out: &mut impl io::Write) -> io::Result<bool>
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<OsStr>,
-{
-    let args: Vec<S> = args.into_iter().collect();
-    let flagged = args
-        .iter()
-        .any(|arg| arg.as_ref() == OsStr::new(DESCRIBE_FLAG));
-    if !flagged {
-        return Ok(false);
-    }
-    if args.len() != 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{DESCRIBE_FLAG} must be the only argument"),
-        ));
-    }
-    let json = serde_json::to_string(&app.describe()).map_err(io::Error::other)?;
-    writeln!(out, "{json}")?;
-    out.flush()?;
-    Ok(true)
+/// ```
+/// use fox_framework::{FoxFactory, ServerConfig};
+///
+/// let app = FoxFactory::create(ServerConfig::default())?;
+/// let json = fox_framework::inspect::describe_json(&app);
+/// assert!(!json.contains('\n'));
+/// assert!(json.starts_with(r#"{"format_version":1,"#));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+pub fn describe_json(app: &App) -> String {
+    serde_json::to_string(&app.describe()).expect("an AppDescription always serializes")
 }

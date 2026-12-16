@@ -1,14 +1,17 @@
-//! `fox inspect`: build the application in a project directory, run its
-//! binary with `--fox-describe`, and print the description it returns.
+//! `fox inspect`: build the project's describe target, run it, and print
+//! the app description it prints.
 //!
-//! The app opts in by calling `fox_framework::inspect::maybe_describe(&app)`
-//! in `main` before binding; see docs/en/inspect.md.
+//! The safe default is a dedicated target named `fox-describe` (an example,
+//! preferred, or a binary) that builds the app with the same function as
+//! `main` and prints `fox_framework::inspect::describe_json`, without
+//! serving. Another binary is run only when the user names it with
+//! `--bin <name>` and accepts the risk with `--assume-opt-in`, or names an
+//! example with `--example <name>`. See docs/en/inspect.md.
 
 use serde_json::Value;
 use std::{
     error::Error,
-    ffi::{OsStr, OsString},
-    fs,
+    ffi::OsString,
     io::Read,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
@@ -16,9 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Must match `fox_framework::inspect::DESCRIBE_FLAG`.
-const DESCRIBE_FLAG: &str = fox_framework::inspect::DESCRIBE_FLAG;
 const FORMAT_VERSION: u64 = 1;
+/// The describe target `fox inspect` looks for.
+const DESCRIBE_TARGET: &str = "fox-describe";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_BUILD_TIMEOUT_SECONDS: u64 = 86_400;
@@ -26,7 +29,8 @@ const METADATA_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long output is still collected after the process has ended.
 const READ_GRACE: Duration = Duration::from_secs(5);
 const MAX_TIMEOUT_SECONDS: u64 = 3600;
-const OPT_IN_HINT: &str = "hint: call `if fox_framework::inspect::maybe_describe(&app)? { return Ok(()); }` in main after building the app and before `app.bind()`; see https://lnavarrocarter.github.io/fox-framework/en/inspect.html";
+const GUIDE: &str = "https://lnavarrocarter.github.io/fox-framework/en/inspect.html";
+const RISK: &str = "Risk: that binary runs (and may start serving) until it prints a description or --timeout passes; then it is stopped with every process it started.";
 
 pub(crate) const USAGE: &str = "fox inspect [<directory>] [--json] [--timeout <seconds>] [--build-timeout <seconds>] [--assume-opt-in] [-- <cargo build arguments>]";
 
@@ -35,7 +39,7 @@ struct Options {
     json: bool,
     timeout: Duration,
     build_timeout: Duration,
-    /// Skip the static opt-in check (for wrappers or calls in other crates).
+    /// Accept running the binary named with `-- --bin <name>`.
     assume_opt_in: bool,
     cargo_args: Vec<OsString>,
 }
@@ -85,7 +89,10 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, Box<dyn Er
 
 pub(crate) fn command(args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
     let options = parse(args)?;
-    let description = describe(&options)?;
+    // One runtime and one set of signal listeners for every process this
+    // command runs, so a signal between two runs is never lost.
+    let mut session = Session::new()?;
+    let description = describe(&options, &mut session)?;
     if options.json {
         println!("{}", serde_json::to_string_pretty(&description)?);
     } else {
@@ -94,7 +101,7 @@ pub(crate) fn command(args: impl Iterator<Item = OsString>) -> Result<(), Box<dy
     Ok(())
 }
 
-fn describe(options: &Options) -> Result<Value, Box<dyn Error>> {
+fn describe(options: &Options, session: &mut Session) -> Result<Value, Box<dyn Error>> {
     let missing = || {
         format!(
             "{} has no Cargo.toml; run fox inspect in a Fox project or pass its directory",
@@ -107,43 +114,31 @@ fn describe(options: &Options) -> Result<Value, Box<dyn Error>> {
     if !manifest.is_file() {
         return Err(missing().into());
     }
-    let target = select_target(&manifest, directory, &options.cargo_args)?;
-    if !options.assume_opt_in && !target.calls_opt_in() {
-        return Err(format!(
-            "the binary `{}` ({}) never calls maybe_describe, so it cannot describe itself; nothing was built or run\n{OPT_IN_HINT}\n\
-             If it does opt in through a wrapper or another crate, pass --assume-opt-in to skip this check. \
-             Risk: the binary then runs (and may start serving) until it prints a description or --timeout passes; \
-             then it is stopped with every process it started.",
-            target.name,
-            target.bin_src.display()
-        )
-        .into());
-    }
+    let target = choose_target(&manifest, directory, options, session)?;
     let executable = build(
         &manifest,
         directory,
         &options.cargo_args,
         &target,
         options.build_timeout,
+        session,
     )?;
     let output = run_bounded(
-        Command::new(&executable)
-            .arg(DESCRIBE_FLAG)
-            .current_dir(directory),
+        session,
+        Command::new(&executable).current_dir(directory),
         options.timeout,
     )?;
+    let what = format!("the {} `{}`", target.kind, target.name);
     let Some(output) = output else {
         return Err(format!(
-            "{} did not print a description within {} s and was stopped, with every process it started; it probably started serving instead\n{OPT_IN_HINT}",
-            executable.display(),
+            "{what} did not print a description within {} s and was stopped, with every process it started; a describe target must print the description and exit without serving. See {GUIDE}",
             options.timeout.as_secs()
         )
         .into());
     };
     if !output.status.success() {
         return Err(format!(
-            "{} {DESCRIBE_FLAG} failed ({}):\n{}\n{OPT_IN_HINT}",
-            executable.display(),
+            "{what} failed ({}):\n{}",
             output.status,
             tail(&output.stderr)
         )
@@ -169,8 +164,7 @@ fn describe(options: &Options) -> Result<Value, Box<dyn Error>> {
             ""
         };
         return Err(format!(
-            "{} {DESCRIBE_FLAG} exited without printing a Fox app description{cut}\n{OPT_IN_HINT}",
-            executable.display()
+            "{what} exited without printing a Fox app description{cut}; it should print fox_framework::inspect::describe_json(&app). See {GUIDE}"
         )
         .into());
     };
@@ -184,65 +178,106 @@ fn describe(options: &Options) -> Result<Value, Box<dyn Error>> {
     }
 }
 
-/// The value of a cargo option such as `--bin name` or `--bin=name`.
-fn cargo_option(args: &[OsString], names: &[&str]) -> Option<String> {
+/// Every value of a cargo option, in the forms cargo accepts: `--bin x`,
+/// `--bin=x`, and for short options also `-px` and `-p=x`.
+fn cargo_values(args: &[OsString], long: &str, short: Option<&str>) -> Vec<String> {
+    let mut values = Vec::new();
     let mut args = args.iter().map(|arg| arg.to_string_lossy());
     while let Some(arg) = args.next() {
-        for name in names {
-            if arg == *name {
-                return args.next().map(|value| value.into_owned());
+        let separate = arg == long || short.is_some_and(|short| arg == short);
+        if separate {
+            if let Some(value) = args.next() {
+                values.push(value.into_owned());
             }
-            if let Some(value) = arg.strip_prefix(&format!("{name}=")) {
-                return Some(value.to_owned());
-            }
+        } else if let Some(value) = arg.strip_prefix(&format!("{long}=")) {
+            values.push(value.to_owned());
+        } else if let Some(value) = short.and_then(|short| arg.strip_prefix(short))
+            && !value.is_empty()
+        {
+            values.push(value.strip_prefix('=').unwrap_or(value).to_owned());
         }
     }
-    None
+    values
 }
 
-/// The binary `fox inspect` will run, and the sources of its crate.
+/// The package name in a cargo package spec: `name`, `name@1.2.3`,
+/// `name:1.2.3`, or a package id URL such as `path+file:///w/name#0.1.0` or
+/// `https://host/repo#name@1.2.3`.
+fn package_name(spec: &str) -> &str {
+    let (url, fragment) = match spec.split_once('#') {
+        Some((url, fragment)) => (Some(url), fragment),
+        None if spec.contains("://") => (Some(spec), ""),
+        None => (None, spec),
+    };
+    let name = fragment.split(['@', ':']).next().unwrap_or_default();
+    match url {
+        Some(url) if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) => url
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or_default(),
+        _ => name,
+    }
+}
+
+/// What `fox inspect` builds and runs.
 struct Target {
+    /// `example` or `bin`.
+    kind: &'static str,
     name: String,
-    /// The package that owns the binary; passed as `-p` unless the user
-    /// chose one, because `--bin` alone only searches a virtual
-    /// workspace's `default-members`.
-    package: String,
-    bin_src: PathBuf,
-    /// The package's library crate, which `main` may call into.
-    lib_src: Option<PathBuf>,
+    /// Cargo arguments `fox inspect` adds to the user's to select it.
+    added: Vec<String>,
 }
 
-impl Target {
-    /// Whether the binary's crate, or its package's library crate, calls
-    /// `maybe_describe` (or `maybe_describe_with`, or an alias imported with
-    /// `use ... maybe_describe as name`) outside comments and strings, in a
-    /// file reachable through `mod` declarations.
-    fn calls_opt_in(&self) -> bool {
-        let code: Vec<String> = std::iter::once(&self.bin_src)
-            .chain(&self.lib_src)
-            .flat_map(|root| module_files(root))
-            .filter_map(|file| fs::read_to_string(file).ok())
-            .map(|source| strip(&source, false))
-            .collect();
-        let mut names = vec![
-            "maybe_describe".to_owned(),
-            "maybe_describe_with".to_owned(),
-        ];
-        for code in &code {
-            names.extend(aliases(code));
-        }
-        code.iter().any(|code| has_call(code, &names))
-    }
+/// The `fox-describe` example file to add, for the error that asks for it.
+fn describe_example(library: Option<&str>) -> String {
+    let library = library.unwrap_or("my_app");
+    format!(
+        "fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    let app = {library}::app(fox_framework::ServerConfig::default())?;\n    println!(\"{{}}\", fox_framework::inspect::describe_json(&app));\n    Ok(())\n}}"
+    )
 }
 
-/// Resolve the binary that `cargo build` will produce for these arguments,
-/// with `cargo metadata` (no dependency resolution, no build).
-fn select_target(
+/// Choose the target: the user's `--example`, the user's `--bin` with
+/// `--assume-opt-in`, or the selected package's `fox-describe` target,
+/// located with `cargo metadata` (no dependency resolution, no build).
+fn choose_target(
     manifest: &Path,
     directory: &Path,
-    cargo_args: &[OsString],
+    options: &Options,
+    session: &mut Session,
 ) -> Result<Target, Box<dyn Error>> {
+    let args = &options.cargo_args;
+    let bins = cargo_values(args, "--bin", None);
+    let examples = cargo_values(args, "--example", None);
+    match (bins.as_slice(), examples.as_slice()) {
+        ([], [example]) => {
+            return Ok(Target {
+                kind: "example",
+                name: example.clone(),
+                added: Vec::new(),
+            });
+        }
+        ([bin], []) if options.assume_opt_in => {
+            return Ok(Target {
+                kind: "bin",
+                name: bin.clone(),
+                added: Vec::new(),
+            });
+        }
+        ([bin], []) => {
+            return Err(format!(
+                "fox inspect runs `--bin {bin}` only with --assume-opt-in, because it may serve instead of describing; nothing was built or run.\n{RISK}\nThe safe default is an examples/{DESCRIBE_TARGET}.rs target."
+            )
+            .into());
+        }
+        ([], []) => {}
+        _ => return Err("pass at most one --bin or --example after --".into()),
+    }
+    if options.assume_opt_in {
+        return Err("--assume-opt-in needs the binary to run: pass `-- --bin <name>`".into());
+    }
     let output = run_bounded(
+        session,
         Command::new(cargo())
             .args([
                 "metadata",
@@ -261,296 +296,85 @@ fn select_target(
     }
     let metadata: Value = serde_json::from_slice(&output.stdout)?;
     let packages = list(&metadata["packages"]);
-    let package = cargo_option(cargo_args, &["-p", "--package"]);
-    let own = |candidate: &&Value| {
-        candidate["manifest_path"]
+    let specs = cargo_values(args, "--package", Some("-p"));
+    let own = |package: &&Value| {
+        package["manifest_path"]
             .as_str()
             .and_then(|path| Path::new(path).canonicalize().ok())
             .is_some_and(|path| path == manifest)
     };
-    // `-p` names the package; otherwise the package at `manifest`, or every
-    // member of a virtual workspace.
-    let candidates: Vec<&Value> = match &package {
-        Some(name) => packages
+    // The user's `-p`; otherwise the package at `manifest`, or every member
+    // of a virtual workspace.
+    let candidates: Vec<&Value> = if !specs.is_empty() {
+        let names: Vec<_> = specs.iter().map(|spec| package_name(spec)).collect();
+        packages
             .iter()
-            .filter(|p| p["name"] == name.as_str())
-            .collect(),
-        None if packages.iter().any(|p| own(&p)) => packages.iter().filter(own).collect(),
-        None => packages.iter().collect(),
+            .filter(|package| names.iter().any(|name| package["name"] == *name))
+            .collect()
+    } else if packages.iter().any(|package| own(&package)) {
+        packages.iter().filter(own).collect()
+    } else {
+        packages.iter().collect()
     };
-    let has_kind = |target: &Value, kinds: &[&str]| {
-        list(&target["kind"])
-            .iter()
-            .any(|kind| kinds.iter().any(|wanted| kind == wanted))
-    };
-    let wanted = cargo_option(cargo_args, &["--bin"]);
-    let mut bins = Vec::new();
-    for package in &candidates {
-        for target in list(&package["targets"]) {
-            let name = target["name"].as_str().unwrap_or_default();
-            if has_kind(target, &["bin"]) && wanted.as_deref().is_none_or(|wanted| wanted == name) {
-                bins.push((package, target));
-            }
-        }
-    }
-    let (package, bin) = match bins.as_slice() {
-        [one] => *one,
-        [] => {
-            return Err(match wanted {
-                Some(name) => format!("the project has no binary named `{name}`"),
-                None => "the project has no binary target".into(),
-            }
-            .into());
-        }
-        many => {
-            return Err(format!(
-                "the project has several binaries ({}); choose one with `-- --bin <name>`",
-                many.iter()
-                    .map(|(_, target)| target["name"].as_str().unwrap_or("?"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-            .into());
-        }
-    };
-    let src = |target: &Value| target["src_path"].as_str().map(PathBuf::from);
-    Ok(Target {
-        name: bin["name"].as_str().unwrap_or_default().to_owned(),
-        package: package["name"].as_str().unwrap_or_default().to_owned(),
-        bin_src: src(bin).ok_or("cargo metadata gave no src_path for the binary")?,
-        lib_src: list(&package["targets"])
-            .iter()
-            .find(|target| has_kind(target, &["lib", "rlib", "dylib"]))
-            .and_then(src),
-    })
-}
-
-/// `source` without comments; string and character literals are blanked
-/// too unless `keep_strings`. Line breaks are kept.
-fn strip(source: &str, keep_strings: bool) -> String {
-    let chars: Vec<char> = source.chars().collect();
-    let mut out = String::with_capacity(source.len());
-    let mut i = 0;
-    let blank = |out: &mut String, c: char| out.push(if c == '\n' { '\n' } else { ' ' });
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-        if c == '/' && next == Some('/') {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            let mut depth = 0;
-            while i < chars.len() {
-                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                    depth += 1;
-                    i += 2;
-                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    depth -= 1;
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    blank(&mut out, chars[i]);
-                    i += 1;
-                }
-            }
-        } else if c == '"' || (c == 'r' && matches!(next, Some('"' | '#'))) {
-            // Plain or raw string: find where it ends.
-            let raw = c == 'r';
-            let mut start = i + 1;
-            let mut hashes = 0;
-            if raw {
-                while chars.get(start) == Some(&'#') {
-                    hashes += 1;
-                    start += 1;
-                }
-                if chars.get(start) != Some(&'"') {
-                    out.push(c);
-                    i += 1;
-                    continue;
-                }
-                start += 1;
-            }
-            let mut end = start;
-            while end < chars.len() {
-                if !raw && chars[end] == '\\' {
-                    end += 2;
-                    continue;
-                }
-                if chars[end] == '"'
-                    && (0..hashes).all(|offset| chars.get(end + 1 + offset) == Some(&'#'))
-                {
-                    break;
-                }
-                end += 1;
-            }
-            let end = (end + 1 + hashes).min(chars.len());
-            for &c in &chars[i..end] {
-                if keep_strings {
-                    out.push(c);
-                } else {
-                    blank(&mut out, c);
-                }
-            }
-            i = end;
-        } else if c == '\'' && (chars.get(i + 2) == Some(&'\'') || next == Some('\\')) {
-            // A character literal, not a lifetime.
-            let mut end = i + 2;
-            while end < chars.len() && chars[end] != '\'' {
-                end += 1;
-            }
-            for &c in &chars[i..(end + 1).min(chars.len())] {
-                blank(&mut out, c);
-            }
-            i = end + 1;
-        } else {
-            out.push(c);
-            i += 1;
-        }
-    }
-    out
-}
-
-fn is_ident(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
-/// Occurrences of the whole identifier `name` in `code`, as byte offsets.
-fn identifier_at<'a>(code: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
-    code.match_indices(name).filter_map(move |(index, _)| {
-        let before = code[..index].chars().next_back();
-        let after = code[index + name.len()..].chars().next();
-        (!before.is_some_and(is_ident) && !after.is_some_and(is_ident)).then_some(index)
-    })
-}
-
-/// Names that `use ... maybe_describe as name` or
-/// `use ... maybe_describe_with as name` give the opt-in functions.
-fn aliases(code: &str) -> Vec<String> {
+    let has_kind = |target: &Value, kind: &str| list(&target["kind"]).iter().any(|k| k == kind);
     let mut found = Vec::new();
-    for original in ["maybe_describe", "maybe_describe_with"] {
-        for index in identifier_at(code, original) {
-            let rest = code[index + original.len()..].trim_start();
-            let Some(rest) = rest.strip_prefix("as") else {
-                continue;
-            };
-            if !rest.starts_with(char::is_whitespace) {
-                continue;
-            }
-            let alias: String = rest
-                .trim_start()
-                .chars()
-                .take_while(|c| is_ident(*c))
-                .collect();
-            if !alias.is_empty() && alias != "_" {
-                found.push(alias);
-            }
-        }
-    }
-    found
-}
-
-/// Whether code (without comments and strings) calls one of `names`, as in
-/// `name(`, rather than only naming or defining it.
-fn has_call(code: &str, names: &[String]) -> bool {
-    names.iter().any(|name| {
-        identifier_at(code, name).any(|index| {
-            let defines = code[..index]
-                .split_whitespace()
-                .next_back()
-                .is_some_and(|word| word == "fn");
-            !defines && code[index + name.len()..].trim_start().starts_with('(')
-        })
-    })
-}
-
-/// Split leading attributes such as `#[path = "x.rs"]` or `#[cfg(test)]` off
-/// a line: returns the `path` attribute's value, if any, and the rest.
-fn leading_attributes(mut line: &str) -> (Option<String>, &str) {
-    let mut path = None;
-    while let Some(attribute) = line.strip_prefix("#[") {
-        let mut depth = 1;
-        let end = attribute.char_indices().find_map(|(index, c)| {
-            match c {
-                '[' => depth += 1,
-                ']' => depth -= 1,
-                _ => {}
-            }
-            (depth == 0).then_some(index)
-        });
-        let Some(end) = end else {
-            return (path, "");
-        };
-        let body = attribute[..end].trim();
-        if let Some(value) = body.strip_prefix("path")
-            && value.trim_start().starts_with('=')
-        {
-            path = value.split('"').nth(1).map(str::to_owned);
-        }
-        line = attribute[end + 1..].trim_start();
-    }
-    (path, line)
-}
-
-/// `root` and every file reachable from it through `mod name;` declarations,
-/// honouring `#[path = "..."]`. Inline `mod name { ... }` blocks are not
-/// followed into their own subdirectory.
-fn module_files(root: &Path) -> Vec<PathBuf> {
-    let mut seen: Vec<PathBuf> = Vec::new();
-    let mut pending = vec![(root.to_path_buf(), true)];
-    while let Some((file, owns_directory)) = pending.pop() {
-        if seen.contains(&file) {
-            continue;
-        }
-        let Ok(source) = fs::read_to_string(&file) else {
-            continue;
-        };
-        seen.push(file.clone());
-        let parent = file.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let directory = if owns_directory || file.file_name() == Some(OsStr::new("mod.rs")) {
-            parent.clone()
-        } else {
-            parent.join(file.file_stem().unwrap_or_default())
-        };
-        let mut path_attribute = None;
-        for line in strip(&source, true).lines() {
-            // Attributes may share the line with the `mod` they annotate, or
-            // stand on lines of their own before it.
-            let (path, line) = leading_attributes(line.trim());
-            if let Some(path) = path {
-                path_attribute = Some(parent.join(path));
-            }
-            if line.is_empty() {
-                continue;
-            }
-            let tokens: Vec<_> = line.split_whitespace().collect();
-            let declared = tokens
+    for package in &candidates {
+        let targets = list(&package["targets"]);
+        let describe = |kind| {
+            targets
                 .iter()
-                .position(|token| *token == "mod")
-                .and_then(|at| {
-                    let name = tokens.get(at + 1)?;
-                    let name = match name.strip_suffix(';') {
-                        Some(name) => name,
-                        None if tokens.get(at + 2) == Some(&";") => name,
-                        None => return None,
-                    };
-                    (!name.is_empty() && name.chars().all(is_ident)).then_some(name)
-                });
-            if let Some(name) = declared {
-                match path_attribute.take() {
-                    Some(path) => pending.push((path, true)),
-                    None => {
-                        pending.push((directory.join(format!("{name}.rs")), false));
-                        pending.push((directory.join(name).join("mod.rs"), true));
-                    }
-                }
-            }
-            path_attribute = None;
+                .any(|target| target["name"] == DESCRIBE_TARGET && has_kind(target, kind))
+        };
+        // Examples are preferred: they are never installed or deployed.
+        if let Some(kind) = ["example", "bin"].into_iter().find(|kind| describe(kind)) {
+            found.push((package["name"].as_str().unwrap_or_default(), kind));
         }
     }
-    seen
+    match found.as_slice() {
+        [(package, kind)] => {
+            let mut added = Vec::new();
+            // `--example`/`--bin` alone only search a virtual workspace's
+            // default-members, so name the package unless the user did.
+            if specs.is_empty() {
+                added.extend(["-p".to_owned(), (*package).to_owned()]);
+            }
+            added.extend([format!("--{kind}"), DESCRIBE_TARGET.to_owned()]);
+            Ok(Target {
+                kind,
+                name: DESCRIBE_TARGET.to_owned(),
+                added,
+            })
+        }
+        [] => {
+            let library = candidates.iter().find_map(|package| {
+                list(&package["targets"])
+                    .iter()
+                    .find(|target| has_kind(target, "lib"))
+                    .and_then(|target| target["name"].as_str())
+            });
+            let name = library.unwrap_or("my_app");
+            Err(format!(
+                "no `{DESCRIBE_TARGET}` example or binary in {}, so fox inspect has nothing safe to run; nothing was built or run.\n\
+                 hint: add examples/{DESCRIBE_TARGET}.rs, which builds the app with the same function as main and prints its description without serving:\n\n{}\n\n\
+                 `{name}::app` is a `pub fn app(config: ServerConfig) -> Result<App, Box<dyn std::error::Error>>` in src/lib.rs that main.rs also calls; projects created by `fox new` have both. See {GUIDE}\n\
+                 To describe through a binary that prints the description when run, pass `--assume-opt-in -- --bin <name>`. {RISK}",
+                match candidates.as_slice() {
+                    [package] => format!("package `{}`", package["name"].as_str().unwrap_or("?")),
+                    _ => "the workspace".into(),
+                },
+                describe_example(library),
+            )
+            .into())
+        }
+        many => Err(format!(
+            "several packages have a `{DESCRIBE_TARGET}` target ({}); choose one with `-- -p <package>`",
+            many.iter()
+                .map(|(package, _)| *package)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+        .into()),
+    }
 }
 
 /// `CARGO` is how cargo tells subprocesses which cargo runs them; outside
@@ -559,15 +383,16 @@ fn cargo() -> OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
 }
 
-/// Build the selected binary with cargo and return its path.
+/// Build the target with cargo, passing the user's arguments untouched, and
+/// return the executable's path.
 fn build(
     manifest: &Path,
     directory: &Path,
     cargo_args: &[OsString],
     target: &Target,
     timeout: Duration,
+    session: &mut Session,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    let bin = target.name.as_str();
     let mut command = Command::new(cargo());
     command
         .args([
@@ -577,14 +402,9 @@ fn build(
         ])
         .arg(manifest)
         .args(cargo_args)
+        .args(&target.added)
         .current_dir(directory);
-    if cargo_option(cargo_args, &["-p", "--package"]).is_none() {
-        command.args(["-p", &target.package]);
-    }
-    if cargo_option(cargo_args, &["--bin"]).is_none() {
-        command.args(["--bin", bin]);
-    }
-    let output = run_bounded(&mut command, timeout)?.ok_or_else(|| {
+    let output = run_bounded(session, &mut command, timeout)?.ok_or_else(|| {
         format!(
             "cargo build did not finish within {} s and was stopped; raise the limit with --build-timeout <seconds>",
             timeout.as_secs()
@@ -598,13 +418,19 @@ fn build(
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter(|message| {
             message["reason"] == "compiler-artifact"
-                && message["target"]["name"] == bin
+                && message["target"]["name"] == target.name.as_str()
                 && list(&message["target"]["kind"])
                     .iter()
-                    .any(|kind| kind == "bin")
+                    .any(|kind| kind == target.kind)
         })
         .find_map(|message| message["executable"].as_str().map(PathBuf::from))
-        .ok_or_else(|| format!("cargo build did not report the `{bin}` executable").into())
+        .ok_or_else(|| {
+            format!(
+                "cargo build did not report the {} `{}` executable",
+                target.kind, target.name
+            )
+            .into()
+        })
 }
 
 struct Output {
@@ -752,19 +578,45 @@ impl Interrupts {
     }
 }
 
+/// The runtime and signal listeners shared by every process one
+/// `fox inspect` command runs. Created once, before the first process, so a
+/// signal that arrives between two runs is still seen by the next one.
+struct Session {
+    runtime: tokio::runtime::Runtime,
+    interrupts: Interrupts,
+}
+
+impl Session {
+    fn new() -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let interrupts = runtime.block_on(async { Interrupts::listen() })?;
+        Ok(Self {
+            runtime,
+            interrupts,
+        })
+    }
+}
+
 /// Run `command` to completion, or stop it after `timeout` and return
 /// `None`. On Unix it runs in its own process group, and whatever it leaves
 /// running is stopped when it ends, when it times out, or when `fox inspect`
-/// receives SIGINT or SIGTERM (then an error is returned). Output is
-/// collected for at most `READ_GRACE` after that, so an escaped process
-/// holding a pipe open cannot hang `fox inspect`.
-fn run_bounded(command: &mut Command, timeout: Duration) -> Result<Option<Output>, Box<dyn Error>> {
-    // Listen before spawning, so no signal is missed. Being in its own
-    // process group, the child does not get the terminal's Ctrl-C itself.
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let mut interrupts = runtime.block_on(async { Interrupts::listen() })?;
+/// receives SIGINT, SIGTERM, SIGHUP or SIGQUIT (then an error is returned),
+/// including one received before this run started. Output is collected for
+/// at most `READ_GRACE` after that, so an escaped process holding a pipe
+/// open cannot hang `fox inspect`.
+fn run_bounded(
+    session: &mut Session,
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<Option<Output>, Box<dyn Error>> {
+    let Session {
+        runtime,
+        interrupts,
+    } = session;
+    // Being in its own process group, the child does not get the
+    // terminal's Ctrl-C itself.
     group::isolate(command);
     let mut child = command
         .stdin(Stdio::null())
@@ -998,44 +850,86 @@ mod tests {
     }
 
     #[test]
-    fn only_real_calls_count_as_opting_in() {
-        let calls = |source: &str| {
-            let code = strip(source, false);
-            let mut names = vec![
-                "maybe_describe".to_owned(),
-                "maybe_describe_with".to_owned(),
-            ];
-            names.extend(aliases(&code));
-            has_call(&code, &names)
-        };
-        assert!(calls("if fox_framework::inspect::maybe_describe(&app)? {"));
-        assert!(calls(
-            "if inspect::maybe_describe_with (args, &app, &mut out)? {"
-        ));
-        assert!(calls("if maybe_describe(\n&app)? {"));
-        for source in [
-            "// if maybe_describe(&app)? {",
-            "/* maybe_describe(&app) /* nested */ maybe_describe(&app) */",
-            r#"let hint = "maybe_describe(&app)";"#,
-            r##"let hint = r#"maybe_describe(&app)"#;"##,
-            "fn maybe_describe(app: &App) -> bool { false }",
-            "use fox_framework::inspect::maybe_describe;",
-            "my_maybe_describe(&app);",
-            "use fox_framework::inspect::maybe_describe as describe;\nlet x = describe;",
+    fn cargo_options_and_package_specs_parse_in_every_form() {
+        let args: Vec<OsString> = [
+            "--offline",
+            "-p",
+            "one",
+            "-ptwo",
+            "-p=three",
+            "--package",
+            "four@1.0.0",
+            "--package=five",
+            "--example=ex",
+            "--bin",
+            "b",
+            "--features",
+            "x",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(
+            cargo_values(&args, "--package", Some("-p")),
+            ["one", "two", "three", "four@1.0.0", "five"]
+        );
+        assert_eq!(cargo_values(&args, "--example", None), ["ex"]);
+        assert_eq!(cargo_values(&args, "--bin", None), ["b"]);
+        assert!(cargo_values(&args, "--lib", None).is_empty());
+        for (spec, name) in [
+            ("server", "server"),
+            ("server@0.1.0", "server"),
+            ("server:0.1.0", "server"),
+            ("path+file:///work/server#0.1.0", "server"),
+            ("path+file:///work/dir#server@0.1.0", "server"),
+            ("https://github.com/o/r#server@1.2.3", "server"),
+            ("https://github.com/o/server", "server"),
         ] {
-            assert!(!calls(source), "{source}");
+            assert_eq!(package_name(spec), name, "{spec}");
         }
-        // An alias imported with `use ... as` counts when it is called.
-        assert!(calls(
-            "use fox_framework::inspect::maybe_describe as describe;\nif describe(&app)? {}"
-        ));
-        assert!(calls(
-            "use fox_framework::inspect::{self, maybe_describe_with as with};\nwith(a, &app, &mut o)?;"
-        ));
-        assert!(!calls("use x::maybe_describe as _;\n_(&app);"));
-        // Comments are removed; line breaks and code are kept.
-        assert_eq!(strip("a // b\nc /* d */ e", true), "a \nc     e");
-        assert_eq!(strip(r#"x("//") 'a' '"'"#, false).trim_end(), "x(    )");
+    }
+
+    #[test]
+    fn the_hint_is_a_five_line_describe_example() {
+        let example = describe_example(Some("hello_fox"));
+        assert_eq!(example.lines().count(), 5);
+        assert!(example.contains("hello_fox::app(fox_framework::ServerConfig::default())?"));
+        assert!(example.contains("fox_framework::inspect::describe_json(&app)"));
+        assert!(
+            include_str!("../../scaffold/fox-describe.rs").contains(
+                &example
+                    .replace("hello_fox", "__CRATE__")
+                    .lines()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        );
+    }
+
+    /// A signal that arrives before a run starts (for example between the
+    /// build and the run) stops that run instead of being lost.
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_between_runs_is_not_lost() {
+        let mut session = Session::new().unwrap();
+        let sent = Command::new("kill")
+            .args(["-HUP", &std::process::id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let started = Instant::now();
+        let error = run_bounded(
+            &mut session,
+            Command::new("sleep").arg("30"),
+            Duration::from_secs(60),
+        )
+        .err()
+        .expect("the run was interrupted");
+        assert!(
+            error.to_string().contains("interrupted by SIGHUP"),
+            "{error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     /// The group is signalled before its leader is reaped: `exited` leaves
@@ -1052,59 +946,11 @@ mod tests {
             assert!(Instant::now() < deadline, "`true` did not exit");
             thread::sleep(Duration::from_millis(10));
         }
-        let stat = fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
         let state = stat.rsplit(')').next().unwrap().trim_start();
         assert!(state.starts_with('Z'), "{stat}");
         assert_eq!(group::stop(&mut child), None);
         assert!(child.wait().unwrap().success());
         assert!(!Path::new(&format!("/proc/{}", child.id())).exists());
-    }
-
-    #[test]
-    fn module_files_follow_mod_declarations_only() {
-        let root = std::env::temp_dir().join(format!("fox-inspect-modules-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("src/bin/nested")).unwrap();
-        fs::create_dir_all(root.join("src/bin/a")).unwrap();
-        fs::create_dir_all(root.join("src/other")).unwrap();
-        let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
-        write(
-            "src/bin/app.rs",
-            "mod a;\npub(crate) mod nested;\n#[path = \"../other/x.rs\"]\nmod renamed;\n// mod skipped;\n\
-             #[path = \"../other/y.rs\"] mod inline_path;\n#[cfg(test)] #[allow(dead_code)] mod tested;\nfn main() {}\n",
-        );
-        // A non-root file's modules live in a directory named after it.
-        write("src/bin/a.rs", "mod b;\n");
-        write("src/bin/a/b.rs", "");
-        write("src/bin/nested/mod.rs", "mod deep;\n");
-        write("src/bin/nested/deep.rs", "");
-        write("src/other/x.rs", "");
-        write("src/other/y.rs", "");
-        write("src/bin/tested.rs", "");
-        write("src/bin/sibling.rs", "fn main() {}");
-        let mut found: Vec<_> = module_files(&root.join("src/bin/app.rs"))
-            .into_iter()
-            .map(|path| {
-                path.strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        found.sort();
-        fs::remove_dir_all(&root).unwrap();
-        assert_eq!(
-            found,
-            [
-                "src/bin/../other/x.rs",
-                "src/bin/../other/y.rs",
-                "src/bin/a.rs",
-                "src/bin/a/b.rs",
-                "src/bin/app.rs",
-                "src/bin/nested/deep.rs",
-                "src/bin/nested/mod.rs",
-                "src/bin/tested.rs",
-            ]
-        );
     }
 }

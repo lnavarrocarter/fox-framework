@@ -9,15 +9,18 @@
   snapshot, health checks and endpoints, the OpenAPI path, telemetry, enabled
   features and the static schema of `ServerConfig`/`HealthConfig`, never
   config values or secrets. The library side is the pure `App::describe()`
-  in the new `inspect` module; apps opt in with
-  `inspect::maybe_describe(&app)`, which answers the `--fox-describe`
-  argument before `bind`. `fox inspect` builds the project, runs its binary
-  with that argument under a timeout, and fails with a hint, without running
-  anything, when the selected binary does not call `maybe_describe`
-  (`--assume-opt-in` skips that check; `--build-timeout` bounds the build).
-  On Unix the app runs in its own process group, stopped as a whole on
-  timeout, exit, Ctrl-C or SIGTERM. `fox new` projects
-  and their `AGENTS.md` opt in. New `JsonApi::mount_with_openapi` mounts
+  and `inspect::describe_json` in the new `inspect` module. `fox inspect`
+  never runs the server: it builds and runs the package's `fox-describe`
+  example (or binary), which builds the app with the same function as
+  `main` and prints the description, and fails before building, with the
+  five-line file to add, when there is none. `-- --example <name>` or
+  `--assume-opt-in -- --bin <name>` choose another target; cargo arguments
+  pass through untouched; `--timeout` and `--build-timeout` bound the run
+  and the build. On Unix the target runs in its own process group, stopped
+  as a whole on timeout, exit, SIGINT, SIGTERM, SIGHUP or SIGQUIT.
+  `fox new` projects now build the app in `src/lib.rs` (`pub fn app`),
+  serve it from `src/main.rs` and describe it in
+  `examples/fox-describe.rs`. New `JsonApi::mount_with_openapi` mounts
   operations and serves their OpenAPI document at a path.
 - New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
   phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,

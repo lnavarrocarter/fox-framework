@@ -30,11 +30,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route(Method::GET, "/hello/:name", |request| async move {
             json(&json!({ "hello": request.param("name") }))
         })?;
-    // `fox inspect` runs the app with `--fox-describe`: print the app's
-    // structure as JSON and stop before binding anything.
-    if fox_framework::inspect::maybe_describe(&app)? {
-        return Ok(());
-    }
     let server = app.bind().await?;
     tracing::info!(address = %server.local_addr()?, "Fox is ready");
     // Stops on SIGTERM (Docker, Kubernetes, systemd) or Ctrl-C, draining

@@ -13,111 +13,112 @@ estable dentro de `format_version` 1.
 ```sh
 fox inspect            # a short summary
 fox inspect --json     # the full description, as JSON
-fox inspect path/to/app --json -- --offline --bin api
+fox inspect path/to/app --json -- --offline -p api
 ```
 
 ## Cómo funciona
 
-Un CLI no puede ver por sí solo las rutas de un programa Rust compilado, así
-que la aplicación lo permite de forma explícita:
+Un CLI no puede ver por sí solo las rutas de un programa Rust compilado, y
+ejecutar el servidor de la aplicación para preguntárselas no sería seguro.
+Por eso el proyecto tiene un **target de descripción** dedicado que nunca
+sirve:
 
-1. La biblioteca construye la descripción. `App::describe()` devuelve un
-   `AppDescription` y es pura: no hace bind, no arranca plugins, no ejecuta
-   health checks, no llama handlers, no conecta nada y no lee el entorno.
-2. El `main` de la app llama a `fox_framework::inspect::maybe_describe(&app)`
-   después de construir la app y antes de `bind`. Si el proceso se lanzó con
-   `--fox-describe` como único argumento, imprime la descripción como una
-   línea de JSON y devuelve `Ok(true)`, y `main` retorna. Si no, devuelve
-   `Ok(false)` y no imprime nada. `--fox-describe` con otros argumentos es un
-   error, nunca un arranque silencioso del servidor.
-3. `fox inspect` resuelve el binario con `cargo metadata`, lo compila con
-   `cargo build`, lo ejecuta con `--fox-describe` y toma la última línea de
+1. La app se construye en una función, `pub fn app(config: ServerConfig)`
+   en `src/lib.rs`. `src/main.rs` la llama y hace bind del resultado.
+2. `examples/fox-describe.rs` llama a la misma función e imprime
+   `fox_framework::inspect::describe_json(&app)`, una línea de JSON de la
+   función pura `App::describe()`. Nunca hace bind, no arranca plugins, no
+   ejecuta health checks ni conecta nada.
+3. `fox inspect` encuentra ese target con `cargo metadata`, lo compila con
+   `cargo build --example fox-describe`, lo ejecuta y lee la última línea de
    stdout que sea un objeto JSON con `format_version`, así que las líneas de
-   log impresas antes o después de la descripción no la rompen.
+   log antes o después de la descripción no la rompen.
 
-```rust,ignore
-let app = FoxFactory::create(config)?
-    .middleware(middleware::request_logging)
-    .route(Method::GET, "/", |_| async { Ok(text("hello")) })?;
-// `fox inspect` runs the app with `--fox-describe`: print the app's
-// structure as JSON and stop before binding anything.
-if fox_framework::inspect::maybe_describe(&app)? {
-    return Ok(());
-}
-let server = app.bind().await?;
+Los proyectos creados con `fox new` tienen esta estructura:
+
+```text
+src/lib.rs                pub fn app(config: ServerConfig) -> Result<App, ...>
+src/main.rs               lee FOX_ADDR, llama a app(config), hace bind y sirve
+examples/fox-describe.rs  llama a app(ServerConfig::default()), imprime la descripción
 ```
 
-Los proyectos creados con `fox new` ya hacen esta llamada. No hay variable de
-entorno ni comportamiento oculto: el flag es un argumento de línea de
-comandos que solo lee `maybe_describe`, y una app sin la llamada lo ignora.
+El target de descripción es este archivo, con el nombre de tu biblioteca:
 
-El código de `main` anterior a la llamada sí se ejecuta, así que deja la
-llamada después de la última ruta, middleware y plugin, y antes de cualquier
-cosa que haga bind o conecte. Los plugins conectan en `Plugin::start`, que
-`describe` nunca llama.
+```rust,ignore
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app = my_app::app(fox_framework::ServerConfig::default())?;
+    println!("{}", fox_framework::inspect::describe_json(&app));
+    Ok(())
+}
+```
+
+Mantén `app` sin efectos secundarios (sin conexiones, sin leer el entorno):
+conecta en el `start` de un plugin o después de `bind`. El target de
+descripción pasa `ServerConfig::default()`; los valores de configuración
+nunca llegan a la descripción de todos modos.
+
+`fox inspect` busca un target llamado `fox-describe` en el paquete
+seleccionado (el `-p` del usuario, el paquete del directorio, o todos los
+miembros de un workspace virtual). Prefiere un ejemplo a un binario con ese
+nombre, porque los ejemplos nunca se instalan ni se despliegan.
 
 ### Por qué este mecanismo
 
-- Una lectura estática del código perdería rutas añadidas por plugins,
-  bucles o funciones auxiliares; la descripción de la propia app es exacta.
-- Ejecutar el binario real con un flag responde desde el mismo build que
-  atendería peticiones, con las mismas features.
-- Una llamada explícita deja el comportamiento visible en `main`, donde un
-  agente o un revisor lo lee. Un hook oculto, o una variable de entorno,
-  podría hacer que un proceso de producción imprima en lugar de servir.
+- La descripción de la propia app es exacta: una lectura estática del
+  código perdería rutas añadidas por plugins, bucles o funciones auxiliares.
+- El target de descripción construye la app con la misma función que
+  `main`, así que lo que se describe es lo que se sirve.
+- El camino seguro por defecto nunca ejecuta el servidor: no hay un flag
+  que un proceso de producción pueda recibir por error, ni un análisis del
+  código que pueda equivocarse.
 
 ## Opciones y fallos
 
 - `<directory>` es por defecto el directorio actual, que debe contener
   `Cargo.toml`.
-- `--timeout <seconds>` acota la ejecución de la app (30 por defecto, como
-  mucho 3600).
+- `--timeout <seconds>` acota la ejecución del target de descripción (30
+  por defecto, como mucho 3600).
 - `--build-timeout <seconds>` acota `cargo build` (600 por defecto, como
   mucho 86400); un build más lento se detiene y el error nombra esta opción.
-- `--assume-opt-in` omite la comprobación estática descrita abajo, para
-  apps que llaman a `maybe_describe` a través de un wrapper o desde otro
-  crate. El riesgo: el binario se ejecuta, y puede empezar a servir, hasta
-  que imprima una descripción o pase `--timeout`; entonces se detiene junto
-  con todo proceso que haya lanzado.
-- Los argumentos tras `--` van a `cargo build`, por ejemplo `--offline`,
-  `--release`, `--features ...` o `--bin <name>` cuando el proyecto tiene
-  varios binarios. Salvo que pases `-p`, `fox inspect` añade
-  `-p <package>` para el binario seleccionado, así que se encuentra un
-  binario fuera de los `default-members` de un workspace virtual.
+- Los argumentos tras `--` van a `cargo build` sin cambios, por ejemplo
+  `--offline`, `--release`, `--features ...` o `-p <package>` en un
+  workspace (`-p name`, `-pname`, `--package=name` y `name@version`
+  funcionan). Si no das `-p`, `fox inspect` añade `-p <package>` para el
+  paquete que encontró, así que se compila un paquete fuera de los
+  `default-members` de un workspace virtual.
+- `-- --example <name>` ejecuta otro ejemplo en lugar de `fox-describe`.
+- `--assume-opt-in -- --bin <name>` ejecuta un binario que imprime la
+  descripción al arrancar sin argumentos. El riesgo: si en cambio sirve,
+  corre hasta que pase `--timeout`; entonces se detiene junto con todo
+  proceso que haya lanzado. `--bin` sin `--assume-opt-in` se rechaza antes
+  de compilar nada.
 - `cargo` se toma de la variable `CARGO` que cargo define para sus
   subprocesos, o si no del `PATH`.
 
 Todo fallo sale con estado 1 y explica qué hacer:
 
-- Si el binario seleccionado nunca llama a `maybe_describe(` (o
-  `maybe_describe_with(`, o a un nombre importado con
-  `use ...::maybe_describe as nombre`), `fox inspect` se detiene **antes de
-  compilar o ejecutar nada** e imprime la línea que hay que añadir y la
-  salida `--assume-opt-in`. Solo lee el crate de ese binario y el crate de
-  biblioteca de su paquete: el archivo raíz y los archivos alcanzables por
-  declaraciones `mod` (incluidos `#[path]` y atributos en la misma línea),
-  ignorando comentarios y cadenas. La llamada de otro binario no cuenta, ni
-  los wrappers ni las llamadas en otros crates: para esos, usa
-  `--assume-opt-in`.
-- Si el binario termina sin imprimir una descripción, o no termina dentro
-  del timeout (probablemente empezó a servir), se detiene y se imprime la
-  misma pista. En Unix la app corre en su propio grupo de procesos, y se
-  detiene el grupo entero, incluido cualquier proceso que haya lanzado y que
-  aún tenga abierta su salida. SIGINT (Ctrl-C), SIGTERM, SIGHUP (se cerró
-  la terminal) o SIGQUIT sobre `fox inspect` también detienen ese grupo
-  antes de que `fox inspect` termine. SIGKILL no se puede capturar: si
-  `fox inspect` muere así, la app sigue corriendo. `PR_SET_PDEATHSIG` de
-  Linux lo evitaría, pero activarlo en el hijo requiere código `unsafe`,
-  que el CLI prohíbe. El grupo se señala
-  desde el propio proceso, y solo mientras su líder no ha sido recogido
-  (reaped), así que su id aún no puede pertenecer a otro grupo. Si no se
-  puede señalar el grupo, o en plataformas sin grupos de procesos, solo se
-  detiene la app y `fox inspect` imprime un aviso que lo dice.
-- La salida se lee a medida que llega. Un proceso que la app lanzó fuera de
-  su grupo de procesos (un daemon con `setsid`, por ejemplo) puede mantener
-  stdout abierto después de que la app termine; `fox inspect` conserva lo
-  leído en 5 segundos y, si no contiene una descripción, dice que la salida
-  quedó cortada.
+- Sin un target `fox-describe` (y sin `--example` ni
+  `--assume-opt-in -- --bin`), `fox inspect` se detiene **antes de compilar
+  o ejecutar nada** e imprime el archivo de ejemplo de cinco líneas que hay
+  que añadir.
+- Si el target termina sin imprimir una descripción, o no termina dentro
+  del timeout, se detiene. En Unix corre en su propio grupo de procesos, y
+  se detiene el grupo entero, incluido cualquier proceso que haya lanzado y
+  que aún tenga abierta su salida. SIGINT (Ctrl-C), SIGTERM, SIGHUP (se
+  cerró la terminal) o SIGQUIT sobre `fox inspect` también detienen ese
+  grupo, lleguen cuando lleguen durante el comando. El grupo se señala desde
+  el propio proceso, y solo mientras su líder no ha sido recogido (reaped),
+  así que su id aún no puede pertenecer a otro grupo. Si no se puede señalar
+  el grupo, o en plataformas sin grupos de procesos, solo se detiene el
+  target y `fox inspect` imprime un aviso que lo dice. SIGKILL no se puede
+  capturar: si `fox inspect` muere así, el target sigue corriendo.
+  `PR_SET_PDEATHSIG` de Linux lo evitaría, pero activarlo en el hijo
+  requiere código `unsafe`, que el CLI prohíbe.
+- La salida se lee a medida que llega. Un proceso que el target lanzó fuera
+  de su grupo de procesos (un daemon con `setsid`, por ejemplo) puede
+  mantener stdout abierto después de que el target termine; `fox inspect`
+  conserva lo leído en 5 segundos y, si no contiene una descripción, dice
+  que la salida quedó cortada.
 - Una descripción con un `format_version` desconocido nombra la versión y
   pide el CLI `fox` correspondiente.
 
@@ -202,14 +203,15 @@ Aparecen los valores por defecto de Fox (`127.0.0.1:3000` para
 
 ## Límites
 
-- Hay que compilar la app, y el código de `main` anterior a
-  `maybe_describe` se ejecuta.
+- Hay que compilar el target de descripción, y ejecuta lo que haga `app`;
+  mantén `app` sin efectos secundarios.
 - La descripción cubre lo que Fox conoce: no lista los campos de tus propios
   tipos de configuración, ni los cuerpos que aceptan las rutas (usa el
   documento OpenAPI para las rutas de `JsonApi`), ni servicios fuera de los
   plugins.
-- `fox inspect` ejecuta un binario de un paquete; los workspaces con varias
-  apps se inspeccionan un `--bin` (o directorio) cada vez.
+- `fox inspect` ejecuta un target de un paquete; los workspaces con varias
+  apps se inspeccionan un `-p` (o directorio) cada vez.
 
-La referencia de la API documenta `fox_framework::inspect`, `App::describe` y
+La referencia de la API documenta `fox_framework::inspect` (`describe_json`),
+`App::describe` y
 `JsonApi::mount_with_openapi`.

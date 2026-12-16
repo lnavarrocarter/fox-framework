@@ -28,21 +28,26 @@ fox inspect --json   # routes, middleware, plugins, health checks, OpenAPI path,
                      # features and config schema, as versioned JSON
 ```
 
-`fox inspect` builds the app and runs it with `--fox-describe`. `src/main.rs`
-answers through `fox_framework::inspect::maybe_describe(&app)`, which prints
-the description and returns before `bind`; keep that call after the last
-route is added and before anything connects or binds. The output never
-contains config values or secrets. Read it before changing routes, and check
-it again after.
+`fox inspect` builds and runs `examples/fox-describe.rs`, which calls the
+same `app()` as `src/main.rs` and prints its description without binding or
+serving. The output never contains config values or secrets. Read it before
+changing routes, and check it again after.
 
 ## Where things live
 
-- `src/main.rs`: configuration, middleware and routes. A route is
+- `src/lib.rs`: `pub fn app(config: ServerConfig)` builds the app:
+  middleware and routes. Keep it free of side effects (no connections, no
+  environment reads); connect in a plugin's `start` or after `bind`. A route is
   `.route(Method::GET, "/hello/:name", |request| async move { ... })?`; read
   path parameters with `request.param("name")` and JSON bodies with
   `request.json::<T>()`. Handlers return `Result<Response, HttpError>`:
   `json(&value)` and `Ok(text(...))` build responses, and `HttpError::bad_request`,
   `not_found` and the like build errors.
+- `src/main.rs`: reads the environment, builds the `ServerConfig`, calls
+  `app(config)`, binds and serves.
+- `examples/fox-describe.rs`: what `fox inspect` runs. It calls
+  `app(ServerConfig::default())` and prints
+  `fox_framework::inspect::describe_json(&app)`; keep it that way.
 - Configuration: `ServerConfig` in `src/main.rs` holds the listen address and
   limits (body size, timeouts, connections). Environment variables are read
   there, by the application; Fox itself never reads them.
@@ -61,7 +66,8 @@ it again after.
   type has one.
 - Return typed errors instead of panicking; a panic in a handler becomes a 500.
 - Do not log secrets, tokens or personal data.
-- Add a test for every route you add. `App::into_dispatcher()` runs the full
+- Add a test for every route you add. Build the app with `app(...)`;
+  `App::into_dispatcher()` runs the full
   request pipeline without a socket; building its `http::Request` needs `http`
   as a dev-dependency.
 - Do not use anything the guides mark as planned or design only. Do not add

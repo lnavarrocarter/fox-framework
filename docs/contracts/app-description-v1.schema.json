@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lnavarrocarter.github.io/fox-framework/contracts/app-description-v1.schema.json",
   "title": "Fox app description, format_version 1",
-  "description": "Output of App::describe, fox_framework::inspect::maybe_describe and `fox inspect --json`. Structure only: never configuration values or secrets. New optional fields may appear within format_version 1; removing a field or changing its meaning bumps the version.",
+  "description": "Output of App::describe, fox_framework::inspect::describe_json and `fox inspect --json`. Structure only: never configuration values or secrets. New optional fields may appear within format_version 1; removing a field or changing its meaning bumps the version.",
   "type": "object",
   "required": ["format_version", "fox_version", "features", "routes", "middleware", "plugins", "health", "openapi", "telemetry", "config"],
   "properties": {

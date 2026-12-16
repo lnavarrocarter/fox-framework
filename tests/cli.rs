@@ -46,9 +46,16 @@ fn generated_project_compiles_and_existing_directories_are_not_overwritten() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let main = fs::read_to_string(Path::new(project).join("src/main.rs")).unwrap();
-    assert!(main.contains("FoxFactory"));
-    assert!(main.contains("fox_framework::inspect::maybe_describe(&app)"));
+    // The app is built in src/lib.rs, served by src/main.rs and described,
+    // without serving, by examples/fox-describe.rs.
+    let read = |path: &str| fs::read_to_string(Path::new(project).join(path)).unwrap();
+    let main = read("src/main.rs");
+    assert!(read("src/lib.rs").contains("pub fn app(config: ServerConfig)"));
+    assert!(main.contains("hello_fox::app(config)?.bind()"));
+    let describe = read("examples/fox-describe.rs");
+    assert!(describe.contains("hello_fox::app(fox_framework::ServerConfig::default())?"));
+    assert!(describe.contains("fox_framework::inspect::describe_json(&app)"));
+    assert!(!describe.contains("bind"));
     // Coding agents get build/test commands, layout, conventions and docs.
     let agents = fs::read_to_string(Path::new(project).join("AGENTS.md")).unwrap();
     assert_eq!(agents, include_str!("../src/scaffold/AGENTS.md"));
@@ -187,35 +194,6 @@ fn inspect_describes_a_generated_project_as_schema_valid_json() {
     assert!(summary.contains("OpenAPI: none"), "{summary}");
 }
 
-#[test]
-fn inspect_explains_how_to_opt_in_without_starting_the_app() {
-    let temp = Temp::new();
-    fs::write(
-        temp.0.join("Cargo.toml"),
-        "[package]\nname = \"plain\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
-    )
-    .unwrap();
-    fs::create_dir(temp.0.join("src")).unwrap();
-    fs::write(temp.0.join("src/main.rs"), "fn main() {}\n").unwrap();
-    let output = cli(&["inspect", temp.0.to_str().unwrap(), "--json"]);
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(
-        stderr.contains("fox_framework::inspect::maybe_describe(&app)"),
-        "{stderr}"
-    );
-    // Nothing was built: the pre-check fails before cargo runs.
-    assert!(!temp.0.join("target").exists());
-    let missing = cli(&["inspect", temp.0.join("nowhere").to_str().unwrap()]);
-    assert!(
-        String::from_utf8(missing.stderr)
-            .unwrap()
-            .contains("has no Cargo.toml")
-    );
-    assert!(!cli(&["inspect", "--yaml"]).status.success());
-}
-
 /// A crate in `temp` without dependencies, so it builds offline in seconds.
 fn plain_crate(temp: &Temp, name: &str, files: &[(&str, &str)]) {
     fs::write(
@@ -240,111 +218,221 @@ fn inspect_crate(temp: &Temp, args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// A server `main` that records that it started: describing must never run it.
+const SERVER_MAIN: &str = r#"fn main() {
+    std::fs::write("server-started", "").unwrap();
+}
+"#;
+
+/// Prints a minimal description between log lines, including a JSON log
+/// line after it.
+const DESCRIBER: &str = r#"fn main() {
+    println!("INFO starting");
+    println!("{{\"format_version\":1,\"routes\":[]}}");
+    println!("INFO description printed");
+    println!("{{\"level\":\"info\",\"message\":\"done\"}}");
+}
+"#;
+
 #[test]
-fn inspect_checks_the_selected_binary_and_skips_surrounding_log_lines() {
+fn inspect_without_a_describe_target_fails_before_building_with_the_file_to_add() {
     let temp = Temp::new();
     plain_crate(
         &temp,
-        "two-bins",
-        &[
-            (
-                "src/bin/good.rs",
-                r#"// Not a Fox app: prints a minimal description between log lines.
-fn maybe_describe() -> bool {
-    std::env::args().nth(1).as_deref() == Some("--fox-describe")
+        "plain",
+        &[("src/lib.rs", ""), ("src/main.rs", SERVER_MAIN)],
+    );
+    let output = inspect_crate(&temp, &["--json", "--", "--offline"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    for expected in [
+        "no `fox-describe` example or binary in package `plain`",
+        "examples/fox-describe.rs",
+        "fn main() -> Result<(), Box<dyn std::error::Error>> {\n    let app = plain::app(fox_framework::ServerConfig::default())?;\n    println!(\"{}\", fox_framework::inspect::describe_json(&app));\n    Ok(())\n}",
+        "--assume-opt-in -- --bin <name>",
+        "Risk:",
+    ] {
+        assert!(stderr.contains(expected), "{expected}\n{stderr}");
+    }
+    // Nothing was built or run.
+    assert!(!temp.0.join("target").exists());
+    assert!(!temp.0.join("server-started").exists());
+    let missing = cli(&["inspect", temp.0.join("nowhere").to_str().unwrap()]);
+    assert!(
+        String::from_utf8(missing.stderr)
+            .unwrap()
+            .contains("has no Cargo.toml")
+    );
+    assert!(!cli(&["inspect", "--yaml"]).status.success());
 }
 
-fn main() {
-    if maybe_describe() {
-        println!("INFO starting");
-        println!("{{\"format_version\":1,\"routes\":[]}}");
-        println!("INFO description printed");
-        println!("{{\"level\":\"info\",\"message\":\"done\"}}");
-    }
-}
-"#,
-            ),
-            (
-                "src/bin/bad.rs",
-                r#"// Mentions maybe_describe(&app) only in a comment and a string.
-fn main() {
-    let _hint = "maybe_describe(&app)";
-    std::fs::write("bad-started", "").unwrap();
-}
-"#,
-            ),
+#[test]
+fn inspect_runs_another_binary_only_with_assume_opt_in() {
+    let temp = Temp::new();
+    plain_crate(
+        &temp,
+        "app",
+        &[
+            ("src/main.rs", SERVER_MAIN),
+            ("src/bin/describer.rs", DESCRIBER),
         ],
     );
-    let bad = inspect_crate(&temp, &["--json", "--", "--offline", "--bin", "bad"]);
-    assert!(!bad.status.success());
-    let stderr = String::from_utf8(bad.stderr).unwrap();
-    assert!(stderr.contains("`bad`"), "{stderr}");
-    assert!(stderr.contains("never calls maybe_describe"), "{stderr}");
-    // The refusal names the escape hatch and its risk.
+    let refused = inspect_crate(&temp, &["--json", "--", "--offline", "--bin", "describer"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8(refused.stderr).unwrap();
     assert!(stderr.contains("--assume-opt-in"), "{stderr}");
     assert!(stderr.contains("Risk:"), "{stderr}");
-    // Refused before building or running anything.
     assert!(!temp.0.join("target").exists());
-    assert!(!temp.0.join("bad-started").exists());
-    // --assume-opt-in skips the check: the binary is built and run, and its
-    // missing description is reported.
+    let flag_alone = inspect_crate(&temp, &["--assume-opt-in", "--", "--offline"]);
+    let stderr = String::from_utf8(flag_alone.stderr).unwrap();
+    assert!(stderr.contains("-- --bin <name>"), "{stderr}");
     let assumed = inspect_crate(
         &temp,
-        &["--assume-opt-in", "--", "--offline", "--bin", "bad"],
+        &[
+            "--json",
+            "--assume-opt-in",
+            "--",
+            "--offline",
+            "--bin",
+            "describer",
+        ],
     );
-    assert!(!assumed.status.success());
-    let stderr = String::from_utf8(assumed.stderr).unwrap();
     assert!(
-        stderr.contains("exited without printing a Fox app description"),
-        "{stderr}"
-    );
-    assert!(temp.0.join("bad-started").exists());
-    let ambiguous = inspect_crate(&temp, &["--", "--offline"]);
-    let stderr = String::from_utf8(ambiguous.stderr).unwrap();
-    assert!(stderr.contains("several binaries (bad, good)"), "{stderr}");
-    let good = inspect_crate(&temp, &["--json", "--", "--offline", "--bin", "good"]);
-    assert!(
-        good.status.success(),
+        assumed.status.success(),
         "{}",
-        String::from_utf8_lossy(&good.stderr)
+        String::from_utf8_lossy(&assumed.stderr)
     );
-    let description: serde_json::Value = serde_json::from_slice(&good.stdout).unwrap();
+    let description: serde_json::Value = serde_json::from_slice(&assumed.stdout).unwrap();
     assert_eq!(
         description,
         serde_json::json!({"format_version": 1, "routes": []})
     );
+    assert!(!temp.0.join("server-started").exists());
 }
 
-/// A crate whose binary ignores `--fox-describe`: it starts `sleep 300`
-/// inheriting stdout, records both process ids, then blocks. Built already.
+#[test]
+fn inspect_prefers_the_fox_describe_example_and_skips_log_lines() {
+    let temp = Temp::new();
+    plain_crate(
+        &temp,
+        "app",
+        &[
+            ("src/main.rs", SERVER_MAIN),
+            // A `fox-describe` binary that must lose to the example.
+            ("src/bin/fox-describe.rs", "fn main() { panic!(\"bin\") }\n"),
+            ("examples/fox-describe.rs", DESCRIBER),
+        ],
+    );
+    let output = inspect_crate(&temp, &["--json", "--", "--offline"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(description["format_version"], 1);
+    assert!(!temp.0.join("server-started").exists());
+    // `--example <name>` names another example explicitly.
+    fs::write(temp.0.join("examples/other.rs"), DESCRIBER).unwrap();
+    let other = inspect_crate(&temp, &["--json", "--", "--offline", "--example", "other"]);
+    assert!(
+        other.status.success(),
+        "{}",
+        String::from_utf8_lossy(&other.stderr)
+    );
+}
+
+#[test]
+fn inspect_finds_the_describe_target_outside_default_members() {
+    let temp = Temp::new();
+    // A virtual workspace whose default-members leave out the package with
+    // the describe target: `--example fox-describe` alone would not find it.
+    fs::write(
+        temp.0.join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\nmembers = [\"core\", \"server\"]\ndefault-members = [\"core\"]\n",
+    )
+    .unwrap();
+    let package = |name: &str, files: &[(&str, &str)]| {
+        let directory = temp.0.join(name);
+        for (path, text) in files {
+            let path = directory.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        fs::write(
+            directory.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+    };
+    package("core", &[("src/lib.rs", "pub fn answer() -> u32 { 42 }\n")]);
+    package(
+        "server",
+        &[
+            ("src/main.rs", SERVER_MAIN),
+            ("examples/fox-describe.rs", DESCRIBER),
+        ],
+    );
+    // No -p: the package is found; and every -p spelling cargo accepts.
+    for args in [
+        &["--offline"][..],
+        &["--offline", "-pserver"],
+        &["--offline", "-p", "server@0.1.0"],
+        &["--offline", "--package=server"],
+    ] {
+        let mut all = vec!["--json", "--"];
+        all.extend(args);
+        let output = inspect_crate(&temp, &all);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(description["format_version"], 1);
+    }
+    let core = inspect_crate(&temp, &["--", "--offline", "-p", "core"]);
+    let stderr = String::from_utf8(core.stderr).unwrap();
+    assert!(
+        stderr.contains("no `fox-describe` example or binary in package `core`"),
+        "{stderr}"
+    );
+}
+
+/// A crate whose `fox-describe` example serves instead of describing: it
+/// starts `sleep 300` inheriting stdout, records both process ids, then
+/// blocks. Built already.
 #[cfg(target_os = "linux")]
 fn hanging_crate() -> Temp {
     let temp = Temp::new();
     plain_crate(
         &temp,
         "hangs",
-        &[(
-            "src/main.rs",
-            r#"// Ignores --fox-describe: starts a child that inherits stdout, then blocks.
-fn maybe_describe() -> bool {
-    false
-}
-
+        &[
+            ("src/main.rs", SERVER_MAIN),
+            (
+                "examples/fox-describe.rs",
+                r#"// Never describes: starts a child that inherits stdout, then blocks.
 fn main() {
-    if maybe_describe() {
-        return;
-    }
     let child = std::process::Command::new("sleep").arg("300").spawn().unwrap();
     std::fs::write("grandchild.pid", child.id().to_string()).unwrap();
     std::fs::write("app.pid", std::process::id().to_string()).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(300));
 }
 "#,
-        )],
+            ),
+        ],
     );
     // Build first, so later timings measure only the run.
     let build = Command::new(env!("CARGO"))
-        .args(["build", "--offline", "--manifest-path"])
+        .args([
+            "build",
+            "--offline",
+            "--example",
+            "fox-describe",
+            "--manifest-path",
+        ])
         .arg(temp.0.join("Cargo.toml"))
         .output()
         .unwrap();
@@ -447,51 +535,6 @@ fn inspect_stopped_by_a_signal_stops_the_app_and_everything_it_started() {
     }
 }
 
-#[test]
-fn inspect_selects_the_package_of_a_bin_outside_default_members() {
-    let temp = Temp::new();
-    // A virtual workspace whose default-members leave out the binary's
-    // package: `cargo build --bin app` alone would not find it.
-    fs::write(
-        temp.0.join("Cargo.toml"),
-        "[workspace]\nresolver = \"3\"\nmembers = [\"core\", \"server\"]\ndefault-members = [\"core\"]\n",
-    )
-    .unwrap();
-    let package = |name: &str, file: &str, text: &str| {
-        let directory = temp.0.join(name);
-        fs::create_dir_all(directory.join("src")).unwrap();
-        fs::write(
-            directory.join("Cargo.toml"),
-            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
-        )
-        .unwrap();
-        fs::write(directory.join("src").join(file), text).unwrap();
-    };
-    package("core", "lib.rs", "pub fn answer() -> u32 { 42 }\n");
-    package(
-        "server",
-        "main.rs",
-        r#"fn maybe_describe() -> bool {
-    std::env::args().nth(1).as_deref() == Some("--fox-describe")
-}
-
-fn main() {
-    if maybe_describe() {
-        println!("{{\"format_version\":1,\"routes\":[]}}");
-    }
-}
-"#,
-    );
-    let output = inspect_crate(&temp, &["--json", "--", "--offline"]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(description["format_version"], 1);
-}
-
 /// Kills a leftover process by id when dropped.
 #[cfg(target_os = "linux")]
 struct Reap(Option<String>);
@@ -509,7 +552,7 @@ impl Drop for Reap {
 #[test]
 fn inspect_keeps_output_read_before_a_daemon_holding_stdout() {
     let temp = Temp::new();
-    // Each binary leaves a `setsid` daemon (outside the process group) that
+    // Each example leaves a `setsid` daemon (outside the process group) that
     // inherits stdout and never closes it, then exits.
     let daemon = r#"
 fn daemon(name: &str) {
@@ -522,29 +565,17 @@ fn daemon(name: &str) {
 "#;
     let described = format!(
         r#"{daemon}
-fn maybe_describe() -> bool {{
-    std::env::args().nth(1).as_deref() == Some("--fox-describe")
-}}
-
 fn main() {{
-    if maybe_describe() {{
-        println!("{{{{\"format_version\":1,\"routes\":[]}}}}");
-        daemon("described.pid");
-    }}
+    println!("{{{{\"format_version\":1,\"routes\":[]}}}}");
+    daemon("described.pid");
 }}
 "#
     );
     let silent = format!(
         r#"{daemon}
-fn maybe_describe() -> bool {{
-    false
-}}
-
 fn main() {{
-    if !maybe_describe() {{
-        println!("INFO no description here");
-        daemon("silent.pid");
-    }}
+    println!("INFO no description here");
+    daemon("silent.pid");
 }}
 "#
     );
@@ -552,11 +583,15 @@ fn main() {{
         &temp,
         "daemons",
         &[
-            ("src/bin/described.rs", &described),
-            ("src/bin/silent.rs", &silent),
+            ("src/main.rs", SERVER_MAIN),
+            ("examples/described.rs", &described),
+            ("examples/silent.rs", &silent),
         ],
     );
-    let output = inspect_crate(&temp, &["--json", "--", "--offline", "--bin", "described"]);
+    let output = inspect_crate(
+        &temp,
+        &["--json", "--", "--offline", "--example", "described"],
+    );
     let _reap = Reap(fs::read_to_string(temp.0.join("described.pid")).ok());
     assert!(
         output.status.success(),
@@ -565,7 +600,7 @@ fn main() {{
     );
     let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(description["format_version"], 1);
-    let output = inspect_crate(&temp, &["--json", "--", "--offline", "--bin", "silent"]);
+    let output = inspect_crate(&temp, &["--json", "--", "--offline", "--example", "silent"]);
     let _reap = Reap(fs::read_to_string(temp.0.join("silent.pid")).ok());
     assert!(!output.status.success());
     let stderr = String::from_utf8(output.stderr).unwrap();
