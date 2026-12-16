@@ -30,9 +30,10 @@ application opts in, explicitly:
    one line of JSON and returns `Ok(true)`, and `main` returns. Otherwise it
    returns `Ok(false)` and prints nothing. `--fox-describe` with other
    arguments is an error, never a silent server start.
-3. `fox inspect` builds the project with `cargo build`, runs its binary with
-   `--fox-describe` and reads the last line of its stdout, so log lines
-   printed earlier do not break it.
+3. `fox inspect` resolves the binary with `cargo metadata`, builds it with
+   `cargo build`, runs it with `--fox-describe` and takes the last stdout
+   line that is a JSON object with a `format_version`, so log lines printed
+   before or after the description do not break it.
 
 ```rust,ignore
 let app = FoxFactory::create(config)?
@@ -79,12 +80,17 @@ Plugins connect in `Plugin::start`, which `describe` never calls.
 
 Every failure exits with status 1 and explains what to do:
 
-- When no `.rs` file in the project (outside `target/` and hidden
-  directories) mentions `maybe_describe`, `fox inspect` stops **before
-  building or running anything** and prints the line to add.
+- When the selected binary never calls `maybe_describe(` (or
+  `maybe_describe_with(`), `fox inspect` stops **before building or running
+  anything** and prints the line to add. It reads only that binary's crate
+  and its package's library crate: the root file and the files reachable
+  through `mod` declarations (including `#[path]`), ignoring comments and
+  strings. Another binary's call does not count.
 - When the binary exits without printing a description, or does not finish
   within the timeout (it probably started serving), it is stopped and the
-  same hint is printed.
+  same hint is printed. On Unix the app runs in its own process group, and
+  the whole group is stopped, including any process it started that still
+  holds its output.
 - A description with an unknown `format_version` names the version and asks
   for the matching `fox` CLI.
 

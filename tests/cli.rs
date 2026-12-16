@@ -215,3 +215,151 @@ fn inspect_explains_how_to_opt_in_without_starting_the_app() {
     );
     assert!(!cli(&["inspect", "--yaml"]).status.success());
 }
+
+/// A crate in `temp` without dependencies, so it builds offline in seconds.
+fn plain_crate(temp: &Temp, name: &str, files: &[(&str, &str)]) {
+    fs::write(
+        temp.0.join("Cargo.toml"),
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+    )
+    .unwrap();
+    for (path, text) in files {
+        let path = temp.0.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
+fn inspect_crate(temp: &Temp, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_fox"))
+        .arg("inspect")
+        .arg(&temp.0)
+        .args(args)
+        .env("CARGO", env!("CARGO"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn inspect_checks_the_selected_binary_and_skips_surrounding_log_lines() {
+    let temp = Temp::new();
+    plain_crate(
+        &temp,
+        "two-bins",
+        &[
+            (
+                "src/bin/good.rs",
+                r#"// Not a Fox app: prints a minimal description between log lines.
+fn maybe_describe() -> bool {
+    std::env::args().nth(1).as_deref() == Some("--fox-describe")
+}
+
+fn main() {
+    if maybe_describe() {
+        println!("INFO starting");
+        println!("{{\"format_version\":1,\"routes\":[]}}");
+        println!("INFO description printed");
+        println!("{{\"level\":\"info\",\"message\":\"done\"}}");
+    }
+}
+"#,
+            ),
+            (
+                "src/bin/bad.rs",
+                r#"// Mentions maybe_describe(&app) only in a comment and a string.
+fn main() {
+    let _hint = "maybe_describe(&app)";
+    std::fs::write("bad-started", "").unwrap();
+}
+"#,
+            ),
+        ],
+    );
+    let bad = inspect_crate(&temp, &["--json", "--", "--offline", "--bin", "bad"]);
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8(bad.stderr).unwrap();
+    assert!(stderr.contains("`bad`"), "{stderr}");
+    assert!(stderr.contains("never calls maybe_describe"), "{stderr}");
+    // Refused before building or running anything.
+    assert!(!temp.0.join("target").exists());
+    assert!(!temp.0.join("bad-started").exists());
+    let ambiguous = inspect_crate(&temp, &["--", "--offline"]);
+    let stderr = String::from_utf8(ambiguous.stderr).unwrap();
+    assert!(stderr.contains("several binaries (bad, good)"), "{stderr}");
+    let good = inspect_crate(&temp, &["--json", "--", "--offline", "--bin", "good"]);
+    assert!(
+        good.status.success(),
+        "{}",
+        String::from_utf8_lossy(&good.stderr)
+    );
+    let description: serde_json::Value = serde_json::from_slice(&good.stdout).unwrap();
+    assert_eq!(
+        description,
+        serde_json::json!({"format_version": 1, "routes": []})
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_timeout_stops_the_app_and_everything_it_started() {
+    let temp = Temp::new();
+    plain_crate(
+        &temp,
+        "hangs",
+        &[(
+            "src/main.rs",
+            r#"// Ignores --fox-describe: starts a child that inherits stdout, then blocks.
+fn maybe_describe() -> bool {
+    false
+}
+
+fn main() {
+    if maybe_describe() {
+        return;
+    }
+    let child = std::process::Command::new("sleep").arg("300").spawn().unwrap();
+    std::fs::write("grandchild.pid", child.id().to_string()).unwrap();
+    std::fs::write("app.pid", std::process::id().to_string()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(300));
+}
+"#,
+        )],
+    );
+    // Build first, so the timing below measures only the run.
+    let build = Command::new(env!("CARGO"))
+        .args(["build", "--offline", "--manifest-path"])
+        .arg(temp.0.join("Cargo.toml"))
+        .output()
+        .unwrap();
+    assert!(build.status.success());
+    let started = std::time::Instant::now();
+    let output = inspect_crate(&temp, &["--json", "--timeout", "2", "--", "--offline"]);
+    let elapsed = started.elapsed();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("within 2 s and was stopped"), "{stderr}");
+    assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
+    for file in ["app.pid", "grandchild.pid"] {
+        let pid = fs::read_to_string(temp.0.join(file)).unwrap();
+        let stat = Path::new("/proc").join(pid.trim()).join("stat");
+        // Gone, or a zombie waiting to be reaped by its new parent.
+        let running = || {
+            fs::read_to_string(&stat).is_ok_and(|stat| {
+                !stat
+                    .rsplit(')')
+                    .next()
+                    .unwrap_or_default()
+                    .trim_start()
+                    .starts_with('Z')
+            })
+        };
+        let stopped = (0..100).any(|_| {
+            let running = running();
+            if running {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            !running
+        });
+        assert!(stopped, "{file} {pid} is still running");
+    }
+}

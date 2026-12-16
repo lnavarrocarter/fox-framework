@@ -30,9 +30,10 @@ que la aplicación lo permite de forma explícita:
    línea de JSON y devuelve `Ok(true)`, y `main` retorna. Si no, devuelve
    `Ok(false)` y no imprime nada. `--fox-describe` con otros argumentos es un
    error, nunca un arranque silencioso del servidor.
-3. `fox inspect` compila el proyecto con `cargo build`, ejecuta su binario
-   con `--fox-describe` y lee la última línea de su stdout, así que las
-   líneas de log impresas antes no la rompen.
+3. `fox inspect` resuelve el binario con `cargo metadata`, lo compila con
+   `cargo build`, lo ejecuta con `--fox-describe` y toma la última línea de
+   stdout que sea un objeto JSON con `format_version`, así que las líneas de
+   log impresas antes o después de la descripción no la rompen.
 
 ```rust,ignore
 let app = FoxFactory::create(config)?
@@ -79,12 +80,17 @@ cosa que haga bind o conecte. Los plugins conectan en `Plugin::start`, que
 
 Todo fallo sale con estado 1 y explica qué hacer:
 
-- Si ningún archivo `.rs` del proyecto (fuera de `target/` y de directorios
-  ocultos) menciona `maybe_describe`, `fox inspect` se detiene **antes de
-  compilar o ejecutar nada** e imprime la línea que hay que añadir.
+- Si el binario seleccionado nunca llama a `maybe_describe(` (o
+  `maybe_describe_with(`), `fox inspect` se detiene **antes de compilar o
+  ejecutar nada** e imprime la línea que hay que añadir. Solo lee el crate
+  de ese binario y el crate de biblioteca de su paquete: el archivo raíz y
+  los archivos alcanzables por declaraciones `mod` (incluido `#[path]`),
+  ignorando comentarios y cadenas. La llamada de otro binario no cuenta.
 - Si el binario termina sin imprimir una descripción, o no termina dentro
   del timeout (probablemente empezó a servir), se detiene y se imprime la
-  misma pista.
+  misma pista. En Unix la app corre en su propio grupo de procesos, y se
+  detiene el grupo entero, incluido cualquier proceso que haya lanzado y que
+  aún tenga abierta su salida.
 - Una descripción con un `format_version` desconocido nombra la versión y
   pide el CLI `fox` correspondiente.
 
