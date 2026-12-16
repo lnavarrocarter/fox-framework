@@ -140,7 +140,9 @@ Qué comprueba hoy:
   lista como no comprobado (`FOX-P0001`, una nota), porque su tipo de datos y
   sus helpers se registran en código Rust que `fox check` no puede ver.
 - Los enlaces simbólicos que apuntan dentro del proyecto se siguen, cada
-  directorio real una sola vez, así que los bucles terminan. Un enlace roto, o
+  directorio real una sola vez, así que los bucles terminan; los enlaces a
+  `node_modules`, `target` o un directorio oculto se omiten como esos
+  directorios. Un enlace roto, o
   que sale del proyecto, se informa: error para un `fox.site.json`
   (`FOX-P0005`), aviso en otro caso (`FOX-P0006`). Un recorrido cortado por
   los límites de tamaño (`FOX-P0004`) es un error: los archivos sin comprobar

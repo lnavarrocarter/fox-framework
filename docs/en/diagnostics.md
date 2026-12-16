@@ -135,7 +135,8 @@ What it checks today:
   listed as not checked (`FOX-P0001`, a note) because its data type and
   helpers are registered in Rust code that `fox check` cannot see.
 - Symbolic links that resolve inside the project are followed, each real
-  directory once, so link loops end. A broken link, or one that leaves the
+  directory once, so link loops end; links into `node_modules`, `target` or
+  a hidden directory are skipped like those directories. A broken link, or one that leaves the
   project, is reported: an error for a `fox.site.json` (`FOX-P0005`), a
   warning otherwise (`FOX-P0006`). A walk cut short by the size limits
   (`FOX-P0004`) is an error: unchecked files never pass.

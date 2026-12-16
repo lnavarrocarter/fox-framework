@@ -1300,3 +1300,65 @@ fn invalid_limits_are_reported_and_never_used() {
     let zero = site_all(|manifest, _| manifest["limits"] = json!({"files": 0}));
     assert_eq!(zero.first().map(|d| d.code.as_str()), Some("FOX-K0004"));
 }
+
+/// The check enforces the manifest's total output and input byte limits as
+/// the build does: pages rendering more than `output_bytes` fail with
+/// `FOX-K0016`, inputs over `input_bytes` with `FOX-K0014`.
+#[test]
+fn total_byte_limits_are_enforced() {
+    let big = format!(r#"{{"title":"{}"}}"#, "x".repeat(2500));
+    let output = site_all(|manifest, temp| {
+        temp.write("page.json", &big);
+        manifest["limits"] = json!({"output_bytes": 1000});
+    });
+    assert_eq!(
+        codes(&output),
+        [("FOX-K0016", Some("fox.site.json"))],
+        "{output:?}"
+    );
+    // Every file fits the limit on its own; together they do not.
+    let input = site_all(|manifest, temp| {
+        temp.write("page.json", &big);
+        manifest["limits"] = json!({"input_bytes": 2600});
+    });
+    assert_eq!(
+        codes(&input),
+        [("FOX-K0014", Some("fox.site.json"))],
+        "{input:?}"
+    );
+    let fits = site_all(|manifest, temp| {
+        temp.write("page.json", &big);
+        manifest["limits"] = json!({"output_bytes": 20_000, "input_bytes": 20_000});
+    });
+    assert!(fits.is_empty(), "{fits:?}");
+}
+
+/// The walk's skip rules apply to link targets: links into `node_modules`,
+/// `target` or a hidden directory are not followed, so nothing behind them
+/// is walked or reported.
+#[cfg(unix)]
+#[test]
+fn links_into_skipped_directories_are_not_followed() {
+    use std::os::unix::fs::symlink;
+    let temp = Temp::new();
+    let deep = "d/".repeat(34);
+    for skipped in ["node_modules", "target", ".cache"] {
+        temp.write(&format!("{skipped}/fox.site.json"), "{")
+            .write(&format!("{skipped}/x.fox"), "<p>x</p>")
+            .write(&format!("{skipped}/{deep}x.fox"), "<p>x</p>");
+    }
+    temp.write("site/keep.txt", "");
+    let root = &temp.0;
+    symlink("../node_modules", root.join("site/vendor")).unwrap();
+    symlink("../target", root.join("site/build")).unwrap();
+    symlink("../.cache", root.join("site/cache")).unwrap();
+    symlink(
+        "../node_modules/fox.site.json",
+        root.join("site/fox.site.json"),
+    )
+    .unwrap();
+    let report = check_project(root).unwrap();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    let project = fox_framework::diagnostics::Project::discover(root).unwrap();
+    assert!(project.manifests().is_empty() && project.templates().is_empty());
+}

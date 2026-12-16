@@ -98,7 +98,7 @@ impl Project {
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            if name.starts_with('.') || name == "target" || name == "node_modules" {
+            if skipped(&name) {
                 continue;
             }
             let child = relative.join(&name);
@@ -149,6 +149,12 @@ impl Project {
             Some((rest.to_path_buf(), fs::metadata(target).ok()?))
         });
         match inside {
+            // The walk's skip rules apply to where a link leads: a link into
+            // `node_modules`, `target` or a hidden directory is not followed.
+            Some((rest, _))
+                if rest
+                    .components()
+                    .any(|part| part.as_os_str().to_str().is_none_or(skipped)) => {}
             Some((rest, metadata)) if metadata.is_dir() => self.directory(&rest, depth, walk),
             // Classified by the link's name. A manifest is checked at its
             // real path (its relative paths resolve from there); a template
@@ -215,6 +221,11 @@ impl Project {
     pub fn templates(&self) -> &[String] {
         &self.templates
     }
+}
+
+/// Entries the walk never enters: hidden ones, `target` and `node_modules`.
+fn skipped(name: &str) -> bool {
+    name.starts_with('.') || name == "target" || name == "node_modules"
 }
 
 /// Walk state: the project's real path, every real directory visited (to end

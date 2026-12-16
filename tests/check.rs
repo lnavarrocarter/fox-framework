@@ -164,3 +164,27 @@ fn usage_errors_exit_2() {
     let help = fox(&["check", "--help"]);
     assert_eq!(help.status.code(), Some(0));
 }
+
+/// A site that `fox site build` rejects for its total output size fails
+/// `fox check` too: `FOX-K0016` and exit 1.
+#[test]
+fn a_site_over_its_output_limit_exits_1() {
+    let root = std::env::temp_dir().join(format!("fox-check-output-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    for entry in std::fs::read_dir(fixture("clean")).unwrap() {
+        let path = entry.unwrap().path();
+        std::fs::copy(&path, root.join(path.file_name().unwrap())).unwrap();
+    }
+    let manifest = root.join("fox.site.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    config["limits"] = serde_json::json!({"output_bytes": 100});
+    std::fs::write(&manifest, serde_json::to_vec(&config).unwrap()).unwrap();
+    let output = fox(&["check", "--json", root.to_str().unwrap()]);
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let report: Report = serde_json::from_slice(&output.stdout).unwrap();
+    let codes: Vec<_> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["FOX-K0016"]);
+}

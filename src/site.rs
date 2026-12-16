@@ -554,9 +554,11 @@ fn prepare(manifest: &Path) -> Result<(Publication, Dir, String, SiteLimits), Si
             .compile_bundle(&page.template, &sources)
             .map_err(|e| SiteError(e.to_string()))?;
         let mut limits = Limits::default();
-        limits.output_bytes = limits
-            .output_bytes
-            .min(config.limits.output_bytes.saturating_sub(size));
+        let remaining = config.limits.output_bytes.saturating_sub(size);
+        // When the site's remaining output budget is the tighter bound, a
+        // render that hits it has exceeded the site total, not a page limit.
+        let site_bound = remaining < limits.output_bytes;
+        limits.output_bytes = limits.output_bytes.min(remaining);
         let bytes = plan
             .render_with(
                 &data,
@@ -566,7 +568,15 @@ fn prepare(manifest: &Path) -> Result<(Publication, Dir, String, SiteLimits), Si
                     ..RenderOptions::default()
                 },
             )
-            .map_err(|e| SiteError(e.to_string()))?
+            .map_err(|e| {
+                let output = e.diagnostic.code == "resource_limit"
+                    && e.diagnostic.resource == Some("output_bytes");
+                if site_bound && output {
+                    fail("site output byte limit exceeded")
+                } else {
+                    SiteError(e.to_string())
+                }
+            })?
             .into_bytes();
         size = size
             .checked_add(bytes.len())
