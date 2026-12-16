@@ -106,7 +106,12 @@ Todo fallo sale con estado 1 y explica qué hacer:
   se detiene el grupo entero, incluido cualquier proceso que haya lanzado y
   que aún tenga abierta su salida. SIGINT (Ctrl-C), SIGTERM, SIGHUP (se
   cerró la terminal) o SIGQUIT sobre `fox inspect` también detienen ese
-  grupo, lleguen cuando lleguen durante el comando. El grupo se señala desde
+  grupo, lleguen cuando lleguen durante el comando (Ctrl-C en Windows). Una
+  señal que `fox inspect` recibió ignorada al arrancar sigue ignorada, así
+  que `nohup fox inspect` sobrevive al cierre de la terminal y un trabajo en
+  segundo plano ignora Ctrl-C. Linux lo lee de `/proc/self/status`; otros
+  sistemas Unix no ofrecen una forma segura de consultarlo, así que allí
+  `fox inspect` atiende las cuatro señales incluso bajo `nohup`. El grupo se señala desde
   el propio proceso, y solo mientras su líder no ha sido recogido (reaped),
   así que su id aún no puede pertenecer a otro grupo. Si no se puede señalar
   el grupo, o en plataformas sin grupos de procesos, solo se detiene el

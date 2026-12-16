@@ -527,20 +527,41 @@ mod group {
 }
 
 /// Termination requests to `fox inspect` itself, through tokio (already a
-/// dependency): SIGINT, SIGTERM, SIGHUP and SIGQUIT on Unix, Ctrl-C
-/// elsewhere. SIGKILL cannot be caught: the app would survive it, and
-/// `PR_SET_PDEATHSIG` needs `unsafe` (`Command::pre_exec`), which this crate
-/// forbids.
+/// dependency): SIGINT, SIGTERM, SIGHUP and SIGQUIT on Unix, Ctrl-C on
+/// Windows. Each listener is created once, so a request between two runs is
+/// kept for the next one. SIGKILL cannot be caught: the app would survive
+/// it, and `PR_SET_PDEATHSIG` needs `unsafe` (`Command::pre_exec`), which
+/// this crate forbids.
+///
+/// A signal `fox inspect` inherited as ignored (`nohup`, or SIGINT and
+/// SIGQUIT for a shell's background job) stays ignored: no listener is
+/// installed for it. On Linux that is read from `/proc/self/status`; other
+/// Unix systems have no safe way to query it, so there every listener is
+/// installed.
 struct Interrupts {
     #[cfg(unix)]
-    interrupt: tokio::signal::unix::Signal,
+    interrupt: Option<tokio::signal::unix::Signal>,
     #[cfg(unix)]
-    terminate: tokio::signal::unix::Signal,
+    terminate: Option<tokio::signal::unix::Signal>,
     /// The terminal closed.
     #[cfg(unix)]
-    hangup: tokio::signal::unix::Signal,
+    hangup: Option<tokio::signal::unix::Signal>,
     #[cfg(unix)]
-    quit: tokio::signal::unix::Signal,
+    quit: Option<tokio::signal::unix::Signal>,
+    #[cfg(windows)]
+    ctrl_c: tokio::signal::windows::CtrlC,
+}
+
+/// Whether signal number `signal` is ignored, from a `/proc/<pid>/status`
+/// text: its `SigIgn` line is a hexadecimal mask with bit `signal - 1` set
+/// for each ignored signal.
+#[cfg(unix)]
+fn ignored_in(status: &str, signal: i32) -> bool {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .is_some_and(|mask| (1..=64).contains(&signal) && mask & (1 << (signal - 1)) != 0)
 }
 
 impl Interrupts {
@@ -548,14 +569,31 @@ impl Interrupts {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{SignalKind, signal};
+            #[cfg(target_os = "linux")]
+            let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+            #[cfg(not(target_os = "linux"))]
+            let status = String::new();
+            let listen = |kind: SignalKind| {
+                if ignored_in(&status, kind.as_raw_value()) {
+                    Ok(None)
+                } else {
+                    signal(kind).map(Some)
+                }
+            };
             Ok(Self {
-                interrupt: signal(SignalKind::interrupt())?,
-                terminate: signal(SignalKind::terminate())?,
-                hangup: signal(SignalKind::hangup())?,
-                quit: signal(SignalKind::quit())?,
+                interrupt: listen(SignalKind::interrupt())?,
+                terminate: listen(SignalKind::terminate())?,
+                hangup: listen(SignalKind::hangup())?,
+                quit: listen(SignalKind::quit())?,
             })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                ctrl_c: tokio::signal::windows::ctrl_c()?,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
         Ok(Self {})
     }
 
@@ -563,18 +601,29 @@ impl Interrupts {
     async fn next(&mut self) -> &'static str {
         #[cfg(unix)]
         {
+            /// Never resolves for a signal that has no listener.
+            async fn arrived(signal: &mut Option<tokio::signal::unix::Signal>) {
+                match signal {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending().await,
+                }
+            }
             tokio::select! {
-                _ = self.interrupt.recv() => "SIGINT",
-                _ = self.terminate.recv() => "SIGTERM",
-                _ = self.hangup.recv() => "SIGHUP",
-                _ = self.quit.recv() => "SIGQUIT",
+                _ = arrived(&mut self.interrupt) => "SIGINT",
+                _ = arrived(&mut self.terminate) => "SIGTERM",
+                _ = arrived(&mut self.hangup) => "SIGHUP",
+                _ = arrived(&mut self.quit) => "SIGQUIT",
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            let _ = tokio::signal::ctrl_c().await;
+            self.ctrl_c.recv().await;
             "Ctrl-C"
         }
+        #[cfg(not(any(unix, windows)))]
+        std::future::pending().await
     }
 }
 
@@ -904,6 +953,19 @@ mod tests {
                     .join("\n")
             )
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignored_signals_are_read_from_the_sigign_mask() {
+        // SIGHUP (1) and SIGQUIT (3) ignored.
+        let status = "Name:\tfox\nSigBlk:\t0000000000000002\nSigIgn:\t0000000000000005\n";
+        assert!(ignored_in(status, 1));
+        assert!(!ignored_in(status, 2));
+        assert!(ignored_in(status, 3));
+        assert!(!ignored_in(status, 15));
+        assert!(!ignored_in("", 1));
+        assert!(!ignored_in(status, 0));
     }
 
     /// A signal that arrives before a run starts (for example between the

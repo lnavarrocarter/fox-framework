@@ -606,3 +606,58 @@ fn main() {{
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("output was cut short"), "{stderr}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_keeps_an_inherited_ignored_sighup_ignored() {
+    let temp = Temp::new();
+    plain_crate(
+        &temp,
+        "slow",
+        &[
+            ("src/main.rs", SERVER_MAIN),
+            (
+                "examples/fox-describe.rs",
+                r#"// Describes after a pause, leaving time for a SIGHUP.
+fn main() {
+    std::fs::write("app.pid", std::process::id().to_string()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    println!("{{\"format_version\":1,\"routes\":[]}}");
+}
+"#,
+            ),
+        ],
+    );
+    // As under `nohup`: SIGHUP is ignored when fox inspect starts.
+    let inspect = Command::new("sh")
+        .arg("-c")
+        .arg("trap '' HUP; exec \"$0\" inspect \"$1\" --json -- --offline")
+        .arg(env!("CARGO_BIN_EXE_fox"))
+        .arg(&temp.0)
+        .env("CARGO", env!("CARGO"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ready = (0..600).any(|_| {
+        let ready = temp.0.join("app.pid").exists();
+        if !ready {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        ready
+    });
+    assert!(ready, "the describe target did not start");
+    let sent = Command::new("kill")
+        .args(["-HUP", &inspect.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let output = inspect.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(description["format_version"], 1);
+}

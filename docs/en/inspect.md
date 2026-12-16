@@ -104,7 +104,11 @@ Every failure exits with status 1 and explains what to do:
   group, and the whole group is stopped, including any process it started
   that still holds its output. SIGINT (Ctrl-C), SIGTERM, SIGHUP (terminal
   closed) or SIGQUIT on `fox inspect` stops that group too, whenever it
-  arrives during the command. The group is signalled in-process, and only
+  arrives during the command (Ctrl-C on Windows). A signal `fox inspect`
+  started with ignored stays ignored, so `nohup fox inspect` survives a
+  closed terminal and a background job ignores Ctrl-C. Linux reads that
+  from `/proc/self/status`; other Unix systems offer no safe way to ask, so
+  there `fox inspect` handles all four signals even under `nohup`. The group is signalled in-process, and only
   while its leader has not been reaped, so its id cannot belong to an
   unrelated group yet. If the group cannot be signalled, or on platforms
   without process groups, only the target itself is stopped and
