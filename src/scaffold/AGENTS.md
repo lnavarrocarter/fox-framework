@@ -23,7 +23,9 @@ A change is done when build, tests, fmt and clippy pass, not when it compiles.
 `fox check --json` reports problems in `.fox` templates and site files as
 JSON diagnostics with a stable code (`FOX-T0063`…), the file, the line and
 column, and a fix hint; it exits 1 when there are errors. Fix by `code` and
-`hint`, not by parsing `message`. Configuration errors in Rust also carry a
+`hint`, not by parsing `message`. Install `fox` with the `site` feature
+(`cargo install --path <fox-framework> --locked --features site`): a `fox`
+without it cannot check `fox.site.json` and fails with `FOX-P0002`. Configuration errors in Rust also carry a
 code: `ConfigError::fox_code()` and `hint()`.
 
 ## Where things live

@@ -125,12 +125,12 @@ an early callback. Capture an `Arc` in handlers to share application state.
 Before a crates.io release, generate against a local checkout:
 
 ```sh
-cargo run --locked --features site --bin fox -- new ../my-app --framework-path .
+cargo run --locked --bin fox -- new ../my-app --framework-path .
 cd ../my-app
 cargo run
 ```
 
-Or install the CLI locally with `cargo install --path . --locked --features site` and run
+Or install the CLI locally with `cargo install --path . --locked` and run
 `fox new ../my-app --framework-path /absolute/path/to/fox-framework`.
 The CLI never overwrites an existing directory. Omitting `--framework-path`
 generates a crates.io dependency; that only works after this version is published.

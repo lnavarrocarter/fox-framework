@@ -104,7 +104,7 @@ const UNREACHABLE: &[(&str, &str)] = &[
     ),
     (
         "FOX-P0002",
-        "only emitted by a `fox` built without the `site` feature; this test needs `site`",
+        "emitted by a `fox` built without the `site` feature; covered by tests/check_without_site.rs",
     ),
 ];
 
@@ -789,6 +789,13 @@ fn contract_cases() -> Vec<Case> {
             }),
         ),
         ("FOX-K0022", None, site_error(site::render(".."))),
+        (
+            "FOX-K0023",
+            None,
+            site_all(|m, _| m["records"]["Page"]["title"] = json!({"type": "string["}))
+                .into_iter()
+                .find(|d| d.code == "FOX-K0023"),
+        ),
     ]
 }
 
@@ -1025,6 +1032,7 @@ fn every_bad_record_is_reported() {
         manifest["records"]["Other"] = json!({"count": {"type": "[]"}});
         manifest["records"]["Third"] = json!({"name": {"type": "string"}});
     });
+    let found: Vec<_> = errors(found);
     let messages: Vec<_> = found.iter().map(|d| d.message.as_str()).collect();
     assert_eq!(found.len(), 2, "{messages:?}");
     assert!(
@@ -1176,6 +1184,7 @@ fn unused_templates_and_page_modules_are_compiled() {
         manifest["templates"]["unused.fox"] = json!("unused.fox");
         manifest["pages"][0]["modules"] = json!({"extra.fox": "extra.fox"});
     });
+    let found: Vec<_> = errors(found);
     let found: Vec<_> = found
         .iter()
         .map(|d| {
@@ -1190,4 +1199,104 @@ fn unused_templates_and_page_modules_are_compiled() {
             ("FOX-T0063", Some("unused.fox"), Some((2, 4))),
         ]
     );
+}
+
+/// Errors only, without notes such as `FOX-K0023`.
+fn errors(found: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    found
+        .into_iter()
+        .filter(|d| d.severity == Severity::Error)
+        .collect()
+}
+
+fn codes(found: &[Diagnostic]) -> Vec<(&str, Option<&str>)> {
+    found
+        .iter()
+        .map(|d| (d.code.as_str(), d.file.as_deref()))
+        .collect()
+}
+
+/// An unreadable template skips only itself: the other unused templates are
+/// still compiled, and so are a page's modules that do not import it.
+#[test]
+fn an_unreadable_module_skips_only_itself() {
+    let found = site_all(|manifest, temp| {
+        temp.write("broken.fox", "<main><p>$nope</p></main>")
+            .write("fine.fox", "<main><p>ok</p></main>")
+            .write("part.fox", "Fragment::flow;<p>$gone</p>");
+        manifest["templates"]["missing.fox"] = json!("missing.fox");
+        manifest["templates"]["broken.fox"] = json!("broken.fox");
+        manifest["templates"]["fine.fox"] = json!("fine.fox");
+        manifest["pages"][0]["modules"] = json!({"part.fox": "part.fox"});
+    });
+    let found = errors(found);
+    assert_eq!(
+        codes(&found),
+        [
+            ("FOX-K0011", Some("missing.fox")),
+            ("FOX-T0063", Some("part.fox")),
+            ("FOX-T0063", Some("broken.fox")),
+        ],
+        "{found:?}"
+    );
+}
+
+/// Publication rules that need neither templates nor data are reported in
+/// the same run as template errors; only the totals wait, with a note.
+#[test]
+fn publication_rules_are_reported_with_other_errors() {
+    let found = site_all(|manifest, temp| {
+        temp.write("page.fox", "<main><p>$nope</p></main>")
+            .write("extra.fox", "<main></main>");
+        manifest["output"] = json!(".hidden");
+        manifest["assets"] = json!([
+            {"route": "/", "source": "site.css"},
+            {"route": "/x.css", "source": ".secret.css"}
+        ]);
+        manifest["pages"][0]["modules"] = json!({"page.fox": "extra.fox"});
+    });
+    let codes = codes(&found);
+    for expected in [
+        ("FOX-K0005", Some("fox.site.json")),
+        ("FOX-K0008", Some("fox.site.json")),
+        ("FOX-K0009", Some(".secret.css")),
+        ("FOX-K0017", Some("fox.site.json")),
+        ("FOX-T0063", Some("page.fox")),
+        ("FOX-K0023", Some("fox.site.json")),
+    ] {
+        assert!(codes.contains(&expected), "{expected:?} missing: {found:?}");
+    }
+    let note = found.iter().find(|d| d.code == "FOX-K0023").unwrap();
+    assert_eq!(note.severity, Severity::Info);
+    assert!(
+        note.message.contains("total input bytes"),
+        "{}",
+        note.message
+    );
+}
+
+/// Limits are validated before they are used: an out-of-range limit is
+/// reported and the default per-file ceiling still applies.
+#[test]
+fn invalid_limits_are_reported_and_never_used() {
+    let padded = |temp: &Temp| {
+        let mut data = br#"{"title":"Fox"}"#.to_vec();
+        data.resize(33 * 1024 * 1024, b' ');
+        temp.write("page.json", data);
+    };
+    let found = site_all(|manifest, temp| {
+        padded(temp);
+        manifest["limits"] = json!({"input_bytes": usize::MAX});
+    });
+    let codes = codes(&found);
+    assert!(
+        codes.contains(&("FOX-K0004", Some("fox.site.json"))),
+        "{found:?}"
+    );
+    assert!(
+        codes.contains(&("FOX-K0014", Some("page.json"))),
+        "{found:?}"
+    );
+    let zero = site_all(|manifest, _| manifest["limits"] = json!({"files": 0}));
+    assert_eq!(zero.first().map(|d| d.code.as_str()), Some("FOX-K0004"));
 }

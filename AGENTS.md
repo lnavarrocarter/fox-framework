@@ -42,6 +42,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-targets --all-features --locked
 cargo test -p fox-framework --no-default-features --lib --test template --test composition --locked
+cargo test -p fox-framework --locked --test check_without_site
 cargo test --workspace --all-features --doc --locked
 cargo test -p fox-framework --no-default-features --doc --locked
 ```

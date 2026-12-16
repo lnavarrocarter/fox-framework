@@ -70,7 +70,7 @@ tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 [[bin]]
 name = "fox"
 path = "src/bin/fox.rs"
-required-features = ["site"]
+required-features = ["server"]
 
 [[example]]
 name = "hello"
@@ -90,7 +90,7 @@ required-features = ["streaming"]
 
 [[test]]
 name = "cli"
-required-features = ["site"]
+required-features = ["server"]
 
 [[test]]
 name = "diagnostics"
@@ -99,6 +99,11 @@ required-features = ["site", "health", "streaming"]
 [[test]]
 name = "check"
 required-features = ["site"]
+
+# Runs only in a build without `site` (the default features): see AGENTS.md.
+[[test]]
+name = "check_without_site"
+required-features = ["server"]
 
 [[test]]
 name = "http"

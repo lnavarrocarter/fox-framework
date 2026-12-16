@@ -157,12 +157,14 @@ Qué no comprueba todavía:
   error, todavía sin códigos.
 - Documentos OpenAPI y JSON Schemas exportados en tiempo de ejecución.
 
-El binario `fox` requiere la feature `site` (`cargo install --path . --locked
---features site`, o `cargo run --features site --bin fox -- …`), así que la CLI
-siempre comprueba los manifiestos de sitio. Solo una build de la biblioteca
-sin `site` que llame a `diagnostics::check_project` no puede; informa cada
-manifiesto como error (`FOX-P0002`), nunca como aprobado, y no lista sus
-plantillas como no referenciadas.
+Comprobar manifiestos de sitio necesita la feature `site`. Instala la CLI con
+ella: `cargo install --path . --locked --features site` (o ejecútala con
+`cargo run --features site --bin fox -- check …`). Un `fox` compilado sin
+`site` (las features por defecto) no puede comprobar un manifiesto, así que
+informa cada uno como error (`FOX-P0002`, cuya pista da ese comando de
+instalación) y termina con 1: un manifiesto sin comprobar nunca aprueba. Sus
+plantillas se informan como no comprobadas, no como no referenciadas. CI
+ejecuta este camino (`--test check_without_site`).
 
 ## Punto de extensión
 
@@ -362,13 +364,14 @@ sustituye.
 | `FOX-K0020` | `duplicate explicit Markdown heading ID` | error | Markdown heading ID repeated | Two headings in one Markdown module use the same explicit `{#id}`. | Give each heading a unique ID. |
 | `FOX-K0021` | `Markdown output must be UTF-8` | error | Converted Markdown is not UTF-8 | The HTML generated from Markdown was not UTF-8. This is a defensive check. | Save the Markdown as UTF-8. |
 | `FOX-K0022` | `invalid manifest path` | error | Invalid manifest path | The manifest path has no UTF-8 file name. | Pass the path of a `fox.site.json` file. |
+| `FOX-K0023` | `rules_not_checked` | info | Publication totals not checked | The total input bytes and total output bytes limits need every file read and every page rendered, so `fox check` checks them only once the manifest has no other errors. | Fix the errors above and run `fox check` again. |
 
 ### Project checker (`FOX-P`)
 
 | Code | Maps from | Severity | Title | Explanation | Fix |
 | --- | --- | --- | --- | --- | --- |
 | `FOX-P0001` | `template_not_checked` | info | Template not checked | This `.fox` file is not referenced by any `fox.site.json`. Its data type and helpers are registered in Rust, which `fox check` cannot see yet, so it was not compiled. | Compile it in a Rust test with the same `EngineBuilder` your app uses, or list it in a `fox.site.json`. |
-| `FOX-P0002` | `site_feature_missing` | error | Site manifest not checked | The `fox` CLI always has the `site` feature, but this library build does not, so `fox.site.json` and its templates were not checked. An unchecked manifest is an error, never a pass. | Build with the `site` feature, or run the `fox` CLI: `fox check --json`. |
+| `FOX-P0002` | `site_feature_missing` | error | Site manifest not checked | This `fox` (or library) build has no `site` feature, so `fox.site.json` and its templates were not checked. An unchecked manifest is an error, never a pass. | Install the CLI with the `site` feature, `cargo install --path . --locked --features site` from a Fox checkout, then run `fox check` again. |
 | `FOX-P0003` | `unreadable_path` | error | Project path cannot be read | `fox check` could not read a file or directory in the project. | Check the path's permissions, or remove the broken entry. |
 | `FOX-P0004` | `walk_limit` | error | Project too large to check completely | `fox check` stops after 10,000 entries or 32 directory levels; files beyond that were not checked, so the run is an error, never a pass. | Run `fox check` on a subdirectory. |
 | `FOX-P0005` | `manifest_link_not_followed` | error | Linked site manifest not checked | A `fox.site.json` in the project is a symbolic link that is broken or points outside the project directory, so it was not checked. | Point the link at a manifest inside the project, or run `fox check` on the directory that holds the manifest. |

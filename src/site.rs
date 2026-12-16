@@ -359,6 +359,82 @@ fn mime(path: &str) -> &'static str {
     }
 }
 
+/// The manifest's format version and resource limits are within Fox's
+/// ceilings. Checked before any limit is used.
+fn check_limits(config: &Config, manifest_bytes: usize) -> Result<(), SiteError> {
+    if config.format_version != 1
+        || config.limits.files == 0
+        || config.limits.files > MAX_FILES
+        || config.limits.input_bytes == 0
+        || config.limits.output_bytes == 0
+        || config.limits.input_bytes >= isize::MAX as usize
+        || config.limits.output_bytes >= isize::MAX as usize
+        || manifest_bytes > config.limits.input_bytes
+    {
+        return Err(fail("invalid site version or resource limits"));
+    }
+    Ok(())
+}
+
+fn check_output(config: &Config) -> Result<(), SiteError> {
+    if relative(&config.output)?.len() != 1 || config.output.starts_with('.') {
+        return Err(fail("output must be one non-hidden project directory"));
+    }
+    Ok(())
+}
+
+/// Assumes valid limits (see [`check_limits`]).
+fn check_file_count(config: &Config) -> Result<(), SiteError> {
+    if config
+        .pages
+        .len()
+        .checked_add(config.assets.len())
+        .is_none_or(|n| n == 0 || n > config.limits.files)
+    {
+        return Err(fail("invalid publication file count"));
+    }
+    Ok(())
+}
+
+/// Every route's problem, in manifest order: invalid routes, non-public
+/// output paths and collisions with an earlier route.
+fn check_routes(config: &Config) -> Vec<SiteError> {
+    let mut errors = Vec::new();
+    let mut paths = BTreeSet::new();
+    for (route, html) in config.pages.iter().map(|p| (&p.route, true)).chain(
+        config
+            .assets
+            .iter()
+            .map(|a| (&a.route, is_html(mime(&a.source)))),
+    ) {
+        let path = match output_path(route, html) {
+            Ok(path) => path.to_ascii_lowercase(),
+            Err(error) => {
+                errors.push(error);
+                continue;
+            }
+        };
+        if let Err(error) = public_asset(&path) {
+            errors.push(error);
+            continue;
+        }
+        let prefix = format!("{path}/");
+        if paths.contains(&path)
+            || paths
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|p: &String| p.starts_with(&prefix))
+            || path
+                .match_indices('/')
+                .any(|(i, _)| paths.contains(&path[..i]))
+        {
+            errors.push(fail("publication route/output collision"));
+        }
+        paths.insert(path);
+    }
+    errors
+}
+
 fn is_html(content_type: &str) -> bool {
     content_type.starts_with("text/html")
 }
@@ -381,29 +457,17 @@ fn prepare(manifest: &Path) -> Result<(Publication, Dir, String, SiteLimits), Si
         .and_then(|s| s.to_str())
         .ok_or_else(|| fail("invalid manifest path"))?;
     let raw = read_file(&root, name, SiteLimits::default().input_bytes)?;
-    let config: Config = serde_json::from_slice(&raw)?;
-    if config.format_version != 1
-        || config.limits.files == 0
-        || config.limits.files > MAX_FILES
-        || config.limits.input_bytes == 0
-        || config.limits.output_bytes == 0
-        || config.limits.input_bytes >= isize::MAX as usize
-        || config.limits.output_bytes >= isize::MAX as usize
-        || raw.len() > config.limits.input_bytes
-    {
-        return Err(fail("invalid site version or resource limits"));
-    }
-    if relative(&config.output)?.len() != 1 || config.output.starts_with('.') {
-        return Err(fail("output must be one non-hidden project directory"));
-    }
+    let mut config: Config = serde_json::from_slice(&raw)?;
+    check_limits(&config, raw.len())?;
+    check_output(&config)?;
     let mut snapshot = Snapshot {
         root,
         cache: BTreeMap::from([(name.into(), raw.clone().into())]),
         size: raw.len(),
         limits: config.limits.clone(),
     };
-    let mut builder = EngineBuilder::new(config.data_type);
-    for (name, fields) in config.records {
+    let mut builder = EngineBuilder::new(std::mem::take(&mut config.data_type));
+    for (name, fields) in std::mem::take(&mut config.records) {
         let fields = fields
             .into_iter()
             .map(|(name, spec)| {
@@ -426,36 +490,9 @@ fn prepare(manifest: &Path) -> Result<(Publication, Dir, String, SiteLimits), Si
             .map_err(|e| SiteError(e.to_string()))?;
     }
     let engine = Arc::new(builder.build().map_err(|e| SiteError(e.to_string()))?);
-    if config
-        .pages
-        .len()
-        .checked_add(config.assets.len())
-        .is_none_or(|n| n == 0 || n > config.limits.files)
-    {
-        return Err(fail("invalid publication file count"));
-    }
-    let mut paths = BTreeSet::new();
-    for (route, html) in config.pages.iter().map(|p| (&p.route, true)).chain(
-        config
-            .assets
-            .iter()
-            .map(|a| (&a.route, is_html(mime(&a.source)))),
-    ) {
-        let path = output_path(route, html)?.to_ascii_lowercase();
-        public_asset(&path)?;
-        let prefix = format!("{path}/");
-        if paths.contains(&path)
-            || paths
-                .range(prefix.clone()..)
-                .next()
-                .is_some_and(|p: &String| p.starts_with(&prefix))
-            || path
-                .match_indices('/')
-                .any(|(i, _)| paths.contains(&path[..i]))
-        {
-            return Err(fail("publication route/output collision"));
-        }
-        paths.insert(path);
+    check_file_count(&config)?;
+    if let Some(error) = check_routes(&config).into_iter().next() {
+        return Err(error);
     }
     for module in config
         .templates
@@ -1145,24 +1182,70 @@ impl Checker {
         {
             self.out.templates.insert(module_path(module).0);
         }
-        if (1..isize::MAX as usize).contains(&config.limits.input_bytes) {
+        // Limits are validated before any is used; invalid ones are
+        // reported and the defaults apply to the rest of the check.
+        let limits = check_limits(&config, raw.len());
+        let limits_valid = limits.is_ok();
+        if limits_valid {
             self.input_bytes = config.limits.input_bytes;
         }
-        let Some(engine) = self.engine(&config, &name) else {
-            return;
-        };
-        let engine = Arc::new(engine);
-        for page in &config.pages {
-            self.page(&root, &engine, &config, page, &name);
+        self.rule(limits, &name);
+        // Publication rules that need neither templates nor data run
+        // whatever else fails, so one run shows every problem.
+        self.rule(check_output(&config), &name);
+        if limits_valid {
+            self.rule(check_file_count(&config), &name);
         }
-        self.unreached(&root, &engine, &config, &name);
+        for error in check_routes(&config) {
+            self.rule(Err(error), &name);
+        }
+        for page in &config.pages {
+            if page
+                .modules
+                .keys()
+                .any(|id| config.templates.contains_key(id))
+            {
+                let error = fail("page module shadows a common module");
+                let mut finding = Finding::new(error.fox_code(), error.to_string());
+                finding.message = format!("{} (page `{}`)", finding.message, page.route);
+                self.push(finding.in_file(&name));
+            }
+        }
+        for asset in &config.assets {
+            match public_asset(&asset.source) {
+                Ok(()) => drop(self.read(&root, &asset.source)),
+                Err(error) => self
+                    .push(Finding::new(error.fox_code(), error.to_string()).in_file(&asset.source)),
+            }
+        }
+        if let Some(engine) = self.engine(&config, &name) {
+            let engine = Arc::new(engine);
+            for page in &config.pages {
+                self.page(&root, &engine, &config, page, &name);
+            }
+            self.unreached(&root, &engine, &config, &name);
+        }
         let clean = !self
             .out
             .diagnostics
             .iter()
             .any(|d| d.severity == crate::diagnostics::Severity::Error);
-        if clean && let Err(error) = prepare(manifest) {
-            self.push(Finding::new(error.fox_code(), error.to_string()).in_file(&name));
+        if clean {
+            if let Err(error) = prepare(manifest) {
+                self.push(Finding::new(error.fox_code(), error.to_string()).in_file(&name));
+            }
+        } else {
+            // The totals need every file read and every page rendered.
+            let message = "not checked because of the errors above: the total input bytes \
+                and total output bytes limits; fix the errors and run `fox check` again";
+            self.push(Finding::new("FOX-K0023", message).in_file(&name));
+        }
+    }
+
+    /// Report a publication rule's failure against the manifest.
+    fn rule(&mut self, result: Result<(), SiteError>, name: &str) {
+        if let Err(error) = result {
+            self.push(Finding::new(error.fox_code(), error.to_string()).in_file(name));
         }
     }
 
@@ -1259,9 +1342,6 @@ impl Checker {
                 false
             }
         });
-        if !complete {
-            return;
-        }
         let locate = |error: &crate::template::BundleDiagnostic| {
             let id = error.module.as_deref().unwrap_or_default();
             match files.get(id) {
@@ -1283,28 +1363,37 @@ impl Checker {
                 }
             }
         };
-        let compiled = engine.compile_bundle(&page.template, &sources);
+        // An unreadable module (already reported) leaves the bundle
+        // incomplete: skip only the page's compile and render.
+        let compiled = complete.then(|| engine.compile_bundle(&page.template, &sources));
         let finding = match &compiled {
-            Err(error) => Some(locate(error)),
-            Ok(plan) => match (data, bindings) {
+            Some(Err(error)) => Some(locate(error)),
+            Some(Ok(plan)) => match (data, bindings) {
                 (Some(data), Some(bindings)) => {
                     plan.render(&data, &bindings).err().map(|e| locate(&e))
                 }
                 _ => None,
             },
+            None => None,
         };
         if let Some(finding) = finding {
             self.push(finding);
         }
         let reached: BTreeSet<String> = match &compiled {
-            Ok(plan) => plan.module_ids().map(Into::into).collect(),
-            Err(_) => BTreeSet::new(),
+            Some(Ok(plan)) => plan.module_ids().map(Into::into).collect(),
+            _ => BTreeSet::new(),
         };
         // A page module this page's entry does not import is still compiled,
         // with the page's other modules, so a broken one never passes.
         for id in page.modules.keys().filter(|id| !reached.contains(*id)) {
-            if let Err(error) = engine.check_module(id, &sources) {
-                self.push(locate(&error));
+            if !sources.contains_key(id) {
+                continue;
+            }
+            match engine.check_module(id, &sources) {
+                Err(error) if !(missing_import(&error) && !complete) => {
+                    self.push(locate(&error));
+                }
+                _ => {}
             }
         }
         self.reached.extend(
@@ -1326,23 +1415,31 @@ impl Checker {
     ) {
         let mut sources = BTreeMap::new();
         let mut files = BTreeMap::new();
+        let mut complete = true;
         for (id, module) in &config.templates {
-            // Unreadable modules were reported when a page read them.
-            let Some(source) = self.module(root, module) else {
-                return;
-            };
-            sources.insert(id.clone(), source);
-            files.insert(id.clone(), module_path(module));
+            // An unreadable module is reported where it is read; skip only it.
+            match self.module(root, module) {
+                Some(source) => {
+                    sources.insert(id.clone(), source);
+                    files.insert(id.clone(), module_path(module));
+                }
+                None => complete = false,
+            }
         }
         let unreached: Vec<&String> = config
             .templates
             .keys()
-            .filter(|id| !self.reached.contains(*id))
+            .filter(|id| !self.reached.contains(*id) && sources.contains_key(*id))
             .collect();
         for id in unreached {
             let Err(error) = engine.check_module(id, &sources) else {
                 continue;
             };
+            // A module importing an unreadable one cannot be checked; that
+            // module's read error is already reported.
+            if !complete && missing_import(&error) {
+                continue;
+            }
             let module = error.module.as_deref().unwrap_or(id);
             let finding = match files.get(module) {
                 Some((path, markdown)) => {
@@ -1362,6 +1459,11 @@ impl Checker {
             self.push(finding);
         }
     }
+}
+
+/// Whether a bundle error is an import of a module missing from `sources`.
+fn missing_import(error: &crate::template::BundleDiagnostic) -> bool {
+    error.diagnostic.code == "unknown_module"
 }
 
 /// Module paths a manifest names, read from JSON that does not match the

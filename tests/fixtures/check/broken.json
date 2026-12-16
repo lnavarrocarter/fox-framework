@@ -13,7 +13,7 @@
   "summary": {
     "errors": 4,
     "warnings": 0,
-    "infos": 1
+    "infos": 2
   },
   "diagnostics": [
     {
@@ -52,6 +52,15 @@
       "file": "site/about.json",
       "span": null,
       "source": "template"
+    },
+    {
+      "code": "FOX-K0023",
+      "severity": "info",
+      "message": "not checked because of the errors above: the total input bytes and total output bytes limits; fix the errors and run `fox check` again",
+      "hint": "Fix the errors above and run `fox check` again.",
+      "file": "site/fox.site.json",
+      "span": null,
+      "source": "contract"
     },
     {
       "code": "FOX-T0063",

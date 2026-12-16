@@ -1569,6 +1569,17 @@ static CATALOGUE: &[CodeInfo] = &[
             "Pass the path of a `fox.site.json` file.",
         ],
     ),
+    entry(
+        "FOX-K0023",
+        Source::Contract,
+        "rules_not_checked",
+        Severity::Info,
+        [
+            "Publication totals not checked",
+            "The total input bytes and total output bytes limits need every file read and every page rendered, so `fox check` checks them only once the manifest has no other errors.",
+            "Fix the errors above and run `fox check` again.",
+        ],
+    ),
     // Project checker.
     entry(
         "FOX-P0001",
@@ -1588,8 +1599,8 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Error,
         [
             "Site manifest not checked",
-            "The `fox` CLI always has the `site` feature, but this library build does not, so `fox.site.json` and its templates were not checked. An unchecked manifest is an error, never a pass.",
-            "Build with the `site` feature, or run the `fox` CLI: `fox check --json`.",
+            "This `fox` (or library) build has no `site` feature, so `fox.site.json` and its templates were not checked. An unchecked manifest is an error, never a pass.",
+            "Install the CLI with the `site` feature, `cargo install --path . --locked --features site` from a Fox checkout, then run `fox check` again.",
         ],
     ),
     entry(

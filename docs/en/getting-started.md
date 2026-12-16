@@ -33,7 +33,7 @@ configuration, explicit readiness, JSON routes and middleware.
 ## Generate an HTTP application
 
 ```sh
-cargo run --locked --features site --bin fox -- new ../my-app --framework-path .
+cargo run --locked --bin fox -- new ../my-app --framework-path .
 cd ../my-app
 cargo run
 ```

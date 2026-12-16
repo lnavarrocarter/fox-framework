@@ -35,6 +35,7 @@ jobs:
         run: |
           cargo test --workspace --all-targets --all-features --locked
           cargo test -p fox-framework --no-default-features --lib --test template --test composition --locked
+          cargo test -p fox-framework --locked --test check_without_site
       - name: Run template authoring example
         run: cargo run --locked --example marketing > target/marketing-preview.txt
       - name: Independently validate example OpenAPI document

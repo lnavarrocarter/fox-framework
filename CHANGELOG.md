@@ -15,10 +15,12 @@
   templates, data and bindings without writing), and
   `diagnostics::check_project_with` with a `Check` extension point. New CLI
   command `fox check [--json] [path]` (exit 0 clean, 1 errors, 2 usage).
-  The `fox` binary now requires the `site` feature (`cargo install --path .
-  --locked --features site`), so the CLI always checks site manifests; a
-  library build without `site` reports an unchecked manifest as an error
-  (`FOX-P0002`), as is a walk cut short (`FOX-P0004`). Templates a manifest
+  Checking site manifests needs the `site` feature (`cargo install --path .
+  --locked --features site`); a `fox` built without it reports each manifest
+  as an error (`FOX-P0002`, exit 1), never a pass, as is a walk cut short
+  (`FOX-P0004`). Publication rules (limits, output, file count, routes,
+  assets, module shadowing) are reported alongside other errors; only the
+  total byte limits wait for a clean manifest (`FOX-K0023` note). Templates a manifest
   names but no page imports are compiled too. Symbolic links inside the
   project are followed (loops end); broken or outside links are reported
   (`FOX-P0005` error for a manifest, `FOX-P0006` warning otherwise). Template spans are sharper: duplicate inputs point at the
