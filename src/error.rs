@@ -5,6 +5,26 @@ use std::{error::Error, fmt};
 #[derive(Debug)]
 pub struct ConfigError(pub(crate) &'static str);
 
+impl ConfigError {
+    /// Stable catalogue code, such as `FOX-C0003`, for this error. See
+    /// [`crate::diagnostics`].
+    pub fn fox_code(&self) -> &'static str {
+        self.catalogue_entry().code
+    }
+
+    /// How to fix this error, from the diagnostic catalogue.
+    pub fn hint(&self) -> &'static str {
+        self.catalogue_entry().hint
+    }
+
+    /// The catalogue entry: code, title, explanation and hint.
+    pub fn catalogue_entry(&self) -> &'static crate::diagnostics::CodeInfo {
+        use crate::diagnostics::{Source, catalogue};
+        catalogue::by_kind(Source::Config, self.0)
+            .unwrap_or_else(|| catalogue::unclassified(Source::Config))
+    }
+}
+
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0)

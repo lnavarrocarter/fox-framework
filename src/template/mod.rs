@@ -44,6 +44,32 @@ impl Diagnostic {
         }
     }
 
+    /// Stable catalogue code, such as `FOX-T0066`, for this failure.
+    ///
+    /// `code` stays the engine's kind (`unsupported_html_element`); this is the
+    /// documented, never-reused identifier for tools and people. See
+    /// [`crate::diagnostics`].
+    pub fn fox_code(&self) -> &'static str {
+        self.catalogue_entry().code
+    }
+
+    /// How to fix this failure, from the diagnostic catalogue.
+    pub fn hint(&self) -> &'static str {
+        self.catalogue_entry().hint
+    }
+
+    /// The catalogue entry: code, title, explanation and hint.
+    pub fn catalogue_entry(&self) -> &'static crate::diagnostics::CodeInfo {
+        use crate::diagnostics::{Source, catalogue};
+        let entry = match self.resource {
+            Some(resource) => {
+                catalogue::by_kind(Source::Template, &format!("{}.{resource}", self.code))
+            }
+            None => catalogue::by_kind(Source::Template, self.code),
+        };
+        entry.unwrap_or_else(|| catalogue::unclassified(Source::Template))
+    }
+
     pub(super) fn limit(resource: &'static str, span: Option<Span>) -> Self {
         Self {
             code: "resource_limit",
@@ -248,6 +274,23 @@ impl Engine {
         sources: &BTreeMap<String, String>,
     ) -> Result<CompiledBundle, BundleDiagnostic> {
         bundle::compile(self, entry, sources)
+    }
+
+    /// Compile module `id` of `sources` and its imports without requiring
+    /// a document entry (for checking modules no bundle reaches).
+    #[cfg_attr(not(feature = "site"), allow(dead_code))]
+    pub(crate) fn check_module(
+        self: &Arc<Self>,
+        id: &str,
+        sources: &BTreeMap<String, String>,
+    ) -> Result<(), BundleDiagnostic> {
+        bundle::check_module(self, id, sources)
+    }
+
+    /// Module ids `source` imports with `Use::`, if its header parses.
+    #[cfg_attr(not(feature = "site"), allow(dead_code))]
+    pub(crate) fn module_imports(&self, source: &str) -> Option<Vec<String>> {
+        bundle::imports(self, source)
     }
 
     /// Compile and statically validate a complete `.fox` source document.

@@ -9,7 +9,7 @@ use html5ever::{
     Attribute, QualName,
     buffer_queue::BufferQueue,
     tendril::StrTendril,
-    tokenizer::{Token, TokenSink, TokenSinkResult, Tokenizer},
+    tokenizer::{TagKind, Token, TokenSink, TokenSinkResult, Tokenizer},
     tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeBuilder, TreeSink},
 };
 use serde_json::Value;
@@ -370,6 +370,12 @@ impl HtmlPlan {
             error: None,
             allocated: std::mem::size_of::<Node>(),
             span,
+            whole: span,
+            lines: source_lines(source, offset, &expanded),
+            lower: source.to_ascii_lowercase(),
+            offset,
+            cursor: 0,
+            tag_at: None,
         });
         let sink = Arena {
             nodes: RefCell::new(vec![Node {
@@ -1144,10 +1150,199 @@ struct ParseState<'a> {
     budget: &'a mut Budget,
     error: Option<Diagnostic>,
     allocated: usize,
+    /// Span attributed to the next failure: the current token's line when
+    /// known, otherwise the whole HTML body.
     span: SourceSpan,
+    whole: SourceSpan,
+    /// Absolute span of each source line, when the tokenized text has the
+    /// same lines as the source.
+    lines: Vec<SourceSpan>,
+    /// ASCII-lowercased HTML source and its absolute offset, to find where
+    /// the current tag starts when a failure is reported.
+    lower: String,
+    offset: usize,
+    /// Position in `lower` just past the last tag or comment matched; tokens
+    /// arrive in source order, so each search starts here and never looks
+    /// inside an earlier tag's attributes or an earlier comment.
+    cursor: usize,
+    /// Where the current tag token starts in `lower`, if it is a tag.
+    tag_at: Option<usize>,
+}
+
+/// Markup tokens other than tags that the cursor follows.
+#[derive(Clone, Copy, PartialEq)]
+enum Markup {
+    Comment,
+    Doctype,
+}
+
+/// Index just past the first construct at or after `from` in lowercased
+/// HTML that the tokenizer emits as `kind`, skipping text `<` that starts
+/// nothing. Comments are `<!--` to `-->` (or `--!>`), the abrupt `<!-->` and
+/// `<!--->`, and bogus comments (`<?`, `<!` that is not a doctype, and `</`
+/// followed by neither a letter nor `>`) to the next `>`. A doctype is
+/// `<!doctype` to the next `>`. `None` when no such construct follows.
+fn markup_end(text: &str, from: usize, kind: Markup) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let to_close = |at: usize| text[at..].find('>').map_or(text.len(), |i| at + i + 1);
+    let mut at = from;
+    while let Some(found) = text.get(at..)?.find('<') {
+        let start = at + found;
+        let rest = &text[start..];
+        let next = bytes.get(start + 1).copied();
+        let end = if rest.starts_with("<!doctype") {
+            (kind == Markup::Doctype).then(|| to_close(start))
+        } else if kind == Markup::Doctype {
+            None
+        } else if let Some(body) = rest.strip_prefix("<!--") {
+            Some(if body.starts_with('>') {
+                start + 5
+            } else if body.starts_with("->") {
+                start + 6
+            } else {
+                let body_start = start + 4;
+                let close = [("-->", 3), ("--!>", 4)]
+                    .into_iter()
+                    .filter_map(|(end, len)| text[body_start..].find(end).map(|i| i + len))
+                    .min();
+                close.map_or(text.len(), |close| body_start + close)
+            })
+        } else if matches!(next, Some(b'!' | b'?'))
+            || (next == Some(b'/')
+                && bytes
+                    .get(start + 2)
+                    .is_some_and(|b| !b.is_ascii_alphabetic() && *b != b'>'))
+        {
+            Some(to_close(start))
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            return Some(end);
+        }
+        at = start + 1;
+    }
+    None
+}
+
+/// Index just past the `>` that closes the tag whose name ends at `from`,
+/// skipping quoted attribute values.
+fn tag_end(text: &[u8], from: usize) -> usize {
+    let (mut quote, mut after_equals) = (None, false);
+    for (index, byte) in text.iter().enumerate().skip(from) {
+        match quote {
+            Some(open) if *byte == open => quote = None,
+            Some(_) => {}
+            None if *byte == b'>' => return index + 1,
+            None if after_equals && matches!(byte, b'"' | b'\'') => {
+                quote = Some(*byte);
+                after_equals = false;
+            }
+            None if *byte == b'=' => after_equals = true,
+            None if !byte.is_ascii_whitespace() => after_equals = false,
+            None => {}
+        }
+    }
+    text.len()
+}
+
+/// Byte offsets where each line starts. A line ends at LF, CRLF or a lone CR,
+/// as in the HTML tokenizer's newline normalization.
+fn line_starts(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut starts = vec![0];
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'\n' || (*byte == b'\r' && bytes.get(index + 1) != Some(&b'\n')) {
+            starts.push(index + 1);
+        }
+    }
+    starts
+}
+
+/// Absolute spans of each line of `source`, or none when `tokenized` (the
+/// text html5ever reads) has a different number of lines, so tokenizer line
+/// numbers would not match source lines. Lowering only replaces bytes, never
+/// adds newlines, so equal counts mean every line is preserved.
+fn source_lines(source: &str, offset: usize, tokenized: &str) -> Vec<SourceSpan> {
+    let starts = line_starts(source);
+    if starts.len() != line_starts(tokenized).len() {
+        return Vec::new();
+    }
+    starts
+        .iter()
+        .enumerate()
+        .map(|(index, start)| {
+            let end = starts.get(index + 1).copied().unwrap_or(source.len());
+            let line = source[*start..end].trim_end_matches(['\r', '\n']);
+            SourceSpan {
+                start: offset + start,
+                end: offset + start + line.len(),
+            }
+        })
+        .collect()
 }
 
 impl ParseState<'_> {
+    /// Attribute later failures to tokenizer line `line` (1-based), where
+    /// the current token ends.
+    fn focus(&mut self, line: u64) {
+        let index = usize::try_from(line).ok().and_then(|l| l.checked_sub(1));
+        self.span = index
+            .and_then(|index| self.lines.get(index).copied())
+            .unwrap_or(self.whole);
+    }
+
+    /// Follow `token` in the source: html5ever reports only the line where a
+    /// token ends, so find where a tag starts by searching forward from the
+    /// end of the previous tag or comment. The cursor only moves forward, so
+    /// the whole parse searches the source once.
+    fn advance(&mut self, token: &Token) {
+        self.tag_at = None;
+        let Some(rest) = self.lower.get(self.cursor..) else {
+            return;
+        };
+        match token {
+            Token::TagToken(tag) => {
+                let closing = if tag.kind == TagKind::EndTag { "/" } else { "" };
+                let needle = format!("<{closing}{}", &*tag.name);
+                let mut from = 0;
+                while let Some(found) = rest[from..].find(&needle) {
+                    let at = self.cursor + from + found;
+                    let next = self.lower.as_bytes().get(at + needle.len());
+                    if next.is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/')) {
+                        self.tag_at = Some(at);
+                        self.cursor = tag_end(self.lower.as_bytes(), at + needle.len());
+                        return;
+                    }
+                    from += found + needle.len();
+                }
+            }
+            Token::CommentToken(_) => {
+                if let Some(end) = markup_end(&self.lower, self.cursor, Markup::Comment) {
+                    self.cursor = end;
+                }
+            }
+            Token::DoctypeToken(_) => {
+                if let Some(end) = markup_end(&self.lower, self.cursor, Markup::Doctype) {
+                    self.cursor = end;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// From where the current tag starts to the end of that line.
+    fn tag_start(&self) -> Option<SourceSpan> {
+        let at = self.tag_at?;
+        let line = self.lower[at..]
+            .find(['\n', '\r'])
+            .unwrap_or(self.lower.len() - at);
+        Some(SourceSpan {
+            start: self.offset + at,
+            end: self.offset + at + line,
+        })
+    }
+
     fn charge(&mut self, units: usize) -> bool {
         if self.error.is_some() {
             return false;
@@ -1161,7 +1356,8 @@ impl ParseState<'_> {
 
     fn reject(&mut self, code: &'static str) {
         if self.error.is_none() {
-            self.error = Some(Diagnostic::new(code, Some(self.span)));
+            let span = self.tag_start().unwrap_or(self.span);
+            self.error = Some(Diagnostic::new(code, Some(span)));
         }
     }
 
@@ -1201,6 +1397,8 @@ impl TokenSink for Guard<'_, '_> {
     fn process_token(&self, token: Token, line: u64) -> TokenSinkResult<Handle> {
         {
             let mut state = self.state.borrow_mut();
+            state.focus(line);
+            state.advance(&token);
             if !state.charge(1) {
                 return TokenSinkResult::Continue;
             }
@@ -1747,6 +1945,12 @@ mod tests {
             error: None,
             allocated,
             span: SourceSpan { start: 0, end: 1 },
+            whole: SourceSpan { start: 0, end: 1 },
+            lines: Vec::new(),
+            lower: String::new(),
+            offset: 0,
+            cursor: 0,
+            tag_at: None,
         });
         let arena = Arena {
             nodes: RefCell::new(vec![Node {

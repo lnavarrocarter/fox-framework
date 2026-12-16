@@ -41,6 +41,11 @@ impl From<Diagnostic> for BundleDiagnostic {
 }
 
 impl BundleDiagnostic {
+    /// Stable catalogue code of the underlying engine diagnostic.
+    pub fn fox_code(&self) -> &'static str {
+        self.diagnostic.fox_code()
+    }
+
     fn at(mut self, module: &str, span: SourceSpan) -> Self {
         if self.module.is_none() {
             self.module = Some(module.to_owned());
@@ -149,28 +154,7 @@ pub(super) fn compile(
     entry: &str,
     sources: &BTreeMap<String, String>,
 ) -> Result<CompiledBundle, BundleDiagnostic> {
-    if sources.len() > 128 {
-        return Err(Diagnostic::limit("modules", None).into());
-    }
-    let mut budget = Budget::new(engine.limits.clone(), Cancellation::default());
-    budget.charge(entry.len())?;
-    if !valid_id(entry) {
-        return Err(Diagnostic::new("invalid_module_id", None).into());
-    }
-    for id in sources.keys() {
-        budget.charge(id.len() + 1)?;
-        if !valid_id(id) {
-            return Err(Diagnostic::new("invalid_module_id", None).into());
-        }
-    }
-    let mut compiler = Compiler {
-        engine,
-        sources,
-        modules: BTreeMap::new(),
-        active: BTreeSet::new(),
-        budget,
-        source_bytes: 0,
-    };
+    let mut compiler = compiler(engine, entry, sources)?;
     compiler.visit(entry, 0)?;
     let root = &compiler.modules[entry];
     if root.category != Category::Document {
@@ -191,6 +175,53 @@ pub(super) fn compile(
         modules: compiler.modules,
         source_bytes: compiler.source_bytes,
         compiled_depth: compiler.budget.max_depth,
+    })
+}
+
+/// Compile module `id` and its imports as they would compile inside any
+/// bundle, without requiring `id` to be a document entry. Used to check
+/// modules no page reaches.
+pub(super) fn check_module(
+    engine: &Arc<Engine>,
+    id: &str,
+    sources: &BTreeMap<String, String>,
+) -> Result<(), BundleDiagnostic> {
+    compiler(engine, id, sources)?.visit(id, 0)
+}
+
+/// Ids module `source` imports, if its header parses.
+pub(super) fn imports(engine: &Engine, source: &str) -> Option<Vec<String>> {
+    let mut budget = Budget::new(engine.limits.clone(), Cancellation::default());
+    let header = header(source, &mut budget).ok()?;
+    Some(header.imports.into_values().collect())
+}
+
+fn compiler<'a>(
+    engine: &'a Arc<Engine>,
+    entry: &str,
+    sources: &'a BTreeMap<String, String>,
+) -> Result<Compiler<'a>, BundleDiagnostic> {
+    if sources.len() > 128 {
+        return Err(Diagnostic::limit("modules", None).into());
+    }
+    let mut budget = Budget::new(engine.limits.clone(), Cancellation::default());
+    budget.charge(entry.len())?;
+    if !valid_id(entry) {
+        return Err(Diagnostic::new("invalid_module_id", None).into());
+    }
+    for id in sources.keys() {
+        budget.charge(id.len() + 1)?;
+        if !valid_id(id) {
+            return Err(Diagnostic::new("invalid_module_id", None).into());
+        }
+    }
+    Ok(Compiler {
+        engine,
+        sources,
+        modules: BTreeMap::new(),
+        active: BTreeSet::new(),
+        budget,
+        source_bytes: 0,
     })
 }
 
@@ -1114,6 +1145,12 @@ impl CompiledBundle {
                 Ok(())
             }
         })
+    }
+
+    /// Ids of the modules this bundle compiled: the entry and its imports.
+    #[cfg_attr(not(feature = "site"), allow(dead_code))]
+    pub(crate) fn module_ids(&self) -> impl Iterator<Item = &str> {
+        self.modules.keys().map(String::as_str)
     }
 
     /// Export entry data/bindings plus explicit module and slot interfaces.

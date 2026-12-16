@@ -1,0 +1,89 @@
+{
+  "format_version": 1,
+  "checks": [
+    {
+      "name": "site-manifests",
+      "files": 7
+    },
+    {
+      "name": "templates",
+      "files": 3
+    }
+  ],
+  "summary": {
+    "errors": 4,
+    "warnings": 0,
+    "infos": 2
+  },
+  "diagnostics": [
+    {
+      "code": "FOX-K0002",
+      "severity": "error",
+      "message": "site manifest: expected `,` or `}` at line 4 column 3",
+      "hint": "Fix the JSON at the reported position: check commas, quotes and brackets. Comments are not allowed.",
+      "file": "drafts/fox.site.json",
+      "span": {
+        "line": 4,
+        "column": 3,
+        "end_line": 4,
+        "end_column": 4
+      },
+      "source": "contract"
+    },
+    {
+      "code": "FOX-T0066",
+      "severity": "error",
+      "message": "Unsupported HTML element: `<script>track()</script>`",
+      "hint": "Remove the element; serve scripts as static assets and keep `select` children to `option` and `optgroup`.",
+      "file": "site/about.fox",
+      "span": {
+        "line": 5,
+        "column": 1,
+        "end_line": 5,
+        "end_column": 25
+      },
+      "source": "template"
+    },
+    {
+      "code": "FOX-T0024",
+      "severity": "error",
+      "message": "Unknown record field at `/subtitle` (page data does not match data type `Page`)",
+      "hint": "Fix the field name, or add the field to the record type.",
+      "file": "site/about.json",
+      "span": null,
+      "source": "template"
+    },
+    {
+      "code": "FOX-K0023",
+      "severity": "info",
+      "message": "not checked because of the errors above: the total input bytes and total output bytes limits; fix the errors and run `fox check` again",
+      "hint": "Fix the errors above and run `fox check` again.",
+      "file": "site/fox.site.json",
+      "span": null,
+      "source": "contract"
+    },
+    {
+      "code": "FOX-T0063",
+      "severity": "error",
+      "message": "Interpolation names an undeclared input: `$titel`",
+      "hint": "Declare `Input::name: type ...;` in this module, pass it as a prop, or fix the spelling.",
+      "file": "site/page.fox",
+      "span": {
+        "line": 5,
+        "column": 17,
+        "end_line": 5,
+        "end_column": 23
+      },
+      "source": "template"
+    },
+    {
+      "code": "FOX-P0001",
+      "severity": "info",
+      "message": "`views/widget.fox` is not referenced by a fox.site.json, so it was not compiled",
+      "hint": "Compile it in a Rust test with the same `EngineBuilder` your app uses, or list it in a `fox.site.json`.",
+      "file": "views/widget.fox",
+      "span": null,
+      "source": "project"
+    }
+  ]
+}

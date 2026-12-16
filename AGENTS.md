@@ -23,8 +23,8 @@ anything is implemented, measured or production-ready unless a test shows it.
 
 | Path | Contents |
 | --- | --- |
-| `src/` | The `fox-framework` crate: router, server, middleware, `template` engine, `site`, `auth`, `streaming`, `health`, `resilience`, `models`, `ai` (features in `Cargo.toml`) |
-| `src/bin/fox.rs` | The `fox` CLI: `fox new` and `fox site new/build/preview` |
+| `src/` | The `fox-framework` crate: router, server, middleware, `template` engine, `diagnostics` (codes, `fox check`), `site`, `auth`, `streaming`, `health`, `resilience`, `models`, `ai` (features in `Cargo.toml`) |
+| `src/bin/fox.rs` | The `fox` CLI: `fox new`, `fox check` (in `src/bin/fox/check.rs`) and `fox site new/build/preview` |
 | `crates/` | One crate per integration (`fox-sql`, `fox-redis`, `fox-agents`, `fox-events`…), versioned in lockstep |
 | `tests/`, `examples/` | Core integration tests and runnable examples |
 | `deploy/` | Docker, Compose, Helm, systemd, LXC and Lambda templates, and the `deploy/app` crate |
@@ -42,6 +42,7 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-targets --all-features --locked
 cargo test -p fox-framework --no-default-features --lib --test template --test composition --locked
+cargo test -p fox-framework --locked --test check_without_site
 cargo test --workspace --all-features --doc --locked
 cargo test -p fox-framework --no-default-features --doc --locked
 ```
@@ -70,6 +71,12 @@ each service. A change is done when these pass, not when it compiles.
 - Spans follow `docs/en/telemetry.md`, with no personal data, secrets or
   high-cardinality values.
 - Errors are typed enums, mapped to the core categories, not strings to parse.
+- A new template diagnostic kind, `ConfigError` message or site error needs
+  an entry with a hint in `src/diagnostics/catalogue.rs` (tests enforce it).
+  `FOX_BLESS=1 cargo test --all-features --test diagnostic_catalogue` appends the code
+  to `docs/contracts/diagnostic-codes.tsv` and regenerates the catalogue in
+  `docs/{en,es}/diagnostics.md`. Never renumber, reuse or delete a code; mark
+  it `Status::Reserved`.
 - Every adapter has offline unit tests and integration tests gated by
   `FOX_IT_<SERVICE>=1`, run in CI against service containers.
 - New dependencies need a reason in the issue; TLS is `rustls` only.

@@ -93,6 +93,19 @@ name = "cli"
 required-features = ["server"]
 
 [[test]]
+name = "diagnostics"
+required-features = ["site", "health", "streaming"]
+
+[[test]]
+name = "check"
+required-features = ["site"]
+
+# Runs only in a build without `site` (the default features): see AGENTS.md.
+[[test]]
+name = "check_without_site"
+required-features = ["server"]
+
+[[test]]
 name = "http"
 required-features = ["server"]
 

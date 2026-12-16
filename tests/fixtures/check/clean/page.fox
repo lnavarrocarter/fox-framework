@@ -1,0 +1,7 @@
+Use::feature = "feature.fox";
+Input::title: string = () => data.title;
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>$title</title><link rel="stylesheet" href="site.css"></head>
+<body><main><h1>$title</h1>
+<fox:each items="data.features" as="feature"><fox:component name="feature" props='{"label":locals.feature}'></fox:component></fox:each>
+</main></body></html>

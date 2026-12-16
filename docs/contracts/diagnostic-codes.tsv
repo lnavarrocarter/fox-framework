@@ -1,0 +1,170 @@
+code	source	kind
+FOX-T0001	Template	unclassified
+FOX-T0002	Template	invalid_record_registration
+FOX-T0003	Template	invalid_helper_registration
+FOX-T0004	Template	unknown_data_type
+FOX-T0005	Template	invalid_record_field
+FOX-T0006	Template	recursive_record
+FOX-T0007	Template	unknown_type
+FOX-T0008	Template	invalid_depth_limit
+FOX-T0009	Template	syntax_error
+FOX-T0010	Template	invalid_identifier
+FOX-T0011	Template	invalid_type
+FOX-T0012	Template	invalid_string
+FOX-T0013	Template	invalid_number
+FOX-T0014	Template	non_finite_number
+FOX-T0015	Template	invalid_literal
+FOX-T0016	Template	duplicate_input
+FOX-T0017	Template	nonliteral_default
+FOX-T0018	Template	optional_computed_input
+FOX-T0019	Template	expected_map_key
+FOX-T0020	Template	duplicate_map_key
+FOX-T0021	Template	unknown_input
+FOX-T0022	Template	unknown_local
+FOX-T0023	Template	unknown_helper
+FOX-T0024	Template	unknown_record_field
+FOX-T0025	Template	expected_input_member
+FOX-T0026	Template	expected_local_member
+FOX-T0027	Template	arity_mismatch
+FOX-T0028	Template	argument_type_mismatch
+FOX-T0029	Template	addition_type_mismatch
+FOX-T0030	Template	result_type_mismatch
+FOX-T0031	Template	invalid_access_type
+FOX-T0032	Template	expected_array
+FOX-T0033	Template	dependency_cycle
+FOX-T0034	Template	invalid_module_id
+FOX-T0035	Template	unknown_module
+FOX-T0036	Template	module_cycle
+FOX-T0037	Template	entry_requires_document
+FOX-T0038	Template	invalid_import
+FOX-T0039	Template	duplicate_fragment
+FOX-T0040	Template	invalid_fragment_category
+FOX-T0041	Template	invalid_slot
+FOX-T0042	Template	unknown_control
+FOX-T0043	Template	invalid_control_syntax
+FOX-T0044	Template	duplicate_control_attribute
+FOX-T0045	Template	invalid_control_attributes
+FOX-T0046	Template	mismatched_control
+FOX-T0047	Template	unclosed_control
+FOX-T0048	Template	unexpected_control_close
+FOX-T0049	Template	unknown_component
+FOX-T0050	Template	props_not_object
+FOX-T0051	Template	unknown_binding
+FOX-T0052	Template	computed_override
+FOX-T0053	Template	missing_required
+FOX-T0054	Template	content_outside_fill
+FOX-T0055	Template	fill_outside_component
+FOX-T0056	Template	unknown_fill
+FOX-T0057	Template	duplicate_fill
+FOX-T0058	Template	missing_required_fill
+FOX-T0059	Template	unknown_slot
+FOX-T0060	Template	slot_has_content
+FOX-T0061	Template	multiple_slot_insertions
+FOX-T0062	Template	shadowed_local
+FOX-T0063	Template	unknown_interpolation
+FOX-T0064	Template	unsupported_legacy_interpolation
+FOX-T0065	Template	unsupported_legacy_directive
+FOX-T0066	Template	unsupported_html_element
+FOX-T0067	Template	unsupported_interpolation_context
+FOX-T0068	Template	reserved_html_marker
+FOX-T0069	Template	fragment_document_wrapper
+FOX-T0070	Template	fragment_category_mismatch
+FOX-T0071	Template	document_component_context
+FOX-T0072	Template	nested_interactive_content
+FOX-T0073	Template	invalid_control_context
+FOX-T0074	Template	invalid_control_marker
+FOX-T0075	Template	invalid_html_tree
+FOX-T0076	Template	bindings_not_object
+FOX-T0077	Template	type_mismatch
+FOX-T0078	Template	missing_record_field
+FOX-T0079	Template	unresolved_input
+FOX-T0080	Template	missing_result
+FOX-T0081	Template	missing_access
+FOX-T0082	Template	missing_index
+FOX-T0083	Template	invalid_access
+FOX-T0084	Template	invalid_index
+FOX-T0085	Template	missing_collection_value
+FOX-T0086	Template	missing_argument
+FOX-T0087	Template	helper_failure
+FOX-T0088	Template	helper_return_type_mismatch
+FOX-T0089	Template	non_scalar_interpolation
+FOX-T0090	Template	invalid_dynamic_url
+FOX-T0091	Template	increased_render_limit
+FOX-T0092	Template	cancelled
+FOX-T0093	Template	resource_limit.source_bytes
+FOX-T0094	Template	resource_limit.input_bytes
+FOX-T0095	Template	resource_limit.output_bytes
+FOX-T0096	Template	resource_limit.work
+FOX-T0097	Template	resource_limit.depth
+FOX-T0098	Template	resource_limit.modules
+FOX-C0001	Config	unclassified
+FOX-C0002	Config	max_body_bytes must be between 1 and isize::MAX
+FOX-C0003	Config	request, write and shutdown timeouts must be positive
+FOX-C0004	Config	timeouts exceed the supported clock range
+FOX-C0005	Config	max_connections is outside the supported range
+FOX-C0006	Config	health endpoint paths must be valid routes that do not conflict with existing routes
+FOX-C0007	Config	health endpoint paths must differ
+FOX-C0008	Config	health cache_ttl must be at most 60 seconds
+FOX-C0009	Config	health total_timeout must be between 1 ns and 60 seconds
+FOX-C0010	Config	health shutdown_grace must be at most 300 seconds
+FOX-C0011	Config	health check names must be 1-64 bytes of lowercase letters, digits, '-', '_' or '.'
+FOX-C0012	Config	health check timeouts must be positive
+FOX-C0013	Config	at most 64 health checks may be registered
+FOX-C0014	Config	health check names must be unique
+FOX-C0015	Config	health endpoints are already mounted
+FOX-C0016	Config	observation event capacity must not exceed 4096
+FOX-C0017	Config	render concurrency is outside the supported range
+FOX-C0018	Config	invalid finite stream limits
+FOX-C0019	Config	invalid WebSocket origin
+FOX-C0020	Config	invalid or duplicate WebSocket origin
+FOX-C0021	Config	invalid finite room limits
+FOX-C0022	Config	CORS origins and methods must not be empty
+FOX-C0023	Config	CORS requires canonical HTTP(S) origins
+FOX-C0024	Config	invalid CORS origin header
+FOX-C0025	Config	CORS wildcard methods are not supported
+FOX-C0026	Config	invalid CORS method list
+FOX-C0027	Config	invalid CORS header name
+FOX-C0028	Config	CORS wildcard headers are not supported
+FOX-C0029	Config	invalid CORS header list
+FOX-C0030	Config	rate limits must be finite and positive
+FOX-C0031	Config	rate limit duration is out of range
+FOX-C0032	Config	rate limit duration is out of clock range
+FOX-C0033	Config	invalid or forbidden static publication path
+FOX-C0034	Config	static publication paths collide
+FOX-C0035	Config	invalid static MIME type
+FOX-C0036	Config	invalid static MIME header
+FOX-C0037	Config	invalid static publication path
+FOX-K0001	Contract	unclassified
+FOX-K0002	Contract	json_syntax
+FOX-K0003	Contract	manifest_schema
+FOX-K0004	Contract	invalid site version or resource limits
+FOX-K0005	Contract	output must be one non-hidden project directory
+FOX-K0006	Contract	invalid project-relative path
+FOX-K0007	Contract	invalid publication route
+FOX-K0008	Contract	publication route/output collision
+FOX-K0009	Contract	source, configuration or secret is not a public asset
+FOX-K0010	Contract	invalid publication file count
+FOX-K0011	Contract	unreadable_file
+FOX-K0012	Contract	input is not a regular file
+FOX-K0013	Contract	source must be UTF-8
+FOX-K0014	Contract	site input byte limit exceeded
+FOX-K0015	Contract	site input file limit exceeded
+FOX-K0016	Contract	site output byte limit exceeded
+FOX-K0017	Contract	page module shadows a common module
+FOX-K0018	Contract	Markdown source byte limit exceeded
+FOX-K0019	Contract	generated Markdown source byte limit exceeded
+FOX-K0020	Contract	duplicate explicit Markdown heading ID
+FOX-K0021	Contract	Markdown output must be UTF-8
+FOX-K0022	Contract	invalid manifest path
+FOX-P0001	Project	template_not_checked
+FOX-P0002	Project	site_feature_missing
+FOX-P0003	Project	unreadable_path
+FOX-P0004	Project	walk_limit
+FOX-P0005	Project	manifest_link_not_followed
+FOX-P0006	Project	link_not_followed
+FOX-K0023	Contract	rules_not_checked
+FOX-P0007	Project	directory_link_not_followed
+FOX-P0008	Project	non_utf8_name
+FOX-P0009	Project	template_not_compiled
+FOX-P0010	Project	unreadable_path_outside_sites
+FOX-P0011	Project	non_utf8_name_outside_sites

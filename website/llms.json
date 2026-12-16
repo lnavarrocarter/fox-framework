@@ -20,7 +20,8 @@
         {"guide": "getting-started.md", "status": "available", "description": "Clone, run the HTTP example and create a project with `fox new`"},
         {"guide": "examples.md", "status": "available", "description": "The HTTP and template examples, how to check them and how to build this website"},
         {"guide": "release-notes.md", "status": "reference", "description": "What 2.0.0-beta.1 contains and what it does not promise"},
-        {"guide": "llms.md", "status": "available", "description": "These files, the repository AGENTS.md and how to point a coding agent at them"}
+        {"guide": "llms.md", "status": "available", "description": "These files, the repository AGENTS.md and how to point a coding agent at them"},
+        {"guide": "diagnostics.md", "status": "experimental", "description": "Stable error codes with fix hints, the JSON diagnostic format and `fox check --json`"}
       ]
     },
     {
