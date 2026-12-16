@@ -12,7 +12,6 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
-    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -124,7 +123,7 @@ fn describe(options: &Options) -> Result<Value, Box<dyn Error>> {
         &manifest,
         directory,
         &options.cargo_args,
-        &target.name,
+        &target,
         options.build_timeout,
     )?;
     let output = run_bounded(
@@ -164,8 +163,13 @@ fn describe(options: &Options) -> Result<Value, Box<dyn Error>> {
                 _ => None,
             });
     let Some(description) = description else {
+        let cut = if output.cut_short {
+            "; its output was cut short: a process it started outside its process group (such as a setsid daemon) kept stdout open, so only what was read within 5 s of its exit was checked"
+        } else {
+            ""
+        };
         return Err(format!(
-            "{} {DESCRIBE_FLAG} exited without printing a Fox app description\n{OPT_IN_HINT}",
+            "{} {DESCRIBE_FLAG} exited without printing a Fox app description{cut}\n{OPT_IN_HINT}",
             executable.display()
         )
         .into());
@@ -199,6 +203,10 @@ fn cargo_option(args: &[OsString], names: &[&str]) -> Option<String> {
 /// The binary `fox inspect` will run, and the sources of its crate.
 struct Target {
     name: String,
+    /// The package that owns the binary; passed as `-p` unless the user
+    /// chose one, because `--bin` alone only searches a virtual
+    /// workspace's `default-members`.
+    package: String,
     bin_src: PathBuf,
     /// The package's library crate, which `main` may call into.
     lib_src: Option<PathBuf>,
@@ -308,6 +316,7 @@ fn select_target(
     let src = |target: &Value| target["src_path"].as_str().map(PathBuf::from);
     Ok(Target {
         name: bin["name"].as_str().unwrap_or_default().to_owned(),
+        package: package["name"].as_str().unwrap_or_default().to_owned(),
         bin_src: src(bin).ok_or("cargo metadata gave no src_path for the binary")?,
         lib_src: list(&package["targets"])
             .iter()
@@ -555,9 +564,10 @@ fn build(
     manifest: &Path,
     directory: &Path,
     cargo_args: &[OsString],
-    bin: &str,
+    target: &Target,
     timeout: Duration,
 ) -> Result<PathBuf, Box<dyn Error>> {
+    let bin = target.name.as_str();
     let mut command = Command::new(cargo());
     command
         .args([
@@ -568,6 +578,9 @@ fn build(
         .arg(manifest)
         .args(cargo_args)
         .current_dir(directory);
+    if cargo_option(cargo_args, &["-p", "--package"]).is_none() {
+        command.args(["-p", &target.package]);
+    }
     if cargo_option(cargo_args, &["--bin"]).is_none() {
         command.args(["--bin", bin]);
     }
@@ -598,6 +611,39 @@ struct Output {
     status: ExitStatus,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+    /// A process outside the group (such as a `setsid` daemon) still held
+    /// stdout or stderr open after `READ_GRACE`; only what was read by then
+    /// is here.
+    cut_short: bool,
+}
+
+/// Bytes read from a pipe so far, and whether it reached end of file.
+#[derive(Default)]
+struct Pipe {
+    bytes: Vec<u8>,
+    done: bool,
+}
+
+/// Read `source` into a shared buffer as data arrives, so a caller that
+/// stops waiting still has everything read until then.
+fn collect(mut source: impl Read + Send + 'static) -> std::sync::Arc<std::sync::Mutex<Pipe>> {
+    let pipe = std::sync::Arc::new(std::sync::Mutex::new(Pipe::default()));
+    let shared = pipe.clone();
+    thread::spawn(move || {
+        let mut chunk = [0; 8192];
+        loop {
+            match source.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => shared
+                    .lock()
+                    .expect("pipe buffer poisoned")
+                    .bytes
+                    .extend_from_slice(&chunk[..read]),
+            }
+        }
+        shared.lock().expect("pipe buffer poisoned").done = true;
+    });
+    pipe
 }
 
 /// Process-group control. The child runs in its own process group so that
@@ -655,12 +701,20 @@ mod group {
 }
 
 /// Termination requests to `fox inspect` itself, through tokio (already a
-/// dependency): SIGINT and SIGTERM on Unix, Ctrl-C elsewhere.
+/// dependency): SIGINT, SIGTERM, SIGHUP and SIGQUIT on Unix, Ctrl-C
+/// elsewhere. SIGKILL cannot be caught: the app would survive it, and
+/// `PR_SET_PDEATHSIG` needs `unsafe` (`Command::pre_exec`), which this crate
+/// forbids.
 struct Interrupts {
     #[cfg(unix)]
     interrupt: tokio::signal::unix::Signal,
     #[cfg(unix)]
     terminate: tokio::signal::unix::Signal,
+    /// The terminal closed.
+    #[cfg(unix)]
+    hangup: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    quit: tokio::signal::unix::Signal,
 }
 
 impl Interrupts {
@@ -671,6 +725,8 @@ impl Interrupts {
             Ok(Self {
                 interrupt: signal(SignalKind::interrupt())?,
                 terminate: signal(SignalKind::terminate())?,
+                hangup: signal(SignalKind::hangup())?,
+                quit: signal(SignalKind::quit())?,
             })
         }
         #[cfg(not(unix))]
@@ -684,6 +740,8 @@ impl Interrupts {
             tokio::select! {
                 _ = self.interrupt.recv() => "SIGINT",
                 _ = self.terminate.recv() => "SIGTERM",
+                _ = self.hangup.recv() => "SIGHUP",
+                _ = self.quit.recv() => "SIGQUIT",
             }
         }
         #[cfg(not(unix))]
@@ -714,26 +772,8 @@ fn run_bounded(command: &mut Command, timeout: Duration) -> Result<Option<Output
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| format!("cannot run {:?}: {error}", command.get_program()))?;
-    let (sender, receiver) = mpsc::channel();
-    let pipes: [(bool, Box<dyn Read + Send>); 2] = [
-        (
-            true,
-            Box::new(child.stdout.take().expect("stdout is piped")),
-        ),
-        (
-            false,
-            Box::new(child.stderr.take().expect("stderr is piped")),
-        ),
-    ];
-    for (is_stdout, mut pipe) in pipes {
-        let sender = sender.clone();
-        thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = pipe.read_to_end(&mut bytes);
-            let _ = sender.send((is_stdout, bytes));
-        });
-    }
-    drop(sender);
+    let stdout = collect(child.stdout.take().expect("stdout is piped"));
+    let stderr = collect(child.stderr.take().expect("stderr is piped"));
     let deadline = Instant::now() + timeout;
     // `Ok(true)`: exited (not reaped yet); `Ok(false)`: timed out.
     let waited: Result<bool, String> = runtime.block_on(async {
@@ -759,20 +799,25 @@ fn run_bounded(command: &mut Command, timeout: Duration) -> Result<Option<Output
     }
     let status = child.wait()?;
     let status = waited?.then_some(status);
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let grace = Instant::now() + READ_GRACE;
-    for _ in 0..2 {
-        let remaining = grace.saturating_duration_since(Instant::now());
-        match receiver.recv_timeout(remaining) {
-            Ok((true, bytes)) => stdout = bytes,
-            Ok((false, bytes)) => stderr = bytes,
-            Err(_) => break,
-        }
+    let finished = || {
+        [&stdout, &stderr]
+            .iter()
+            .all(|pipe| pipe.lock().expect("pipe buffer poisoned").done)
+    };
+    while !finished() && Instant::now() < grace {
+        thread::sleep(Duration::from_millis(10));
     }
+    let cut_short = !finished();
+    let take = |pipe: &std::sync::Mutex<Pipe>| {
+        std::mem::take(&mut pipe.lock().expect("pipe buffer poisoned").bytes)
+    };
+    let (stdout, stderr) = (take(&stdout), take(&stderr));
     Ok(status.map(|status| Output {
         status,
         stdout,
         stderr,
+        cut_short,
     }))
 }
 

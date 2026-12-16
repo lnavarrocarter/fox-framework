@@ -81,7 +81,9 @@ Plugins connect in `Plugin::start`, which `describe` never calls.
   it started.
 - Arguments after `--` go to `cargo build`, for example `--offline`,
   `--release`, `--features ...` or `--bin <name>` when the project has
-  several binaries.
+  several binaries. Unless you pass `-p`, `fox inspect` adds
+  `-p <package>` for the selected binary, so a binary outside a virtual
+  workspace's `default-members` is found.
 - `cargo` is taken from the `CARGO` variable that cargo sets for its
   subprocesses, else from `PATH`.
 
@@ -101,12 +103,19 @@ Every failure exits with status 1 and explains what to do:
   within the timeout (it probably started serving), it is stopped and the
   same hint is printed. On Unix the app runs in its own process group, and
   the whole group is stopped, including any process it started that still
-  holds its output. Ctrl-C or SIGTERM on `fox inspect` stops that group
-  too before `fox inspect` exits. The group is signalled in-process, and
+  holds its output. SIGINT (Ctrl-C), SIGTERM, SIGHUP (terminal closed) or
+  SIGQUIT on `fox inspect` stops that group too before `fox inspect`
+  exits. SIGKILL cannot be caught: if `fox inspect` is killed that way, the
+  app keeps running. Linux's `PR_SET_PDEATHSIG` would avoid that, but
+  setting it on the child needs `unsafe` code, which the CLI forbids. The group is signalled in-process, and
   only while its leader has not been reaped, so its id cannot belong to an
   unrelated group yet. If the group cannot be signalled, or on platforms
   without process groups, only the app itself is stopped and
   `fox inspect` prints a warning saying so.
+- Output is read as it arrives. A process the app started outside its
+  process group (a `setsid` daemon, for example) may keep stdout open after
+  the app exits; `fox inspect` then keeps what it read within 5 seconds,
+  and says that the output was cut short if no description is in it.
 - A description with an unknown `format_version` names the version and asks
   for the matching `fox` CLI.
 

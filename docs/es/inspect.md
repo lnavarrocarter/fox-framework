@@ -81,7 +81,9 @@ cosa que haga bind o conecte. Los plugins conectan en `Plugin::start`, que
   con todo proceso que haya lanzado.
 - Los argumentos tras `--` van a `cargo build`, por ejemplo `--offline`,
   `--release`, `--features ...` o `--bin <name>` cuando el proyecto tiene
-  varios binarios.
+  varios binarios. Salvo que pases `-p`, `fox inspect` añade
+  `-p <package>` para el binario seleccionado, así que se encuentra un
+  binario fuera de los `default-members` de un workspace virtual.
 - `cargo` se toma de la variable `CARGO` que cargo define para sus
   subprocesos, o si no del `PATH`.
 
@@ -101,12 +103,21 @@ Todo fallo sale con estado 1 y explica qué hacer:
   del timeout (probablemente empezó a servir), se detiene y se imprime la
   misma pista. En Unix la app corre en su propio grupo de procesos, y se
   detiene el grupo entero, incluido cualquier proceso que haya lanzado y que
-  aún tenga abierta su salida. Ctrl-C o SIGTERM sobre `fox inspect` también
-  detienen ese grupo antes de que `fox inspect` termine. El grupo se señala
+  aún tenga abierta su salida. SIGINT (Ctrl-C), SIGTERM, SIGHUP (se cerró
+  la terminal) o SIGQUIT sobre `fox inspect` también detienen ese grupo
+  antes de que `fox inspect` termine. SIGKILL no se puede capturar: si
+  `fox inspect` muere así, la app sigue corriendo. `PR_SET_PDEATHSIG` de
+  Linux lo evitaría, pero activarlo en el hijo requiere código `unsafe`,
+  que el CLI prohíbe. El grupo se señala
   desde el propio proceso, y solo mientras su líder no ha sido recogido
   (reaped), así que su id aún no puede pertenecer a otro grupo. Si no se
   puede señalar el grupo, o en plataformas sin grupos de procesos, solo se
   detiene la app y `fox inspect` imprime un aviso que lo dice.
+- La salida se lee a medida que llega. Un proceso que la app lanzó fuera de
+  su grupo de procesos (un daemon con `setsid`, por ejemplo) puede mantener
+  stdout abierto después de que la app termine; `fox inspect` conserva lo
+  leído en 5 segundos y, si no contiene una descripción, dice que la salida
+  quedó cortada.
 - Una descripción con un `format_version` desconocido nombra la versión y
   pide el CLI `fox` correspondiente.
 

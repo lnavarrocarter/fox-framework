@@ -396,9 +396,9 @@ fn inspect_timeout_stops_the_app_and_everything_it_started() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn inspect_interrupted_by_a_signal_stops_the_app_and_everything_it_started() {
+fn inspect_stopped_by_a_signal_stops_the_app_and_everything_it_started() {
     let temp = hanging_crate();
-    for signal in ["INT", "TERM"] {
+    for signal in ["INT", "TERM", "HUP", "QUIT"] {
         for file in ["app.pid", "grandchild.pid"] {
             let _ = fs::remove_file(temp.0.join(file));
         }
@@ -445,4 +445,129 @@ fn inspect_interrupted_by_a_signal_stops_the_app_and_everything_it_started() {
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
         assert_app_stopped(&temp);
     }
+}
+
+#[test]
+fn inspect_selects_the_package_of_a_bin_outside_default_members() {
+    let temp = Temp::new();
+    // A virtual workspace whose default-members leave out the binary's
+    // package: `cargo build --bin app` alone would not find it.
+    fs::write(
+        temp.0.join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\nmembers = [\"core\", \"server\"]\ndefault-members = [\"core\"]\n",
+    )
+    .unwrap();
+    let package = |name: &str, file: &str, text: &str| {
+        let directory = temp.0.join(name);
+        fs::create_dir_all(directory.join("src")).unwrap();
+        fs::write(
+            directory.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+        fs::write(directory.join("src").join(file), text).unwrap();
+    };
+    package("core", "lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    package(
+        "server",
+        "main.rs",
+        r#"fn maybe_describe() -> bool {
+    std::env::args().nth(1).as_deref() == Some("--fox-describe")
+}
+
+fn main() {
+    if maybe_describe() {
+        println!("{{\"format_version\":1,\"routes\":[]}}");
+    }
+}
+"#,
+    );
+    let output = inspect_crate(&temp, &["--json", "--", "--offline"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(description["format_version"], 1);
+}
+
+/// Kills a leftover process by id when dropped.
+#[cfg(target_os = "linux")]
+struct Reap(Option<String>);
+
+#[cfg(target_os = "linux")]
+impl Drop for Reap {
+    fn drop(&mut self) {
+        if let Some(pid) = &self.0 {
+            let _ = Command::new("kill").args(["-KILL", pid.trim()]).status();
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_keeps_output_read_before_a_daemon_holding_stdout() {
+    let temp = Temp::new();
+    // Each binary leaves a `setsid` daemon (outside the process group) that
+    // inherits stdout and never closes it, then exits.
+    let daemon = r#"
+fn daemon(name: &str) {
+    let child = std::process::Command::new("setsid")
+        .args(["sleep", "300"])
+        .spawn()
+        .unwrap();
+    std::fs::write(name, child.id().to_string()).unwrap();
+}
+"#;
+    let described = format!(
+        r#"{daemon}
+fn maybe_describe() -> bool {{
+    std::env::args().nth(1).as_deref() == Some("--fox-describe")
+}}
+
+fn main() {{
+    if maybe_describe() {{
+        println!("{{{{\"format_version\":1,\"routes\":[]}}}}");
+        daemon("described.pid");
+    }}
+}}
+"#
+    );
+    let silent = format!(
+        r#"{daemon}
+fn maybe_describe() -> bool {{
+    false
+}}
+
+fn main() {{
+    if !maybe_describe() {{
+        println!("INFO no description here");
+        daemon("silent.pid");
+    }}
+}}
+"#
+    );
+    plain_crate(
+        &temp,
+        "daemons",
+        &[
+            ("src/bin/described.rs", &described),
+            ("src/bin/silent.rs", &silent),
+        ],
+    );
+    let output = inspect_crate(&temp, &["--json", "--", "--offline", "--bin", "described"]);
+    let _reap = Reap(fs::read_to_string(temp.0.join("described.pid")).ok());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(description["format_version"], 1);
+    let output = inspect_crate(&temp, &["--json", "--", "--offline", "--bin", "silent"]);
+    let _reap = Reap(fs::read_to_string(temp.0.join("silent.pid")).ok());
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("output was cut short"), "{stderr}");
 }
