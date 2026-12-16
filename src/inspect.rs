@@ -106,9 +106,10 @@ pub struct RouteDescription {
     /// routes Fox mounts itself (`fox.health.liveness`,
     /// `fox.health.readiness`, `fox.openapi`). `null` for other routes.
     pub name: Option<String>,
-    /// Whether the route is an operation of a mounted
-    /// [`JsonApi`](crate::api::JsonApi), and so described by its OpenAPI
-    /// document.
+    /// Whether the route is in the OpenAPI document the app serves: an
+    /// operation of the [`JsonApi`](crate::api::JsonApi) mounted with
+    /// [`JsonApi::mount_with_openapi`](crate::api::JsonApi::mount_with_openapi).
+    /// Operations mounted with plain `mount` are `false`.
     pub openapi: bool,
     /// The plugin that registered the route, or `null`.
     pub plugin: Option<String>,

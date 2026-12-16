@@ -114,11 +114,22 @@ Todo fallo sale con estado 1 y explica qué hacer:
   el comando (Ctrl-C en Windows). `cargo metadata` y `cargo build` también
   corren en su propio grupo de procesos, pero solo se detiene ante un
   timeout o una de esas señales: SIGTERM a todo el grupo (cargo no reenvía
-  SIGTERM a rustc ni a los build scripts) y SIGKILL 3 segundos después (en
-  Windows se mata cargo). Si cargo termina por sí solo no se detiene nada,
-  así que los procesos auxiliares que deja un build (un servidor `sccache`,
-  por ejemplo) siguen corriendo; tras un timeout o una señal también se
-  detienen, y `sccache` vuelve a arrancar cuando hace falta. Una
+  SIGTERM a rustc ni a los build scripts) y SIGKILL cuando solo quedan
+  procesos terminados o pasan 3 segundos (Linux lo comprueba en `/proc`; en
+  otros sistemas la espera dura los 3 segundos; en Windows se mata cargo).
+  Si cargo termina por sí solo no se detiene nada, así que los procesos
+  auxiliares que deja un build (un servidor `sccache`, por ejemplo) siguen
+  corriendo; tras un timeout o una señal también se detienen, y `sccache`
+  vuelve a arrancar cuando hace falta.
+- En ese grupo en segundo plano, un proceso que lee la terminal (una
+  petición de credenciales de git para una dependencia privada, por
+  ejemplo) queda detenido por el sistema en vez de preguntar. `fox inspect`
+  pone `GIT_TERMINAL_PROMPT=0` para cargo salvo que lo hayas definido, y si
+  el build se detiene igualmente falla en el acto con "the build stopped
+  waiting for terminal input": ejecuta `cargo build` una vez en el
+  directorio y vuelve a intentarlo. Linux ve cualquier proceso detenido del
+  grupo; en otros sistemas solo el propio cargo, y un proceso auxiliar
+  detenido aparece como un timeout. Una
   señal que `fox inspect` recibió ignorada al arrancar sigue ignorada, así
   que `nohup fox inspect` sobrevive al cierre de la terminal y un trabajo en
   segundo plano ignora Ctrl-C. Linux lo lee de `/proc/self/status`; otros
@@ -181,7 +192,7 @@ creada con `fox new`:
 | Campo | Contenido | Orden |
 | --- | --- | --- |
 | `features` | Features de cargo activas de `fox-framework` | alfabético |
-| `routes` | Método, patrón, `name`, si es una operación de `JsonApi` (`openapi`) y el `plugin` que la añadió | por ruta, luego método |
+| `routes` | Método, patrón, `name`, si está en el documento OpenAPI servido (`openapi`: una operación de `JsonApi` montada con `mount_with_openapi`) y el `plugin` que la añadió | por ruta, luego método |
 | `middleware` | Nombre de tipo Rust de cada función middleware, y su `plugin` | orden de ejecución |
 | `plugins` | `App::plugins()`, el [snapshot de plugins](plugin-api.md), sin cambios; todo estado es `registered` | orden de registro |
 | `health` | Rutas de los endpoints, y el nombre, `required`, `timeout_ms` y `plugin` de cada check | checks por nombre |

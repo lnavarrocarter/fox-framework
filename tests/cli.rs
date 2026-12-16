@@ -862,3 +862,123 @@ fn inspect_finds_the_package_of_a_symlinked_manifest() {
     let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(description["format_version"], 1);
 }
+
+/// Write `script` as an executable stand-in for cargo in `temp`.
+#[cfg(target_os = "linux")]
+fn fake_cargo(temp: &Temp, script: &str) -> PathBuf {
+    let cargo = temp.0.join("fake-cargo.sh");
+    fs::write(&cargo, script).unwrap();
+    let chmod = Command::new("chmod")
+        .arg("+x")
+        .arg(&cargo)
+        .status()
+        .unwrap();
+    assert!(chmod.success());
+    cargo
+}
+
+/// A build that stops for terminal input (as a background process that
+/// reads /dev/tty does, e.g. for git credentials) fails at once with a hint,
+/// instead of waiting silently for the timeout; git is told not to prompt.
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_fails_fast_when_the_build_stops_for_terminal_input() {
+    let temp = Temp::new();
+    plain_crate(&temp, "prompts", &[("src/main.rs", SERVER_MAIN)]);
+    // SIGTTIN stops the stand-in itself (the group leader), or a process
+    // it started; no terminal is needed for that.
+    let cargo = fake_cargo(
+        &temp,
+        r#"#!/bin/sh
+echo "$GIT_TERMINAL_PROMPT" > "$FAKE_CARGO_DIR/prompt.env"
+sleep 300 &
+echo $! > "$FAKE_CARGO_DIR/grandchild.pid"
+echo $$ > "$FAKE_CARGO_DIR/app.pid"
+if [ -n "$FAKE_CARGO_MEMBER" ]; then
+    sh -c 'kill -TTIN $$' &
+else
+    kill -TTIN $$
+fi
+while :; do sleep 0.1; done
+"#,
+    );
+    for member in [false, true] {
+        for file in ["app.pid", "grandchild.pid", "prompt.env"] {
+            let _ = fs::remove_file(temp.0.join(file));
+        }
+        let started = std::time::Instant::now();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fox"));
+        command
+            .arg("inspect")
+            .arg(&temp.0)
+            .args(["--build-timeout", "120", "--", "--example", "any"])
+            .env("CARGO", &cargo)
+            .env("FAKE_CARGO_DIR", &temp.0)
+            .env_remove("GIT_TERMINAL_PROMPT");
+        if member {
+            command.env("FAKE_CARGO_MEMBER", "1");
+        }
+        let output = command.output().unwrap();
+        let _reap = Reap(fs::read_to_string(temp.0.join("grandchild.pid")).ok());
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("the build stopped waiting for terminal input (e.g. git credentials); run `cargo build` once in this directory, then retry"),
+            "member {member}: {stderr}"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            fs::read_to_string(temp.0.join("prompt.env"))
+                .unwrap()
+                .trim(),
+            "0"
+        );
+        assert_app_stopped(&temp);
+    }
+}
+
+/// After SIGTERM the group gets the grace period to finish, not only until
+/// cargo (which exits at once) is gone: a child that takes a second to
+/// clean up completes before SIGKILL.
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_lets_the_build_finish_cleaning_up_before_killing_it() {
+    let temp = Temp::new();
+    plain_crate(&temp, "cleans", &[("src/main.rs", SERVER_MAIN)]);
+    let cargo = fake_cargo(
+        &temp,
+        r#"#!/bin/sh
+sh -c 'trap "sleep 1; echo cleaned > \"$FAKE_CARGO_DIR/marker\"; exit 0" TERM
+while :; do sleep 0.1; done' &
+trap 'exit 143' TERM
+while :; do sleep 0.1; done
+"#,
+    );
+    let started = std::time::Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_fox"))
+        .arg("inspect")
+        .arg(&temp.0)
+        .args(["--build-timeout", "1", "--", "--example", "any"])
+        .env("CARGO", &cargo)
+        .env("FAKE_CARGO_DIR", &temp.0)
+        .output()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("cargo build did not finish within 1 s"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("git credentials"), "{stderr}");
+    assert_eq!(
+        fs::read_to_string(temp.0.join("marker")).unwrap().trim(),
+        "cleaned"
+    );
+    // Done when the group was empty, before the 3 s grace period ended.
+    assert!(elapsed < std::time::Duration::from_secs(4), "{elapsed:?}");
+}

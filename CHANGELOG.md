@@ -21,8 +21,11 @@
   as a whole on timeout, failure, SIGINT, SIGTERM, SIGHUP or SIGQUIT (an
   inherited ignored signal stays ignored on Linux, so `nohup` works);
   cargo's group is stopped only on timeout or a signal (SIGTERM, then
-  SIGKILL after 3 s), so build helpers such as `sccache` survive normal
-  runs.
+  SIGKILL once it is done or after 3 s), so build helpers such as
+  `sccache` survive normal runs; a build stopped for terminal input (git
+  credentials) fails at once with a hint, and git is told not to prompt.
+  `routes[].openapi` is true only for operations mounted with
+  `mount_with_openapi`.
   `fox new` refuses names whose crate name is one of the generated
   dependencies (`tokio`, `serde-json`, …) or a sysroot crate (`std`,
   `core`, `alloc`, `test`, `proc-macro`).

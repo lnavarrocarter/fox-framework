@@ -225,7 +225,6 @@ impl JsonApi {
         });
         let mut route = Route::new(operation.method.clone(), &operation.path, handler)?;
         route.name = Some(operation.id.clone());
-        route.openapi = true;
         router::register(&mut self.routes, route)?;
         self.ids.insert(operation.id.clone());
         self.operations.push(Documented {
@@ -265,7 +264,12 @@ impl JsonApi {
             ));
         }
         let document = Arc::new(self.document(title, version));
-        let mut app = self.mount(app)?.route(Method::GET, path, move |_| {
+        // Only these operations are in the document this app serves.
+        let mut api = self;
+        for route in &mut api.routes {
+            route.openapi = true;
+        }
+        let mut app = api.mount(app)?.route(Method::GET, path, move |_| {
             let document = document.clone();
             async move { json(&*document) }
         })?;

@@ -280,3 +280,57 @@ fn a_second_openapi_document_is_rejected() {
             .is_err()
     );
 }
+
+/// Only operations mounted with the served document are flagged `openapi`:
+/// not those of another `JsonApi` mounted with plain `mount`.
+#[test]
+fn only_operations_in_the_served_document_are_flagged_openapi() {
+    let engine = Arc::new(
+        EngineBuilder::new("Page")
+            .record(
+                "Page",
+                Record::new([("title", Field::required(Type::String))]).unwrap(),
+            )
+            .unwrap()
+            .build()
+            .unwrap(),
+    );
+    let api = |id: &str, path: &str| {
+        JsonApi::new()
+            .route(
+                Operation::new(id, Method::PUT, path, Some(engine.clone()), engine.clone()),
+                |_, data| async move { Ok(data) },
+            )
+            .unwrap()
+    };
+    let app = FoxFactory::create(ServerConfig::default()).unwrap();
+    let app = api("plain", "/a").mount(app).unwrap();
+    let app = api("documented", "/b")
+        .mount_with_openapi(app, "/openapi.json", "B", "1")
+        .unwrap();
+    let description = app.describe();
+    let flags: Vec<_> = description
+        .routes
+        .iter()
+        .map(|route| (route.name.as_deref(), route.openapi))
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            (Some("plain"), false),
+            (Some("documented"), true),
+            (Some("fox.openapi"), false),
+        ]
+    );
+    assert_eq!(
+        description.openapi.map(|openapi| openapi.path),
+        Some("/openapi.json".to_owned())
+    );
+    // Without a served document, no operation is flagged.
+    let app = api("plain", "/a")
+        .mount(FoxFactory::create(ServerConfig::default()).unwrap())
+        .unwrap();
+    let description = app.describe();
+    assert!(description.routes.iter().all(|route| !route.openapi));
+    assert!(description.openapi.is_none());
+}

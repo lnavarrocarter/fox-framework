@@ -26,6 +26,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_BUILD_TIMEOUT_SECONDS: u64 = 86_400;
 const METADATA_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often a run is checked for a process stopped by terminal input.
+const STOPPED_CHECK: Duration = Duration::from_millis(200);
 /// How long output is still collected after the process has ended.
 const READ_GRACE: Duration = Duration::from_secs(5);
 const MAX_TIMEOUT_SECONDS: u64 = 3600;
@@ -339,7 +341,7 @@ fn choose_target(
     }
     let output = run_bounded(
         session,
-        Command::new(cargo())
+        cargo_command()
             .args([
                 "metadata",
                 "--format-version",
@@ -352,7 +354,7 @@ fn choose_target(
         METADATA_TIMEOUT,
         Scope::Cargo,
     )?
-    .ok_or("cargo metadata did not finish within 120 s")?;
+    .ok_or("cargo metadata did not finish within 120 s and was stopped; if it waits for input such as git credentials, run `cargo metadata` once in this directory, then retry")?;
     if !output.status.success() {
         return Err(format!("cargo metadata failed:\n{}", tail(&output.stderr)).into());
     }
@@ -459,10 +461,17 @@ fn choose_target(
     }
 }
 
-/// `CARGO` is how cargo tells subprocesses which cargo runs them; outside
-/// cargo, the `cargo` on PATH is used.
-fn cargo() -> OsString {
-    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
+/// A cargo command. `CARGO` is how cargo tells subprocesses which cargo
+/// runs them; outside cargo, the `cargo` on PATH is used. Git is told not
+/// to prompt on the terminal (unless the user set `GIT_TERMINAL_PROMPT`),
+/// because cargo runs in a background process group, where a prompt would
+/// stop the build.
+fn cargo_command() -> Command {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    if std::env::var_os("GIT_TERMINAL_PROMPT").is_none() {
+        command.env("GIT_TERMINAL_PROMPT", "0");
+    }
+    command
 }
 
 /// Build the target with cargo, passing the user's arguments unchanged, and
@@ -475,7 +484,7 @@ fn build(
     timeout: Duration,
     session: &mut Session,
 ) -> Result<PathBuf, Box<dyn Error>> {
-    let mut command = Command::new(cargo());
+    let mut command = cargo_command();
     command
         .args([
             "build",
@@ -488,7 +497,7 @@ fn build(
         .current_dir(directory);
     let output = run_bounded(session, &mut command, timeout, Scope::Cargo)?.ok_or_else(|| {
         format!(
-            "cargo build did not finish within {} s and was stopped; raise the limit with --build-timeout <seconds>",
+            "cargo build did not finish within {} s and was stopped; raise the limit with --build-timeout <seconds>, or, if it waits for input such as git credentials, run `cargo build` once in this directory, then retry",
             timeout.as_secs()
         )
     })?;
@@ -581,21 +590,70 @@ mod group {
         Ok(status.map(success))
     }
 
-    /// SIGTERM the whole group, wait up to `TERMINATE_GRACE` for its leader
-    /// to exit, then SIGKILL the group (see `stop`). Call it before the
-    /// child is reaped. Returns a warning if the group could not be
-    /// signalled.
+    /// The processes of process group `pgid`, with their state letter
+    /// (`T` stopped, `Z` zombie...), from `/proc`.
+    #[cfg(target_os = "linux")]
+    fn members(pgid: u32) -> impl Iterator<Item = char> {
+        let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+        entries.filter_map(move |entry| {
+            entry.file_name().to_str()?.parse::<u32>().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            // After the command name: state, parent id, process group id.
+            let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+            let state = fields.next()?.chars().next()?;
+            let group = fields.nth(1)?.parse::<u32>().ok()?;
+            (group == pgid).then_some(state)
+        })
+    }
+
+    /// Whether the group is stopped, as a background process is when it
+    /// reads from or writes to the terminal: its leader (everywhere) or any
+    /// member (on Linux).
+    pub(super) fn stopped(child: &mut Child) -> bool {
+        let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let leader = matches!(
+            waitid(WaitId::Pid(Pid::from_child(child)), options),
+            Ok(Some(_))
+        );
+        #[cfg(target_os = "linux")]
+        return leader || members(child.id()).any(|state| state == 'T');
+        #[cfg(not(target_os = "linux"))]
+        leader
+    }
+
+    /// Whether the group has a member that is not a zombie. While the
+    /// leader is unreaped the group id stays valid, so it is never empty;
+    /// "only zombies left" means everything in it has exited. Without
+    /// `/proc` that cannot be seen, so it is assumed to be busy.
+    fn busy(child: &mut Child) -> bool {
+        #[cfg(target_os = "linux")]
+        return members(child.id()).any(|state| state != 'Z' && state != 'X');
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = child;
+            true
+        }
+    }
+
+    /// SIGTERM the whole group (and SIGCONT it, so stopped members act on
+    /// it), wait up to `TERMINATE_GRACE` until only zombies are left, then
+    /// SIGKILL the group (see `stop`). On Linux the wait ends as soon as
+    /// every member has exited; elsewhere it lasts the whole grace period.
+    /// Call it before the child is reaped. Returns a warning if the group
+    /// could not be signalled.
     pub(super) fn terminate(
         child: &mut Child,
         runtime: &tokio::runtime::Runtime,
     ) -> Option<String> {
         /// How long the group has after SIGTERM before it is killed.
         const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
-        if kill_process_group(Pid::from_child(child), Signal::TERM).is_ok() {
+        let group = Pid::from_child(child);
+        if kill_process_group(group, Signal::TERM).is_ok() {
+            let _ = kill_process_group(group, Signal::CONT);
             let deadline = std::time::Instant::now() + TERMINATE_GRACE;
             runtime.block_on(async {
-                while matches!(exited(child), Ok(None)) && std::time::Instant::now() < deadline {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                while busy(child) && std::time::Instant::now() < deadline {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                 }
             });
         }
@@ -626,6 +684,11 @@ mod group {
 
     pub(super) fn exited(child: &mut Child) -> std::io::Result<Option<bool>> {
         Ok(child.try_wait()?.map(|status| status.success()))
+    }
+
+    /// Without job control, nothing stops for terminal input.
+    pub(super) fn stopped(_: &mut Child) -> bool {
+        false
     }
 
     /// Without signals to ask with: kill `child` (Windows has no SIGTERM).
@@ -810,6 +873,16 @@ fn run_bounded(
     let stdout = collect(child.stdout.take().expect("stdout is piped"));
     let stderr = collect(child.stderr.take().expect("stderr is piped"));
     let deadline = Instant::now() + timeout;
+    // In a background process group, reading from or writing to the
+    // terminal stops a process instead of prompting; say so at once.
+    let stopped = match scope {
+        Scope::Cargo => "the build stopped waiting for terminal input (e.g. git credentials); run `cargo build` once in this directory, then retry".to_owned(),
+        Scope::Target => format!(
+            "{:?} stopped waiting for terminal input; a describe target must not read from the terminal",
+            command.get_program()
+        ),
+    };
+    let mut checked = Instant::now();
     // `Ok(Some(success))`: exited (not reaped yet); `Ok(None)`: timed out.
     let waited: Result<Option<bool>, String> = runtime.block_on(async {
         loop {
@@ -818,6 +891,12 @@ fn run_bounded(
                 Ok(None) if Instant::now() >= deadline => return Ok(None),
                 Ok(None) => {}
                 Err(error) => return Err(error.to_string()),
+            }
+            if checked.elapsed() >= STOPPED_CHECK {
+                checked = Instant::now();
+                if group::stopped(&mut child) {
+                    return Err(stopped.clone());
+                }
             }
             tokio::select! {
                 name = interrupts.next() => return Err(format!(
@@ -831,10 +910,11 @@ fn run_bounded(
     let warning = match (scope, &waited) {
         // A successful exit, or cargo exiting by itself: nothing to stop.
         (_, Ok(Some(true))) | (Scope::Cargo, Ok(Some(_))) => None,
-        // Cargo timed out or was interrupted: SIGTERM the group, then
-        // SIGKILL it after the grace period.
+        // Cargo timed out, stopped for input or was interrupted: SIGTERM the
+        // group, then SIGKILL it once it is done or the grace period ends.
         (Scope::Cargo, _) => group::terminate(&mut child, runtime),
-        // The describe target timed out, was interrupted or failed.
+        // The describe target timed out, stopped for input, was
+        // interrupted or failed.
         (Scope::Target, _) => group::stop(&mut child),
     };
     if let Some(warning) = warning {

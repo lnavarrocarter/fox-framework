@@ -112,11 +112,20 @@ Every failure exits with status 1 and explains what to do:
   `cargo metadata` and `cargo build` also run in their own process group,
   but it is stopped only on timeout or on one of those signals: SIGTERM to
   the whole group (cargo does not pass SIGTERM on to rustc or build
-  scripts), then SIGKILL 3 seconds later (on Windows cargo is killed). When
-  cargo exits by itself nothing is stopped, so helpers a build leaves
-  running (an `sccache` server, for example) keep running; after a timeout
-  or a signal they are stopped too, and `sccache` starts again on
-  demand. A signal `fox inspect`
+  scripts), then SIGKILL once only exited processes are left or 3 seconds
+  have passed (Linux checks `/proc`; elsewhere the wait lasts the 3
+  seconds; on Windows cargo is killed). When cargo exits by itself nothing
+  is stopped, so helpers a build leaves running (an `sccache` server, for
+  example) keep running; after a timeout or a signal they are stopped too,
+  and `sccache` starts again on demand.
+- In that background group a process that reads the terminal (a git
+  credentials prompt for a private dependency, for example) is stopped by
+  the system instead of prompting. `fox inspect` sets
+  `GIT_TERMINAL_PROMPT=0` for cargo unless you set it, and when the build
+  stops anyway it fails at once with "the build stopped waiting for
+  terminal input": run `cargo build` once in the directory, then retry.
+  Linux sees any stopped process of the group; elsewhere only cargo
+  itself, and a stopped helper shows as a timeout. A signal `fox inspect`
   started with ignored stays ignored, so `nohup fox inspect` survives a
   closed terminal and a background job ignores Ctrl-C. Linux reads that
   from `/proc/self/status`; other Unix systems offer no safe way to ask, so
@@ -176,7 +185,7 @@ order carries no meaning. Abridged output for an app created by `fox new`:
 | Field | Contents | Order |
 | --- | --- | --- |
 | `features` | Enabled cargo features of `fox-framework` | alphabetical |
-| `routes` | Method, pattern, `name`, whether it is a `JsonApi` operation (`openapi`), and the `plugin` that added it | by path, then method |
+| `routes` | Method, pattern, `name`, whether it is in the served OpenAPI document (`openapi`: a `JsonApi` operation mounted with `mount_with_openapi`), and the `plugin` that added it | by path, then method |
 | `middleware` | Rust type name of each middleware function, and its `plugin` | execution order |
 | `plugins` | `App::plugins()`, the [plugin snapshot](plugin-api.md), unchanged; every state is `registered` | registration order |
 | `health` | Endpoint paths, and each check's name, `required`, `timeout_ms` and `plugin` | checks by name |
