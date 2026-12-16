@@ -99,12 +99,15 @@ Every failure exits with status 1 and explains what to do:
 - Without a `fox-describe` target (and without `--example` or
   `--assume-opt-in -- --bin`), `fox inspect` stops **before building or
   running anything** and prints the five-line example file to add.
-- When the target exits without printing a description, or does not finish
-  within the timeout, it is stopped. On Unix it runs in its own process
-  group, and the whole group is stopped, including any process it started
-  that still holds its output. SIGINT (Ctrl-C), SIGTERM, SIGHUP (terminal
-  closed) or SIGQUIT on `fox inspect` stops that group too, whenever it
-  arrives during the command (Ctrl-C on Windows). A signal `fox inspect`
+- On Unix the describe target runs in its own process group. When it
+  fails or does not finish within the timeout, the whole group is stopped,
+  including any process it started that still holds its output; after a
+  successful exit, what it started is left alone. SIGINT (Ctrl-C),
+  SIGTERM, SIGHUP (terminal closed) or SIGQUIT on `fox inspect` stops that
+  group too, whenever it arrives during the command (Ctrl-C on Windows).
+  `cargo metadata` and `cargo build` are not put in a group: on timeout or
+  on one of those signals only cargo itself is stopped, so helpers a build
+  leaves running (an `sccache` server, for example) keep running. A signal `fox inspect`
   started with ignored stays ignored, so `nohup fox inspect` survives a
   closed terminal and a background job ignores Ctrl-C. Linux reads that
   from `/proc/self/status`; other Unix systems offer no safe way to ask, so

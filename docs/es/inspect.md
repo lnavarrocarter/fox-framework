@@ -101,12 +101,16 @@ Todo fallo sale con estado 1 y explica qué hacer:
   `--assume-opt-in -- --bin`), `fox inspect` se detiene **antes de compilar
   o ejecutar nada** e imprime el archivo de ejemplo de cinco líneas que hay
   que añadir.
-- Si el target termina sin imprimir una descripción, o no termina dentro
-  del timeout, se detiene. En Unix corre en su propio grupo de procesos, y
-  se detiene el grupo entero, incluido cualquier proceso que haya lanzado y
-  que aún tenga abierta su salida. SIGINT (Ctrl-C), SIGTERM, SIGHUP (se
-  cerró la terminal) o SIGQUIT sobre `fox inspect` también detienen ese
-  grupo, lleguen cuando lleguen durante el comando (Ctrl-C en Windows). Una
+- En Unix el target de descripción corre en su propio grupo de procesos.
+  Si falla o no termina dentro del timeout, se detiene el grupo entero,
+  incluido cualquier proceso que haya lanzado y que aún tenga abierta su
+  salida; tras una salida correcta, lo que haya lanzado se deja en paz.
+  SIGINT (Ctrl-C), SIGTERM, SIGHUP (se cerró la terminal) o SIGQUIT sobre
+  `fox inspect` también detienen ese grupo, lleguen cuando lleguen durante
+  el comando (Ctrl-C en Windows). `cargo metadata` y `cargo build` no se
+  ponen en un grupo: ante un timeout o una de esas señales solo se detiene
+  cargo, así que los procesos auxiliares que deja un build (un servidor
+  `sccache`, por ejemplo) siguen corriendo. Una
   señal que `fox inspect` recibió ignorada al arrancar sigue ignorada, así
   que `nohup fox inspect` sobrevive al cierre de la terminal y un trabajo en
   segundo plano ignora Ctrl-C. Linux lo lee de `/proc/self/status`; otros

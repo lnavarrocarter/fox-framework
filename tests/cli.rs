@@ -112,6 +112,25 @@ fn invalid_arguments_fail_without_creating_a_project() {
     ] {
         assert!(!cli(args).status.success());
     }
+    // A project whose crate name is one of its own dependencies would not
+    // compile, so it is refused before anything is written.
+    for (name, crate_name) in [
+        ("serde-json", "serde_json"),
+        ("tokio", "tokio"),
+        ("fox_framework", "fox_framework"),
+        ("tracing-subscriber", "tracing_subscriber"),
+    ] {
+        let project = temp.0.join(name);
+        let output = cli(&["new", project.to_str().unwrap()]);
+        assert!(!output.status.success(), "{name}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains(&format!("would be the crate `{crate_name}`"))
+                && stderr.contains("choose another name"),
+            "{stderr}"
+        );
+        assert!(!project.exists(), "{name}");
+    }
     assert!(cli(&["--help"]).status.success());
     assert!(
         String::from_utf8(cli(&["--version"]).stdout)
@@ -660,4 +679,52 @@ fn main() {
     );
     let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(description["format_version"], 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_leaves_helpers_the_build_started_running() {
+    let temp = Temp::new();
+    // A build script that leaves a helper running, as an sccache server
+    // does: same session and process group, stdio detached.
+    plain_crate(
+        &temp,
+        "helped",
+        &[
+            ("src/main.rs", SERVER_MAIN),
+            ("examples/fox-describe.rs", DESCRIBER),
+            (
+                "build.rs",
+                r#"use std::process::{Command, Stdio};
+fn main() {
+    let helper = Command::new("sleep")
+        .arg("300")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let directory = std::env::var("CARGO_MANIFEST_DIR").unwrap();
+    std::fs::write(format!("{directory}/helper.pid"), helper.id().to_string()).unwrap();
+}
+"#,
+            ),
+        ],
+    );
+    let output = inspect_crate(&temp, &["--json", "--", "--offline"]);
+    let pid = fs::read_to_string(temp.0.join("helper.pid")).ok();
+    let _reap = Reap(pid.clone());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let pid = pid.expect("the build script ran");
+    let stat = fs::read_to_string(Path::new("/proc").join(pid.trim()).join("stat"))
+        .expect("the build helper was stopped");
+    let state = stat.rsplit(')').next().unwrap().trim_start();
+    assert!(
+        !state.starts_with('Z'),
+        "the build helper was stopped: {stat}"
+    );
 }

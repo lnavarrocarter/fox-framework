@@ -17,8 +17,11 @@
   `--assume-opt-in -- --bin <name>` choose another target; cargo arguments
   pass through untouched; `--timeout` and `--build-timeout` bound the run
   and the build. On Unix the target runs in its own process group, stopped
-  as a whole on timeout, exit, SIGINT, SIGTERM, SIGHUP or SIGQUIT (an
-  inherited ignored signal stays ignored on Linux, so `nohup` works).
+  as a whole on timeout, failure, SIGINT, SIGTERM, SIGHUP or SIGQUIT (an
+  inherited ignored signal stays ignored on Linux, so `nohup` works);
+  cargo is stopped alone, so build helpers such as `sccache` survive.
+  `fox new` refuses names whose crate name is one of the generated
+  dependencies (`tokio`, `serde-json`, …).
   `fox new` projects now build the app in `src/lib.rs` (`pub fn app`),
   serve it from `src/main.rs` and describe it in
   `examples/fox-describe.rs`. New `JsonApi::mount_with_openapi` mounts

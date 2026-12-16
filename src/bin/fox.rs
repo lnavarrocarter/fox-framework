@@ -82,6 +82,13 @@ fn run() -> Result<(), Box<dyn Error>> {
     if !valid_name(name) {
         return Err("project name must start with a lowercase ASCII letter and contain only lowercase letters, digits, '-' or '_' (not a Rust keyword)".into());
     }
+    if let Some(dependency) = colliding_dependency(name) {
+        return Err(format!(
+            "project name {name:?} would be the crate `{}`, which the generated project already depends on as `{dependency}`; choose another name",
+            name.replace('-', "_")
+        )
+        .into());
+    }
     let dependency = match framework {
         Some(path) => {
             let path = Path::new(&path).canonicalize()?;
@@ -101,9 +108,12 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         None => format!("\"{}\"", env!("CARGO_PKG_VERSION")),
     };
-    let manifest = format!(
-        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.100\"\n\n[dependencies]\nfox-framework = {dependency}\ntokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\", \"signal\", \"sync\"] }}\nserde_json = \"1\"\ntracing = \"0.1\"\ntracing-subscriber = {{ version = \"0.3\", features = [\"env-filter\"] }}\n"
+    let mut manifest = format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.100\"\n\n[dependencies]\nfox-framework = {dependency}\n"
     );
+    for (dependency, requirement) in SCAFFOLD_DEPENDENCIES {
+        manifest.push_str(&format!("{dependency} = {requirement}\n"));
+    }
     fs::create_dir(directory)?;
     fs::create_dir(directory.join("src"))?;
     fs::write(directory.join("Cargo.toml"), manifest)?;
@@ -200,6 +210,30 @@ fn preview_site(path: &Path, address: std::net::SocketAddr) -> Result<(), Box<dy
         }
         Ok(())
     })
+}
+
+/// The generated project's dependencies besides `fox-framework`, whose
+/// requirement depends on `--framework-path`.
+const SCAFFOLD_DEPENDENCIES: [(&str, &str); 4] = [
+    (
+        "tokio",
+        r#"{ version = "1", features = ["macros", "rt-multi-thread", "signal", "sync"] }"#,
+    ),
+    ("serde_json", r#""1""#),
+    ("tracing", r#""0.1""#),
+    (
+        "tracing-subscriber",
+        r#"{ version = "0.3", features = ["env-filter"] }"#,
+    ),
+];
+
+/// The generated dependency whose crate name equals the project's library
+/// crate name, which would not compile.
+fn colliding_dependency(name: &str) -> Option<&'static str> {
+    let crate_name = |name: &str| name.replace('-', "_");
+    std::iter::once("fox-framework")
+        .chain(SCAFFOLD_DEPENDENCIES.map(|(dependency, _)| dependency))
+        .find(|dependency| crate_name(dependency) == crate_name(name))
 }
 
 fn valid_name(name: &str) -> bool {

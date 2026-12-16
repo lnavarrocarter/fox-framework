@@ -127,6 +127,7 @@ fn describe(options: &Options, session: &mut Session) -> Result<Value, Box<dyn E
         session,
         Command::new(&executable).current_dir(directory),
         options.timeout,
+        Scope::Group,
     )?;
     let what = format!("the {} `{}`", target.kind, target.name);
     let Some(output) = output else {
@@ -289,6 +290,7 @@ fn choose_target(
             .arg(manifest)
             .current_dir(directory),
         METADATA_TIMEOUT,
+        Scope::Process,
     )?
     .ok_or("cargo metadata did not finish within 120 s")?;
     if !output.status.success() {
@@ -404,7 +406,7 @@ fn build(
         .args(cargo_args)
         .args(&target.added)
         .current_dir(directory);
-    let output = run_bounded(session, &mut command, timeout)?.ok_or_else(|| {
+    let output = run_bounded(session, &mut command, timeout, Scope::Process)?.ok_or_else(|| {
         format!(
             "cargo build did not finish within {} s and was stopped; raise the limit with --build-timeout <seconds>",
             timeout.as_secs()
@@ -486,10 +488,17 @@ mod group {
         std::os::unix::process::CommandExt::process_group(command, 0);
     }
 
-    /// Whether `child` has exited, without reaping it.
-    pub(super) fn exited(child: &mut Child) -> std::io::Result<bool> {
+    /// Whether `child` has exited, without reaping it: `Some(true)` when it
+    /// exited with status 0, `Some(false)` when it failed or was killed.
+    pub(super) fn exited(child: &mut Child) -> std::io::Result<Option<bool>> {
         let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        Ok(waitid(WaitId::Pid(Pid::from_child(child)), options)?.is_some())
+        let status = waitid(WaitId::Pid(Pid::from_child(child)), options)?;
+        #[cfg(not(target_os = "netbsd"))]
+        let success = |status: rustix::process::WaitIdStatus| status.exit_status() == Some(0);
+        // NetBSD's siginfo has no exit status here: a normal exit counts.
+        #[cfg(target_os = "netbsd")]
+        let success = |status: rustix::process::WaitIdStatus| status.exited();
+        Ok(status.map(success))
     }
 
     /// SIGKILL the whole group, then the child itself. Call it before the
@@ -514,8 +523,8 @@ mod group {
 
     pub(super) fn isolate(_: &mut Command) {}
 
-    pub(super) fn exited(child: &mut Child) -> std::io::Result<bool> {
-        Ok(child.try_wait()?.is_some())
+    pub(super) fn exited(child: &mut Child) -> std::io::Result<Option<bool>> {
+        Ok(child.try_wait()?.map(|status| status.success()))
     }
 
     pub(super) fn stop(child: &mut Child) -> Option<String> {
@@ -648,25 +657,40 @@ impl Session {
     }
 }
 
+/// What `run_bounded` stops when a run does not end well.
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    /// The process only. For cargo, which stops its own children and may
+    /// leave helpers (such as an sccache server) that must keep running.
+    Process,
+    /// The process and everything it started: it runs in its own process
+    /// group (on Unix), stopped as a whole. For the describe target.
+    Group,
+}
+
 /// Run `command` to completion, or stop it after `timeout` and return
-/// `None`. On Unix it runs in its own process group, and whatever it leaves
-/// running is stopped when it ends, when it times out, or when `fox inspect`
-/// receives SIGINT, SIGTERM, SIGHUP or SIGQUIT (then an error is returned),
-/// including one received before this run started. Output is collected for
-/// at most `READ_GRACE` after that, so an escaped process holding a pipe
-/// open cannot hang `fox inspect`.
+/// `None`. It is stopped, with an error, when `fox inspect` receives
+/// SIGINT, SIGTERM, SIGHUP or SIGQUIT, including one received before this
+/// run started. With `Scope::Group` it runs in its own process group, and
+/// the whole group is stopped on timeout, on interrupt and when the command
+/// fails; after a successful exit, what it started is left alone. Output is
+/// collected for at most `READ_GRACE` after the command ends, so an escaped
+/// process holding a pipe open cannot hang `fox inspect`.
 fn run_bounded(
     session: &mut Session,
     command: &mut Command,
     timeout: Duration,
+    scope: Scope,
 ) -> Result<Option<Output>, Box<dyn Error>> {
     let Session {
         runtime,
         interrupts,
     } = session;
-    // Being in its own process group, the child does not get the
-    // terminal's Ctrl-C itself.
-    group::isolate(command);
+    // In its own process group, the child does not get the terminal's
+    // Ctrl-C itself; `fox inspect` stops the group instead.
+    if scope == Scope::Group {
+        group::isolate(command);
+    }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -676,30 +700,45 @@ fn run_bounded(
     let stdout = collect(child.stdout.take().expect("stdout is piped"));
     let stderr = collect(child.stderr.take().expect("stderr is piped"));
     let deadline = Instant::now() + timeout;
-    // `Ok(true)`: exited (not reaped yet); `Ok(false)`: timed out.
-    let waited: Result<bool, String> = runtime.block_on(async {
+    let stopped = match scope {
+        Scope::Process => "",
+        Scope::Group => " and every process it started",
+    };
+    // `Ok(Some(success))`: exited (not reaped yet); `Ok(None)`: timed out.
+    let waited: Result<Option<bool>, String> = runtime.block_on(async {
         loop {
             match group::exited(&mut child) {
-                Ok(true) => return Ok(true),
-                Ok(false) if Instant::now() >= deadline => return Ok(false),
-                Ok(false) => {}
+                Ok(Some(success)) => return Ok(Some(success)),
+                Ok(None) if Instant::now() >= deadline => return Ok(None),
+                Ok(None) => {}
                 Err(error) => return Err(error.to_string()),
             }
             tokio::select! {
                 name = interrupts.next() => return Err(format!(
-                    "interrupted by {name}; stopped {:?} and every process it started",
+                    "interrupted by {name}; stopped {:?}{stopped}",
                     command.get_program()
                 )),
                 _ = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
         }
     });
-    // Stop the group while the leader is unreaped, then reap it.
-    if let Some(warning) = group::stop(&mut child) {
-        eprintln!("fox: warning: {warning}");
+    match (scope, &waited) {
+        // A successful exit: nothing to stop.
+        (_, Ok(Some(true))) => {}
+        (Scope::Process, Ok(Some(false))) => {}
+        (Scope::Process, _) => {
+            let _ = child.kill();
+        }
+        // Timeout, interrupt or failure: stop the group while the leader
+        // is unreaped, so its id cannot belong to another group yet.
+        (Scope::Group, _) => {
+            if let Some(warning) = group::stop(&mut child) {
+                eprintln!("fox: warning: {warning}");
+            }
+        }
     }
     let status = child.wait()?;
-    let status = waited?.then_some(status);
+    let status = waited?.map(|_| status);
     let grace = Instant::now() + READ_GRACE;
     let finished = || {
         [&stdout, &stderr]
@@ -984,6 +1023,7 @@ mod tests {
             &mut session,
             Command::new("sleep").arg("30"),
             Duration::from_secs(60),
+            Scope::Process,
         )
         .err()
         .expect("the run was interrupted");
@@ -1004,7 +1044,7 @@ mod tests {
         group::isolate(&mut command);
         let mut child = command.spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !group::exited(&mut child).unwrap() {
+        while group::exited(&mut child).unwrap().is_none() {
             assert!(Instant::now() < deadline, "`true` did not exit");
             thread::sleep(Duration::from_millis(10));
         }
