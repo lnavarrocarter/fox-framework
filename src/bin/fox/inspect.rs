@@ -32,6 +32,9 @@ const MAX_TIMEOUT_SECONDS: u64 = 3600;
 const GUIDE: &str = "https://lnavarrocarter.github.io/fox-framework/en/inspect.html";
 const RISK: &str = "Risk: that binary runs (and may start serving) until it prints a description or --timeout passes; then it is stopped with every process it started.";
 
+/// Cargo options `fox inspect` passes itself, refused after `--`.
+const OWN_CARGO_OPTIONS: [&str; 2] = ["--manifest-path", "--message-format"];
+
 pub(crate) const USAGE: &str = "fox inspect [<directory>] [--json] [--timeout <seconds>] [--build-timeout <seconds>] [--assume-opt-in] [-- <cargo build arguments>]";
 
 struct Options {
@@ -66,6 +69,18 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, Box<dyn Er
     while let Some(arg) = args.next() {
         if arg == "--" {
             options.cargo_args = args.by_ref().collect();
+            if let Some(arg) = options.cargo_args.iter().find_map(|arg| {
+                let arg = arg.to_string_lossy();
+                OWN_CARGO_OPTIONS
+                    .iter()
+                    .any(|own| arg == *own || arg.starts_with(&format!("{own}=")))
+                    .then_some(arg)
+            }) {
+                return Err(format!(
+                    "fox inspect sets cargo's --manifest-path and --message-format itself, so {arg:?} cannot follow --; pass the project's directory instead: fox inspect <directory>\nusage: {USAGE}"
+                )
+                .into());
+            }
         } else if arg == "--json" {
             options.json = true;
         } else if arg == "--assume-opt-in" {
@@ -221,6 +236,51 @@ fn package_name(spec: &str) -> &str {
     }
 }
 
+/// Whether `name` matches a cargo package glob: `*` (any run), `?` (any one
+/// character) and `[...]` (one of a set or range; `[!...]` negates). A
+/// pattern without them must equal the name.
+fn glob_match(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    /// The end of the `[...]` class starting at `start`, and whether `c` is
+    /// in it; `None` when it is not closed (then `[` is literal).
+    fn class(pattern: &[char], start: usize, c: char) -> Option<(usize, bool)> {
+        let mut i = start + 1;
+        let negated = matches!(pattern.get(i), Some('!' | '^'));
+        if negated {
+            i += 1;
+        }
+        let mut matched = false;
+        let mut first = true;
+        while i < pattern.len() && (first || pattern[i] != ']') {
+            first = false;
+            if pattern.get(i + 1) == Some(&'-') && pattern.get(i + 2).is_some_and(|&end| end != ']')
+            {
+                matched |= (pattern[i]..=pattern[i + 2]).contains(&c);
+                i += 3;
+            } else {
+                matched |= pattern[i] == c;
+                i += 1;
+            }
+        }
+        (i < pattern.len()).then_some((i + 1, matched != negated))
+    }
+    fn at(pattern: &[char], p: usize, name: &[char], n: usize) -> bool {
+        match pattern.get(p) {
+            None => n == name.len(),
+            Some('*') => (n..=name.len()).any(|n| at(pattern, p + 1, name, n)),
+            Some('?') => n < name.len() && at(pattern, p + 1, name, n + 1),
+            Some('[') if n < name.len() => match class(pattern, p, name[n]) {
+                Some((next, true)) => at(pattern, next, name, n + 1),
+                Some((_, false)) => false,
+                None => name[n] == '[' && at(pattern, p + 1, name, n + 1),
+            },
+            Some(&c) => name.get(n) == Some(&c) && at(pattern, p + 1, name, n + 1),
+        }
+    }
+    at(&pattern, 0, &name, 0)
+}
+
 /// What `fox inspect` builds and runs.
 struct Target {
     /// `example` or `bin`.
@@ -309,10 +369,26 @@ fn choose_target(
     // of a virtual workspace.
     let candidates: Vec<&Value> = if !specs.is_empty() {
         let names: Vec<_> = specs.iter().map(|spec| package_name(spec)).collect();
-        packages
+        let selected: Vec<_> = packages
             .iter()
-            .filter(|package| names.iter().any(|name| package["name"] == *name))
-            .collect()
+            .filter(|package| {
+                let package = package["name"].as_str().unwrap_or_default();
+                names.iter().any(|name| glob_match(name, package))
+            })
+            .collect();
+        if selected.is_empty() {
+            return Err(format!(
+                "-p {} matched no package of this project; its packages: {}",
+                specs.join(" -p "),
+                packages
+                    .iter()
+                    .filter_map(|package| package["name"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+            .into());
+        }
+        selected
     } else if packages.iter().any(|package| own(&package)) {
         packages.iter().filter(own).collect()
     } else {
@@ -385,7 +461,7 @@ fn cargo() -> OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
 }
 
-/// Build the target with cargo, passing the user's arguments untouched, and
+/// Build the target with cargo, passing the user's arguments unchanged, and
 /// return the executable's path.
 fn build(
     manifest: &Path,
@@ -501,6 +577,23 @@ mod group {
         Ok(status.map(success))
     }
 
+    /// SIGTERM `child` alone, wait up to `TERMINATE_GRACE` for it to exit,
+    /// then SIGKILL it. Call it before the child is reaped, so its id is
+    /// still its own.
+    pub(super) fn terminate(child: &mut Child, runtime: &tokio::runtime::Runtime) {
+        /// How long the process has to exit after SIGTERM before it is killed.
+        const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+        if rustix::process::kill_process(Pid::from_child(child), Signal::TERM).is_ok() {
+            let deadline = std::time::Instant::now() + TERMINATE_GRACE;
+            runtime.block_on(async {
+                while matches!(exited(child), Ok(None)) && std::time::Instant::now() < deadline {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            });
+        }
+        let _ = child.kill();
+    }
+
     /// SIGKILL the whole group, then the child itself. Call it before the
     /// child is reaped. Returns a warning if the group could not be signalled.
     pub(super) fn stop(child: &mut Child) -> Option<String> {
@@ -525,6 +618,11 @@ mod group {
 
     pub(super) fn exited(child: &mut Child) -> std::io::Result<Option<bool>> {
         Ok(child.try_wait()?.map(|status| status.success()))
+    }
+
+    /// Without signals to ask with: kill `child` (Windows has no SIGTERM).
+    pub(super) fn terminate(child: &mut Child, _: &tokio::runtime::Runtime) {
+        let _ = child.kill();
     }
 
     pub(super) fn stop(child: &mut Child) -> Option<String> {
@@ -660,8 +758,9 @@ impl Session {
 /// What `run_bounded` stops when a run does not end well.
 #[derive(Clone, Copy, PartialEq)]
 enum Scope {
-    /// The process only. For cargo, which stops its own children and may
-    /// leave helpers (such as an sccache server) that must keep running.
+    /// The process only, asked with SIGTERM first (killed 3 s later if it
+    /// still runs; killed at once without SIGTERM), so it can stop its own children; helpers it
+    /// leaves (such as an sccache server) keep running. For cargo.
     Process,
     /// The process and everything it started: it runs in its own process
     /// group (on Unix), stopped as a whole. For the describe target.
@@ -726,8 +825,10 @@ fn run_bounded(
         // A successful exit: nothing to stop.
         (_, Ok(Some(true))) => {}
         (Scope::Process, Ok(Some(false))) => {}
+        // Timeout or interrupt: ask cargo to stop, so it can stop rustc and
+        // build scripts, then kill it if it is still running.
         (Scope::Process, _) => {
-            let _ = child.kill();
+            group::terminate(&mut child, runtime);
         }
         // Timeout, interrupt or failure: stop the group while the leader
         // is unreaped, so its id cannot belong to another group yet.
@@ -935,6 +1036,16 @@ mod tests {
         ] {
             assert!(parsed(bad).is_err(), "{bad:?}");
         }
+        // Options fox inspect passes to cargo itself cannot follow `--`.
+        for own in [
+            &["--", "--manifest-path", "x/Cargo.toml"][..],
+            &["--", "--offline", "--manifest-path=x/Cargo.toml"],
+            &["--", "--message-format", "short"],
+            &["--", "--message-format=json"],
+        ] {
+            let error = parsed(own).err().expect("refused").to_string();
+            assert!(error.contains("fox inspect <directory>"), "{error}");
+        }
     }
 
     #[test]
@@ -974,6 +1085,29 @@ mod tests {
             ("https://github.com/o/server", "server"),
         ] {
             assert_eq!(package_name(spec), name, "{spec}");
+        }
+    }
+
+    #[test]
+    fn package_globs_match_like_cargo() {
+        for (pattern, name, matches) in [
+            ("server", "server", true),
+            ("server", "servers", false),
+            ("svc-*", "svc-api", true),
+            ("svc-*", "svc-", true),
+            ("svc-*", "api", false),
+            ("*-api", "svc-api", true),
+            ("svc-?", "svc-a", true),
+            ("svc-?", "svc-ab", false),
+            ("svc-[ab]", "svc-b", true),
+            ("svc-[ab]", "svc-c", false),
+            ("svc-[a-c]x", "svc-bx", true),
+            ("svc-[!a-c]", "svc-d", true),
+            ("svc-[!a-c]", "svc-a", false),
+            ("a[", "a[", true),
+            ("*", "anything", true),
+        ] {
+            assert_eq!(glob_match(pattern, name), matches, "{pattern} {name}");
         }
     }
 

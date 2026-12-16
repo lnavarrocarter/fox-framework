@@ -119,6 +119,11 @@ fn invalid_arguments_fail_without_creating_a_project() {
         ("tokio", "tokio"),
         ("fox_framework", "fox_framework"),
         ("tracing-subscriber", "tracing_subscriber"),
+        ("std", "std"),
+        ("core", "core"),
+        ("alloc", "alloc"),
+        ("test", "test"),
+        ("proc-macro", "proc_macro"),
     ] {
         let project = temp.0.join(name);
         let output = cli(&["new", project.to_str().unwrap()]);
@@ -399,6 +404,8 @@ fn inspect_finds_the_describe_target_outside_default_members() {
         &["--offline", "-pserver"],
         &["--offline", "-p", "server@0.1.0"],
         &["--offline", "--package=server"],
+        &["--offline", "-p", "serv*"],
+        &["--offline", "-p", "s?rver"],
     ] {
         let mut all = vec!["--json", "--"];
         all.extend(args);
@@ -411,6 +418,12 @@ fn inspect_finds_the_describe_target_outside_default_members() {
         let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(description["format_version"], 1);
     }
+    let none = inspect_crate(&temp, &["--", "--offline", "-p", "svc-*"]);
+    let stderr = String::from_utf8(none.stderr).unwrap();
+    assert!(
+        stderr.contains("-p svc-* matched no package of this project; its packages: core, server"),
+        "{stderr}"
+    );
     let core = inspect_crate(&temp, &["--", "--offline", "-p", "core"]);
     let stderr = String::from_utf8(core.stderr).unwrap();
     assert!(
@@ -727,4 +740,45 @@ fn main() {
         !state.starts_with('Z'),
         "the build helper was stopped: {stat}"
     );
+}
+
+/// On a build timeout cargo gets SIGTERM first, so it can stop rustc and
+/// build scripts, and SIGKILL only if it does not exit.
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_asks_cargo_to_stop_before_killing_it() {
+    let temp = Temp::new();
+    plain_crate(&temp, "slow", &[("src/main.rs", SERVER_MAIN)]);
+    // A stand-in for cargo that records SIGTERM and exits on it.
+    let cargo = temp.0.join("fake-cargo.sh");
+    fs::write(
+        &cargo,
+        "#!/bin/sh\ntrap 'echo term > \"$FAKE_CARGO_LOG\"; exit 143' TERM\nwhile :; do sleep 0.1; done\n",
+    )
+    .unwrap();
+    let chmod = Command::new("chmod")
+        .arg("+x")
+        .arg(&cargo)
+        .status()
+        .unwrap();
+    assert!(chmod.success());
+    let log = temp.0.join("cargo.log");
+    let started = std::time::Instant::now();
+    let output = Command::new(env!("CARGO_BIN_EXE_fox"))
+        .arg("inspect")
+        .arg(&temp.0)
+        .args(["--build-timeout", "1", "--", "--example", "any"])
+        .env("CARGO", &cargo)
+        .env("FAKE_CARGO_LOG", &log)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("cargo build did not finish within 1 s"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap().trim(), "term");
+    // It exited on SIGTERM, before the 3 s grace period ran out.
+    assert!(started.elapsed() < std::time::Duration::from_secs(4));
 }

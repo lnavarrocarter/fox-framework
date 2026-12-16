@@ -80,12 +80,16 @@ nombre, porque los ejemplos nunca se instalan ni se despliegan.
   por defecto, como mucho 3600).
 - `--build-timeout <seconds>` acota `cargo build` (600 por defecto, como
   mucho 86400); un build más lento se detiene y el error nombra esta opción.
-- Los argumentos tras `--` van a `cargo build` sin cambios, por ejemplo
+- Los argumentos tras `--` van a `cargo build` sin modificar, por ejemplo
   `--offline`, `--release`, `--features ...` o `-p <package>` en un
-  workspace (`-p name`, `-pname`, `--package=name` y `name@version`
-  funcionan). Si no das `-p`, `fox inspect` añade `-p <package>` para el
-  paquete que encontró, así que se compila un paquete fuera de los
-  `default-members` de un workspace virtual.
+  workspace (`-p name`, `-pname`, `--package=name`, `name@version` y
+  patrones como `-p 'svc-*'` funcionan; un `-p` que no coincide con ningún
+  paquete es un error que lista los paquetes). Si no das `-p`,
+  `fox inspect` añade `-p <package>` para el paquete que encontró, así que
+  se compila un paquete fuera de los `default-members` de un workspace
+  virtual. Dos excepciones: `--manifest-path` y `--message-format` los
+  pone el propio `fox inspect` y se rechazan tras `--`; pasa el directorio
+  del proyecto como `fox inspect <directory>`.
 - `-- --example <name>` ejecuta otro ejemplo en lugar de `fox-describe`.
 - `--assume-opt-in -- --bin <name>` ejecuta un binario que imprime la
   descripción al arrancar sin argumentos. El riesgo: si en cambio sirve,
@@ -110,7 +114,9 @@ Todo fallo sale con estado 1 y explica qué hacer:
   el comando (Ctrl-C en Windows). `cargo metadata` y `cargo build` no se
   ponen en un grupo: ante un timeout o una de esas señales solo se detiene
   cargo, así que los procesos auxiliares que deja un build (un servidor
-  `sccache`, por ejemplo) siguen corriendo. Una
+  `sccache`, por ejemplo) siguen corriendo. Cargo recibe primero SIGTERM,
+  para que pueda detener rustc y los build scripts, y SIGKILL solo si
+  sigue corriendo 3 segundos después (en Windows se mata directamente). Una
   señal que `fox inspect` recibió ignorada al arrancar sigue ignorada, así
   que `nohup fox inspect` sobrevive al cierre de la terminal y un trabajo en
   segundo plano ignora Ctrl-C. Linux lo lee de `/proc/self/status`; otros

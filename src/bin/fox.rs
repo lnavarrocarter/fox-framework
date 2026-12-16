@@ -82,9 +82,9 @@ fn run() -> Result<(), Box<dyn Error>> {
     if !valid_name(name) {
         return Err("project name must start with a lowercase ASCII letter and contain only lowercase letters, digits, '-' or '_' (not a Rust keyword)".into());
     }
-    if let Some(dependency) = colliding_dependency(name) {
+    if let Some(reason) = crate_name_collision(name) {
         return Err(format!(
-            "project name {name:?} would be the crate `{}`, which the generated project already depends on as `{dependency}`; choose another name",
+            "project name {name:?} would be the crate `{}`, {reason}; choose another name",
             name.replace('-', "_")
         )
         .into());
@@ -227,13 +227,23 @@ const SCAFFOLD_DEPENDENCIES: [(&str, &str); 4] = [
     ),
 ];
 
-/// The generated dependency whose crate name equals the project's library
-/// crate name, which would not compile.
-fn colliding_dependency(name: &str) -> Option<&'static str> {
+/// Crates of the Rust distribution that every crate can name: a library
+/// called like one of them would not compile.
+const SYSROOT_CRATES: [&str; 5] = ["std", "core", "alloc", "test", "proc_macro"];
+
+/// Why the project's library crate name cannot be used, when it equals a
+/// sysroot crate or one of the generated dependencies.
+fn crate_name_collision(name: &str) -> Option<String> {
     let crate_name = |name: &str| name.replace('-', "_");
+    if SYSROOT_CRATES.contains(&crate_name(name).as_str()) {
+        return Some("which is part of the Rust distribution".into());
+    }
     std::iter::once("fox-framework")
         .chain(SCAFFOLD_DEPENDENCIES.map(|(dependency, _)| dependency))
         .find(|dependency| crate_name(dependency) == crate_name(name))
+        .map(|dependency| {
+            format!("which the generated project already depends on as `{dependency}`")
+        })
 }
 
 fn valid_name(name: &str) -> bool {
@@ -242,8 +252,7 @@ fn valid_name(name: &str) -> bool {
         "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
         "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true",
         "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final",
-        "gen", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield", "test",
-        "std", "core", "alloc",
+        "gen", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
     ];
     !keywords.contains(&name)
         && name

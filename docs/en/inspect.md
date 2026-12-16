@@ -79,12 +79,16 @@ because examples are never installed or deployed.
   at most 3600).
 - `--build-timeout <seconds>` bounds `cargo build` (default 600, at most
   86400); a slower build is stopped and the error names this option.
-- Arguments after `--` go to `cargo build` untouched, for example
+- Arguments after `--` go to `cargo build` unchanged, for example
   `--offline`, `--release`, `--features ...` or `-p <package>` in a
-  workspace (`-p name`, `-pname`, `--package=name` and `name@version` all
-  work). When you give no `-p`, `fox inspect` adds `-p <package>` for the
-  package it found, so a package outside a virtual workspace's
-  `default-members` is built.
+  workspace (`-p name`, `-pname`, `--package=name`, `name@version` and
+  globs such as `-p 'svc-*'` all work; a `-p` that matches no package is an
+  error that lists the packages). When you give no `-p`, `fox inspect`
+  adds `-p <package>` for the package it found, so a package outside a
+  virtual workspace's `default-members` is built. Two exceptions:
+  `--manifest-path` and `--message-format` are set by `fox inspect` itself
+  and refused after `--`; pass the project's directory as
+  `fox inspect <directory>` instead.
 - `-- --example <name>` runs another example instead of `fox-describe`.
 - `--assume-opt-in -- --bin <name>` runs a binary that prints the
   description when started without arguments. The risk: if it serves
@@ -107,7 +111,9 @@ Every failure exits with status 1 and explains what to do:
   group too, whenever it arrives during the command (Ctrl-C on Windows).
   `cargo metadata` and `cargo build` are not put in a group: on timeout or
   on one of those signals only cargo itself is stopped, so helpers a build
-  leaves running (an `sccache` server, for example) keep running. A signal `fox inspect`
+  leaves running (an `sccache` server, for example) keep running. Cargo
+  gets SIGTERM first, so it can stop rustc and build scripts, and SIGKILL
+  only if it is still running 3 seconds later (on Windows it is killed). A signal `fox inspect`
   started with ignored stays ignored, so `nohup fox inspect` survives a
   closed terminal and a background job ignores Ctrl-C. Linux reads that
   from `/proc/self/status`; other Unix systems offer no safe way to ask, so
