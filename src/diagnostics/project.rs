@@ -370,9 +370,22 @@ fn enclosing_manifests(project: &Project) -> Vec<(PathBuf, String, String)> {
     let Some(template) = project.templates.first() else {
         return Vec::new();
     };
-    let Ok(file) = fs::canonicalize(project.root.join(template)) else {
+    // The path as given, made absolute lexically: links are not resolved,
+    // so a linked template is found beside its manifest and read without
+    // following the link, as `fox site build` reads it.
+    let Ok(current) = std::env::current_dir() else {
         return Vec::new();
     };
+    let mut file = PathBuf::new();
+    for part in current.join(project.root.join(template)).components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                file.pop();
+            }
+            part => file.push(part),
+        }
+    }
     let mut found = Vec::new();
     for (level, directory) in file.ancestors().skip(1).enumerate() {
         let manifest = directory.join(MANIFEST);
@@ -418,28 +431,49 @@ fn enclosing_manifest(
         if result.templates.contains(&relative) {
             let template = project.templates[0].clone();
             let prefix = shown.strip_suffix(MANIFEST).unwrap_or_default();
-            let mut examined = result.compiled.contains(&relative);
-            for diagnostic in result.diagnostics {
-                // Keep the template's own diagnostics and everything not about
-                // another template: manifest, record, data and rule errors.
-                let file = match diagnostic.file.as_deref() {
-                    Some(file) if file == relative => {
-                        examined = true;
-                        template.clone()
+            // The template and every module it imports, transitively.
+            let mut closure = BTreeSet::from([relative.clone()]);
+            let mut pending = vec![relative.clone()];
+            while let Some(module) = pending.pop() {
+                for imported in result.imports.get(&module).into_iter().flatten() {
+                    if closure.insert(imported.clone()) {
+                        pending.push(imported.clone());
                     }
-                    Some(file) if result.templates.contains(file) => continue,
+                }
+            }
+            let mut examined = result.compiled.contains(&relative);
+            let mut manifest_errors = false;
+            for diagnostic in result.diagnostics {
+                // Everything except diagnostics about templates outside the
+                // closure: the template's and its imports' own, and manifest,
+                // record, data and rule errors.
+                let file = match diagnostic.file.as_deref() {
+                    Some(file) if file == relative => template.clone(),
+                    Some(file) if result.templates.contains(file) && !closure.contains(file) => {
+                        continue;
+                    }
                     Some(file) => format!("{prefix}{file}"),
                     None => shown.clone(),
                 };
+                if diagnostic.severity == super::Severity::Error {
+                    match diagnostic.file.as_deref() {
+                        Some(file) if closure.contains(file) => examined = true,
+                        Some(MANIFEST) | None => manifest_errors = true,
+                        _ => {}
+                    }
+                }
                 diagnostics.push(diagnostic.in_file(file));
             }
             if !examined {
+                let cause = if manifest_errors {
+                    format!("errors in `{shown}` stopped the check first")
+                } else {
+                    "the errors reported with it stopped the check first".to_owned()
+                };
                 diagnostics.push(
                     Diagnostic::new(
                         "FOX-P0009",
-                        format!(
-                            "`{template}` was not compiled: errors in `{shown}` stopped the check first"
-                        ),
+                        format!("`{template}` was not compiled: {cause}"),
                     )
                     .in_file(template.clone()),
                 );

@@ -136,9 +136,11 @@ What it checks today:
   helpers are registered in Rust code that `fox check` cannot see. Given a
   `.fox` path, `fox check` checks it through the nearest `fox.site.json` in
   its directory or above (up to the repository root, a directory with
-  `.git`, or the filesystem root) that references it. It reports that file's
-  diagnostics and every manifest-level one (schema, records, data, rules),
-  but not other templates'. If manifest errors stop the check before the
+  `.git`, or the filesystem root) that references it. The path is used as
+  given, without resolving links, so a linked template fails as it does in
+  `fox site build`. It reports the manifest's whole report except
+  diagnostics about templates the file does not import (directly or
+  through other modules). If manifest errors stop the check before the
   file is compiled, the file is an error (`FOX-P0009`).
 - Links are followed exactly as `fox site build` follows them. A linked
   directory inside the project is walked once, at its real path (the build
@@ -378,5 +380,5 @@ checker's identifier the code replaces.
 | `FOX-P0006` | `link_not_followed` | warning | Linked file not followed | A symbolic link to a file in the project is broken, points outside the project directory, or points into a directory `fox check` skips (hidden, `target`, `node_modules`), so `fox check` did not follow it. | Point the link inside the project, remove it, or run `fox check` on its target. |
 | `FOX-P0007` | `directory_link_not_followed` | error | Linked directory not checked | A symbolic link to a directory points outside the project directory or into a directory `fox check` skips (hidden, `target`, `node_modules`), so nothing behind it was checked; an unchecked directory is an error, never a pass. | Run `fox check` on the link's target, or replace the link with the directory. |
 | `FOX-P0008` | `non_utf8_name` | error | Path name is not UTF-8 | A file or directory name in the project is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built. | Rename the file or directory with a UTF-8 name. |
-| `FOX-P0009` | `template_not_compiled` | error | Template not compiled | The `.fox` file passed to `fox check` is referenced by its `fox.site.json`, but errors in that manifest (its schema or records) stopped the check before the template was compiled. | Fix the manifest errors reported with it, then run `fox check` on the template again. |
+| `FOX-P0009` | `template_not_compiled` | error | Template not compiled | The `.fox` file passed to `fox check` is referenced by its `fox.site.json`, but other errors reported with it (in the manifest's schema, records or data) stopped the check before the template was compiled. | Fix the errors reported with it, then run `fox check` on the template again. |
 <!-- fox:diagnostic-catalogue:end -->

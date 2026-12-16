@@ -1594,3 +1594,72 @@ fn broken_records() -> Temp {
         );
     temp
 }
+
+/// A small site in a repository, with `page.fox` as its only page template;
+/// `files` adds or replaces files under `site/`.
+fn single_site(templates: Value, files: &[(&str, &str)]) -> Temp {
+    let temp = Temp::new();
+    temp.write(".git/HEAD", "")
+        .write("site/page.json", r#"{"title":"Fox"}"#)
+        .write(
+            "site/fox.site.json",
+            serde_json::to_vec(&json!({
+                "format_version": 1, "data_type": "Page",
+                "records": {"Page": {"title": {"type": "string"}}},
+                "templates": templates,
+                "pages": [{"route": "/", "template": "page.fox", "data": "page.json"}],
+                "assets": [], "output": "dist"
+            }))
+            .unwrap(),
+        );
+    for (path, contents) in files {
+        temp.write(&format!("site/{path}"), contents);
+    }
+    temp
+}
+
+fn errors_in(report: &fox_framework::diagnostics::Report) -> Vec<(&str, Option<&str>)> {
+    report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| (d.code.as_str(), d.file.as_deref()))
+        .collect()
+}
+
+/// A linked template is looked up from the path as given, so the manifest
+/// beside the link checks it and the build's no-follow rule rejects it,
+/// exactly as when checking the whole site.
+#[cfg(unix)]
+#[test]
+fn a_linked_template_path_fails_as_in_directory_mode() {
+    let temp = single_site(json!({"page.fox": "link.fox"}), &[]);
+    temp.write("shared/real.fox", PAGE);
+    std::os::unix::fs::symlink("../shared/real.fox", temp.0.join("site/link.fox")).unwrap();
+    let site = check_project(temp.0.join("site")).unwrap();
+    assert_eq!(errors_in(&site), [("FOX-K0011", Some("link.fox"))]);
+    let single = check_project(temp.0.join("site/link.fox")).unwrap();
+    assert_eq!(errors_in(&single), [("FOX-K0011", Some("link.fox"))]);
+}
+
+/// A template that fails because a module it imports is broken shows that
+/// module's error, not a misleading "not compiled" error.
+#[test]
+fn a_template_shows_errors_in_the_modules_it_imports() {
+    let page = r#"Use::card = "card.fox";
+<!DOCTYPE html><html><head><title>x</title></head><body><fox:component name="card" props='{"text":"x"}'></fox:component></body></html>"#;
+    let temp = single_site(
+        json!({"page.fox": "page.fox", "card.fox": "card.fox", "other.fox": "other.fox"}),
+        &[
+            ("page.fox", page),
+            (
+                "card.fox",
+                "Fragment::flow;Input::text: string;<p>$txet</p>",
+            ),
+            ("other.fox", "Fragment::flow;<p>$gone</p>"),
+        ],
+    );
+    let report = check_project(temp.0.join("site/page.fox")).unwrap();
+    // card.fox is in page.fox's import closure; other.fox is not.
+    assert_eq!(errors_in(&report), [("FOX-T0063", Some("card.fox"))]);
+}

@@ -189,6 +189,13 @@ pub(super) fn check_module(
     compiler(engine, id, sources)?.visit(id, 0)
 }
 
+/// Ids module `source` imports, if its header parses.
+pub(super) fn imports(engine: &Engine, source: &str) -> Option<Vec<String>> {
+    let mut budget = Budget::new(engine.limits.clone(), Cancellation::default());
+    let header = header(source, &mut budget).ok()?;
+    Some(header.imports.into_values().collect())
+}
+
 fn compiler<'a>(
     engine: &'a Arc<Engine>,
     entry: &str,

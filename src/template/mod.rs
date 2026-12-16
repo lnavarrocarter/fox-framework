@@ -287,6 +287,12 @@ impl Engine {
         bundle::check_module(self, id, sources)
     }
 
+    /// Module ids `source` imports with `Use::`, if its header parses.
+    #[cfg_attr(not(feature = "site"), allow(dead_code))]
+    pub(crate) fn module_imports(&self, source: &str) -> Option<Vec<String>> {
+        bundle::imports(self, source)
+    }
+
     /// Compile and statically validate a complete `.fox` source document.
     pub fn compile(self: &Arc<Self>, source: &str) -> Result<CompiledTemplate, Diagnostic> {
         self.compile_with(source, Cancellation::default())

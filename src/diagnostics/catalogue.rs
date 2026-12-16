@@ -1676,8 +1676,8 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Error,
         [
             "Template not compiled",
-            "The `.fox` file passed to `fox check` is referenced by its `fox.site.json`, but errors in that manifest (its schema or records) stopped the check before the template was compiled.",
-            "Fix the manifest errors reported with it, then run `fox check` on the template again.",
+            "The `.fox` file passed to `fox check` is referenced by its `fox.site.json`, but other errors reported with it (in the manifest's schema, records or data) stopped the check before the template was compiled.",
+            "Fix the errors reported with it, then run `fox check` on the template again.",
         ],
     ),
 ];

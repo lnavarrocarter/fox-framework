@@ -1054,6 +1054,9 @@ pub struct SiteCheck {
     /// `templates`): a template the manifest names but that did not compile,
     /// because the manifest or its records failed first, is not here.
     pub compiled: BTreeSet<String>,
+    /// Paths each template or Markdown module imports directly, as resolved
+    /// in the pages that use it.
+    pub imports: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Check a site manifest without writing anything: parse `fox.site.json`,
@@ -1356,6 +1359,18 @@ impl Checker {
                 false
             }
         });
+        for (id, source) in &sources {
+            let (Some((path, _)), Some(targets)) = (files.get(id), engine.module_imports(source))
+            else {
+                continue;
+            };
+            let imported = self.out.imports.entry(path.clone()).or_default();
+            imported.extend(
+                targets
+                    .iter()
+                    .filter_map(|t| files.get(t).map(|f| f.0.clone())),
+            );
+        }
         let locate = |error: &crate::template::BundleDiagnostic| {
             let id = error.module.as_deref().unwrap_or_default();
             match files.get(id) {
