@@ -20,8 +20,9 @@
   and the build. On Unix the target runs in its own process group, stopped
   as a whole on timeout, failure, SIGINT, SIGTERM, SIGHUP or SIGQUIT (an
   inherited ignored signal stays ignored on Linux, so `nohup` works);
-  cargo is stopped alone (SIGTERM, then SIGKILL after 3 s), so build
-  helpers such as `sccache` survive.
+  cargo's group is stopped only on timeout or a signal (SIGTERM, then
+  SIGKILL after 3 s), so build helpers such as `sccache` survive normal
+  runs.
   `fox new` refuses names whose crate name is one of the generated
   dependencies (`tokio`, `serde-json`, …) or a sysroot crate (`std`,
   `core`, `alloc`, `test`, `proc-macro`).

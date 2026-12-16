@@ -742,18 +742,30 @@ fn main() {
     );
 }
 
-/// On a build timeout cargo gets SIGTERM first, so it can stop rustc and
-/// build scripts, and SIGKILL only if it does not exit.
+/// On a build timeout cargo's whole process group gets SIGTERM (cargo does
+/// not pass it on to rustc or build scripts), then SIGKILL after 3 s.
 #[cfg(target_os = "linux")]
 #[test]
-fn inspect_asks_cargo_to_stop_before_killing_it() {
+fn inspect_stops_cargo_and_everything_it_started_on_a_build_timeout() {
     let temp = Temp::new();
     plain_crate(&temp, "slow", &[("src/main.rs", SERVER_MAIN)]);
-    // A stand-in for cargo that records SIGTERM and exits on it.
+    // A stand-in for cargo that starts a child (as cargo starts rustc and
+    // build scripts), then runs until stopped. It records SIGTERM, and
+    // either exits on it or, when told to, ignores it.
     let cargo = temp.0.join("fake-cargo.sh");
     fs::write(
         &cargo,
-        "#!/bin/sh\ntrap 'echo term > \"$FAKE_CARGO_LOG\"; exit 143' TERM\nwhile :; do sleep 0.1; done\n",
+        r#"#!/bin/sh
+sleep 300 &
+echo $! > "$FAKE_CARGO_DIR/grandchild.pid"
+echo $$ > "$FAKE_CARGO_DIR/app.pid"
+if [ -n "$FAKE_CARGO_IGNORE_TERM" ]; then
+    trap 'echo term > "$FAKE_CARGO_DIR/cargo.log"' TERM
+    while :; do sleep 0.1; done
+fi
+trap 'echo term > "$FAKE_CARGO_DIR/cargo.log"; exit 143' TERM
+while :; do sleep 0.1; done
+"#,
     )
     .unwrap();
     let chmod = Command::new("chmod")
@@ -762,23 +774,91 @@ fn inspect_asks_cargo_to_stop_before_killing_it() {
         .status()
         .unwrap();
     assert!(chmod.success());
-    let log = temp.0.join("cargo.log");
-    let started = std::time::Instant::now();
+    for ignore_term in [false, true] {
+        for file in ["app.pid", "grandchild.pid", "cargo.log"] {
+            let _ = fs::remove_file(temp.0.join(file));
+        }
+        let started = std::time::Instant::now();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_fox"));
+        command
+            .arg("inspect")
+            .arg(&temp.0)
+            .args(["--build-timeout", "1", "--", "--example", "any"])
+            .env("CARGO", &cargo)
+            .env("FAKE_CARGO_DIR", &temp.0);
+        if ignore_term {
+            command.env("FAKE_CARGO_IGNORE_TERM", "1");
+        }
+        let output = command.output().unwrap();
+        let _reap = Reap(fs::read_to_string(temp.0.join("grandchild.pid")).ok());
+        let elapsed = started.elapsed();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains("cargo build did not finish within 1 s"),
+            "{stderr}"
+        );
+        assert_eq!(
+            fs::read_to_string(temp.0.join("cargo.log")).unwrap().trim(),
+            "term"
+        );
+        // The stand-in and its child are both gone.
+        assert_app_stopped(&temp);
+        if ignore_term {
+            // Killed once the 3 s grace period ran out.
+            assert!(elapsed >= std::time::Duration::from_secs(4), "{elapsed:?}");
+        } else {
+            // It exited on SIGTERM, before the grace period ran out.
+            assert!(elapsed < std::time::Duration::from_secs(4), "{elapsed:?}");
+        }
+    }
+}
+
+/// A member whose Cargo.toml is a symlink is still recognised as the
+/// package in the directory.
+#[cfg(unix)]
+#[test]
+fn inspect_finds_the_package_of_a_symlinked_manifest() {
+    let temp = Temp::new();
+    fs::write(
+        temp.0.join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\nmembers = [\"core\", \"server\"]\n",
+    )
+    .unwrap();
+    // Both members have a describe target: only the directory's package
+    // must be chosen.
+    for name in ["core", "server"] {
+        let directory = temp.0.join(name);
+        fs::create_dir_all(directory.join("src")).unwrap();
+        fs::create_dir_all(directory.join("examples")).unwrap();
+        fs::write(directory.join("src/main.rs"), SERVER_MAIN).unwrap();
+        fs::write(directory.join("examples/fox-describe.rs"), DESCRIBER).unwrap();
+        let manifest =
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n");
+        if name == "server" {
+            fs::create_dir_all(temp.0.join("manifests")).unwrap();
+            fs::write(temp.0.join("manifests/server.toml"), manifest).unwrap();
+            std::os::unix::fs::symlink(
+                temp.0.join("manifests/server.toml"),
+                directory.join("Cargo.toml"),
+            )
+            .unwrap();
+        } else {
+            fs::write(directory.join("Cargo.toml"), manifest).unwrap();
+        }
+    }
     let output = Command::new(env!("CARGO_BIN_EXE_fox"))
         .arg("inspect")
-        .arg(&temp.0)
-        .args(["--build-timeout", "1", "--", "--example", "any"])
-        .env("CARGO", &cargo)
-        .env("FAKE_CARGO_LOG", &log)
+        .arg(temp.0.join("server"))
+        .args(["--json", "--", "--offline"])
+        .env("CARGO", env!("CARGO"))
         .output()
         .unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains("cargo build did not finish within 1 s"),
-        "{stderr}"
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(fs::read_to_string(&log).unwrap().trim(), "term");
-    // It exited on SIGTERM, before the 3 s grace period ran out.
-    assert!(started.elapsed() < std::time::Duration::from_secs(4));
+    let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(description["format_version"], 1);
 }

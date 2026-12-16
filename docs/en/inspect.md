@@ -109,11 +109,14 @@ Every failure exits with status 1 and explains what to do:
   successful exit, what it started is left alone. SIGINT (Ctrl-C),
   SIGTERM, SIGHUP (terminal closed) or SIGQUIT on `fox inspect` stops that
   group too, whenever it arrives during the command (Ctrl-C on Windows).
-  `cargo metadata` and `cargo build` are not put in a group: on timeout or
-  on one of those signals only cargo itself is stopped, so helpers a build
-  leaves running (an `sccache` server, for example) keep running. Cargo
-  gets SIGTERM first, so it can stop rustc and build scripts, and SIGKILL
-  only if it is still running 3 seconds later (on Windows it is killed). A signal `fox inspect`
+  `cargo metadata` and `cargo build` also run in their own process group,
+  but it is stopped only on timeout or on one of those signals: SIGTERM to
+  the whole group (cargo does not pass SIGTERM on to rustc or build
+  scripts), then SIGKILL 3 seconds later (on Windows cargo is killed). When
+  cargo exits by itself nothing is stopped, so helpers a build leaves
+  running (an `sccache` server, for example) keep running; after a timeout
+  or a signal they are stopped too, and `sccache` starts again on
+  demand. A signal `fox inspect`
   started with ignored stays ignored, so `nohup fox inspect` survives a
   closed terminal and a background job ignores Ctrl-C. Linux reads that
   from `/proc/self/status`; other Unix systems offer no safe way to ask, so
