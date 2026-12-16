@@ -133,13 +133,21 @@ What it checks today:
   imports are compiled on their own, with the manifest's types.
 - Every `.fox` file: compiled if a manifest references it. Otherwise it is
   listed as not checked (`FOX-P0001`, a note) because its data type and
-  helpers are registered in Rust code that `fox check` cannot see.
-- Symbolic links that resolve inside the project are followed, each real
-  directory once, so link loops end; links into `node_modules`, `target` or
-  a hidden directory are skipped like those directories. A broken link, or one that leaves the
-  project, is reported: an error for a `fox.site.json` (`FOX-P0005`), a
-  warning otherwise (`FOX-P0006`). A walk cut short by the size limits
-  (`FOX-P0004`) is an error: unchecked files never pass.
+  helpers are registered in Rust code that `fox check` cannot see. Given a
+  `.fox` path, `fox check` checks it through the nearest `fox.site.json` in
+  its directory or above (up to the current directory or the repository
+  root) that references it, and reports only that file's diagnostics.
+- Links are followed exactly as `fox site build` follows them. A linked
+  directory inside the project is walked once, at its real path (the build
+  opens a manifest's directory through links), so link loops end; links into
+  `node_modules`, `target` or a hidden directory are skipped like those
+  directories. Inside a site the build opens files without following links,
+  so a linked template or data file is an error in both. Errors: a
+  `fox.site.json` that is a link (`FOX-P0005`; the build refuses it), a
+  directory link that leaves the project (`FOX-P0007`), a name that is not
+  UTF-8 (`FOX-P0008`) and a walk cut short by the size limits (`FOX-P0004`).
+  A broken file link, or one that leaves the project, is a warning
+  (`FOX-P0006`). Unchecked files never pass.
 
 What it does not check yet:
 
@@ -363,6 +371,8 @@ checker's identifier the code replaces.
 | `FOX-P0002` | `site_feature_missing` | error | Site manifest not checked | This `fox` (or library) build has no `site` feature, so `fox.site.json` and its templates were not checked. An unchecked manifest is an error, never a pass. | Install the CLI with the `site` feature, `cargo install --path . --locked --features site` from a Fox checkout, then run `fox check` again. |
 | `FOX-P0003` | `unreadable_path` | error | Project path cannot be read | `fox check` could not read a file or directory in the project. | Check the path's permissions, or remove the broken entry. |
 | `FOX-P0004` | `walk_limit` | error | Project too large to check completely | `fox check` stops after 10,000 entries or 32 directory levels; files beyond that were not checked, so the run is an error, never a pass. | Run `fox check` on a subdirectory. |
-| `FOX-P0005` | `manifest_link_not_followed` | error | Linked site manifest not checked | A `fox.site.json` in the project is a symbolic link that is broken or points outside the project directory, so it was not checked. | Point the link at a manifest inside the project, or run `fox check` on the directory that holds the manifest. |
-| `FOX-P0006` | `link_not_followed` | warning | Linked path not followed | A symbolic link in the project is broken or points outside the project directory, so `fox check` did not follow it; anything behind it was not checked. | Point the link inside the project, remove it, or run `fox check` on its target. |
+| `FOX-P0005` | `manifest_link_not_followed` | error | Linked site manifest not checked | A `fox.site.json` in the project is a symbolic link. `fox site build` opens manifests without following links and refuses it, so `fox check` does not check it through the link either. | Replace the link with the manifest file, or run `fox check` on the directory that holds the real manifest. |
+| `FOX-P0006` | `link_not_followed` | warning | Linked file not followed | A symbolic link to a file in the project is broken or points outside the project directory, so `fox check` did not follow it. | Point the link inside the project, remove it, or run `fox check` on its target. |
+| `FOX-P0007` | `directory_link_not_followed` | error | Linked directory not checked | A symbolic link to a directory points outside the project directory, so nothing behind it was checked; an unchecked directory is an error, never a pass. | Run `fox check` on the link's target, or replace the link with the directory. |
+| `FOX-P0008` | `non_utf8_name` | error | Path name is not UTF-8 | A file or directory name in the project is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built. | Rename the file or directory with a UTF-8 name. |
 <!-- fox:diagnostic-catalogue:end -->

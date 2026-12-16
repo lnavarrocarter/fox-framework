@@ -831,6 +831,26 @@ fn project_cases() -> Vec<Case> {
         std::os::unix::fs::symlink("/nonexistent-fox-dir", links.0.join("gone")).unwrap();
         cases.push(("FOX-P0005", None, first(&links, "FOX-P0005")));
         cases.push(("FOX-P0006", None, first(&links, "FOX-P0006")));
+        let outside = Temp::new();
+        let away = Temp::new();
+        std::os::unix::fs::symlink(&away.0, outside.0.join("away")).unwrap();
+        cases.push(("FOX-P0007", None, first(&outside, "FOX-P0007")));
+        let named = Temp::new();
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::OsStr::from_bytes(b"bad-\xff.fox");
+        if fs::write(named.0.join(name), "<p>x</p>").is_ok() {
+            cases.push(("FOX-P0008", None, first(&named, "FOX-P0008")));
+        } else {
+            // Some file systems refuse non-UTF-8 names outright.
+            cases.push((
+                "FOX-P0008",
+                None,
+                Some(Diagnostic::new(
+                    "FOX-P0008",
+                    "skipped: no non-UTF-8 names here",
+                )),
+            ));
+        }
     }
     // Root can read a mode-000 directory; the case only applies otherwise.
     if fs::read_dir(&locked).is_err() {
@@ -1159,9 +1179,14 @@ fn symlinks_inside_the_project_are_followed_and_others_reported() {
             ("FOX-P0005", Severity::Error, "broken/fox.site.json"),
             ("FOX-P0005", Severity::Error, "ext/fox.site.json"),
             ("FOX-P0006", Severity::Warning, "external.json"),
+            // `fox site build` refuses a linked manifest even inside the
+            // project, so the check does not check it through the link.
+            ("FOX-P0005", Severity::Error, "linked/fox.site.json"),
             ("FOX-K0002", Severity::Error, "real/fox.site.json"),
             ("FOX-K0002", Severity::Error, "shared/fox.site.json"),
-            ("FOX-P0006", Severity::Warning, "views"),
+            // Whatever is behind a directory link that leaves the project is
+            // unchecked: an error.
+            ("FOX-P0007", Severity::Error, "views"),
         ],
         "{:?}",
         report.diagnostics
@@ -1358,7 +1383,115 @@ fn links_into_skipped_directories_are_not_followed() {
     )
     .unwrap();
     let report = check_project(root).unwrap();
-    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    // Nothing behind the links is walked; the linked manifest itself is an
+    // error because `fox site build` refuses it.
+    let found: Vec<_> = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.as_str(), d.file.as_deref()))
+        .collect();
+    assert_eq!(found, [("FOX-P0005", Some("site/fox.site.json"))]);
     let project = fox_framework::diagnostics::Project::discover(root).unwrap();
     assert!(project.manifests().is_empty() && project.templates().is_empty());
+}
+
+/// A `.fox` path is checked through the nearest enclosing manifest that
+/// references it, reporting only that file's diagnostics; without one it is
+/// not checked (`FOX-P0001`). The search stops at a repository root.
+#[test]
+fn a_template_path_is_checked_through_its_manifest() {
+    let temp = Temp::new();
+    temp.write("outer/fox.site.json", "{")
+        .write("outer/repo/.git/HEAD", "")
+        .write("outer/repo/loose.fox", "<p>$nope</p>")
+        .write("outer/repo/site/page.fox", "<main><p>$nope</p></main>")
+        .write(
+            "outer/repo/site/parts/card.fox",
+            "<main><p>$gone</p></main>",
+        )
+        .write("outer/repo/site/page.json", r#"{"title":"Fox"}"#)
+        .write("outer/repo/site/about.json", r#"{"title":"Fox","extra":1}"#)
+        .write(
+            "outer/repo/site/fox.site.json",
+            serde_json::to_vec(&json!({
+                "format_version": 1, "data_type": "Page",
+                "records": {"Page": {"title": {"type": "string"}}},
+                "templates": {"page.fox": "page.fox", "parts/card.fox": "parts/card.fox"},
+                "pages": [
+                    {"route": "/", "template": "page.fox", "data": "page.json"},
+                    {"route": "/about/", "template": "page.fox", "data": "about.json"}
+                ],
+                "assets": [], "output": "dist"
+            }))
+            .unwrap(),
+        );
+    let repo = temp.0.join("outer/repo");
+    let summary = |path: &str| {
+        let report = check_project(repo.join(path)).unwrap();
+        let found: Vec<(String, Option<String>)> = report
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.clone(), d.file.clone()))
+            .collect();
+        (report.has_errors(), found)
+    };
+    let own = |code: &str, file: &str| (code.to_owned(), Some(file.to_owned()));
+    // Only page.fox's own diagnostic: not about.json's data error.
+    assert_eq!(
+        summary("site/page.fox"),
+        (true, vec![own("FOX-T0063", "page.fox")])
+    );
+    assert_eq!(
+        summary("site/parts/card.fox"),
+        (true, vec![own("FOX-T0063", "card.fox")])
+    );
+    // outer/fox.site.json lies above the repository root: not used.
+    assert_eq!(
+        summary("loose.fox"),
+        (false, vec![own("FOX-P0001", "loose.fox")])
+    );
+}
+
+/// `fox check` follows links exactly as `fox site build` does: a manifest's
+/// directory is opened through links, so a linked site directory builds and
+/// checks clean; files inside a site are opened without following links, so
+/// a linked template fails both.
+#[cfg(unix)]
+#[test]
+fn links_are_followed_exactly_as_the_build_follows_them() {
+    use std::os::unix::fs::symlink;
+    let manifest = serde_json::to_vec(&json!({
+        "format_version": 1, "data_type": "Page",
+        "records": {"Page": {"title": {"type": "string"}}},
+        "templates": {"page.fox": "page.fox"},
+        "pages": [{"route": "/", "template": "page.fox", "data": "page.json"}],
+        "assets": [], "output": "dist"
+    }))
+    .unwrap();
+    let temp = Temp::new();
+    temp.write("real/page.fox", PAGE)
+        .write("real/page.json", r#"{"title":"Fox"}"#)
+        .write("real/fox.site.json", &manifest)
+        .write("shared/page.fox", PAGE)
+        .write("other/page.json", r#"{"title":"Fox"}"#)
+        .write("other/fox.site.json", &manifest);
+    let root = &temp.0;
+    symlink("real", root.join("alias")).unwrap();
+    symlink("../shared/page.fox", root.join("other/page.fox")).unwrap();
+
+    assert!(site::render(root.join("alias/fox.site.json")).is_ok());
+    assert!(site::render(root.join("other/fox.site.json")).is_err());
+    let report = check_project(root).unwrap();
+    let found: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| (d.code.as_str(), d.file.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [("FOX-K0011", Some("other/page.fox"))],
+        "{:?}",
+        report.diagnostics
+    );
 }

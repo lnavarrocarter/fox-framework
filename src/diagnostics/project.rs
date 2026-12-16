@@ -24,6 +24,9 @@ pub struct Project {
     manifests: Vec<String>,
     templates: Vec<String>,
     diagnostics: Vec<Diagnostic>,
+    /// Discovered from one `.fox` file: check it through the nearest
+    /// enclosing `fox.site.json` that references it.
+    single: bool,
 }
 
 impl Project {
@@ -38,6 +41,7 @@ impl Project {
             manifests: Vec::new(),
             templates: Vec::new(),
             diagnostics: Vec::new(),
+            single: false,
         };
         if metadata.is_file() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -50,6 +54,7 @@ impl Project {
                 project.manifests.push(name.into());
             } else if name.ends_with(".fox") {
                 project.templates.push(name.into());
+                project.single = true;
             } else {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -96,6 +101,18 @@ impl Project {
                 return;
             }
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                // Manifests name files in UTF-8, so nothing here can be
+                // checked or built; report it with a lossy name.
+                let shown = display(&relative.join(entry.file_name()));
+                if !shown.rsplit('/').next().is_some_and(|n| n.starts_with('.')) {
+                    self.diagnostics.push(
+                        Diagnostic::new(
+                            "FOX-P0008",
+                            format!("`{shown}` was not checked: its name is not UTF-8"),
+                        )
+                        .in_file(shown),
+                    );
+                }
                 continue;
             };
             if skipped(&name) {
@@ -141,9 +158,27 @@ impl Project {
     }
 
     /// Follow a symbolic link that resolves inside the project, under its
-    /// real path; report one that is broken or leaves the project.
+    /// real path; report one that is broken or leaves the project, and every
+    /// linked `fox.site.json`, which `fox site build` refuses.
     fn link(&mut self, relative: &Path, name: &str, depth: usize, walk: &mut Walk) {
         let target = fs::canonicalize(self.root.join(relative));
+        if name == MANIFEST {
+            // The build opens a manifest without following links, so the
+            // check must not pass one through a link either.
+            let shown = display(relative);
+            let why = match &target {
+                Ok(target) => format!("it is a link to `{}`", target.display()),
+                Err(error) => format!("it is a broken link: {error}"),
+            };
+            self.diagnostics.push(
+                Diagnostic::new(
+                    "FOX-P0005",
+                    format!("`{shown}` was not checked: {why}, and `fox site build` refuses links"),
+                )
+                .in_file(shown),
+            );
+            return;
+        }
         let inside = target.as_ref().ok().and_then(|target| {
             let rest = target.strip_prefix(&walk.real).ok()?;
             Some((rest.to_path_buf(), fs::metadata(target).ok()?))
@@ -155,26 +190,28 @@ impl Project {
                 if rest
                     .components()
                     .any(|part| part.as_os_str().to_str().is_none_or(skipped)) => {}
+            // A linked directory is walked at its real path, as
+            // `fox site build dir/fox.site.json` opens a manifest's
+            // directory through links. Inside a site, the build opens files
+            // and subdirectories without following links; `site::check`
+            // reads them the same way and reports those.
             Some((rest, metadata)) if metadata.is_dir() => self.directory(&rest, depth, walk),
-            // Classified by the link's name. A manifest is checked at its
-            // real path (its relative paths resolve from there); a template
-            // keeps the link's path, the one a manifest beside it names.
-            Some((rest, metadata)) if metadata.is_file() && name == MANIFEST => {
-                self.file(&rest, name);
-            }
+            // A linked template keeps the link's path, the one a manifest
+            // beside it names.
             Some((_, metadata)) if metadata.is_file() => self.file(relative, name),
             Some(_) => {}
             None => {
                 let shown = display(relative);
+                // Whatever is behind a directory link that leaves the project
+                // goes unchecked: an error. A file link is only a warning.
+                let directory = target
+                    .as_ref()
+                    .is_ok_and(|target| fs::metadata(target).is_ok_and(|m| m.is_dir()));
                 let why = match target {
                     Ok(target) => format!("points outside the project, to `{}`", target.display()),
                     Err(error) => format!("is broken: {error}"),
                 };
-                let code = if name == MANIFEST {
-                    "FOX-P0005"
-                } else {
-                    "FOX-P0006"
-                };
+                let code = if directory { "FOX-P0007" } else { "FOX-P0006" };
                 self.diagnostics.push(
                     Diagnostic::new(code, format!("`{shown}` was not followed: the link {why}"))
                         .in_file(shown),
@@ -273,7 +310,10 @@ pub fn check_project_with(path: impl AsRef<Path>, extra: &[&dyn Check]) -> io::R
     let project = Project::discover(path)?;
     let mut diagnostics = project.diagnostics.clone();
     let mut checks = Vec::new();
-    let covered = site_manifests(&project, &mut diagnostics, &mut checks);
+    let mut covered = site_manifests(&project, &mut diagnostics, &mut checks);
+    if project.single {
+        covered.extend(enclosing_manifest(&project, &mut diagnostics, &mut checks));
+    }
     let mut unchecked = 0;
     for template in &project.templates {
         if !covered.contains(template) {
@@ -301,6 +341,101 @@ pub fn check_project_with(path: impl AsRef<Path>, extra: &[&dyn Check]) -> io::R
         });
     }
     Ok(Report::new(checks, diagnostics))
+}
+
+/// `fox.site.json` files in the template's directory and its ancestors,
+/// nearest first, as (path, path relative to the project root, template
+/// path relative to the manifest's directory). The search stops at the
+/// current directory or a repository root (a directory with `.git`).
+fn enclosing_manifests(project: &Project) -> Vec<(PathBuf, String, String)> {
+    let Some(template) = project.templates.first() else {
+        return Vec::new();
+    };
+    let Ok(file) = fs::canonicalize(project.root.join(template)) else {
+        return Vec::new();
+    };
+    let current = std::env::current_dir().and_then(fs::canonicalize).ok();
+    let mut found = Vec::new();
+    for (level, directory) in file.ancestors().skip(1).enumerate() {
+        let manifest = directory.join(MANIFEST);
+        if manifest.exists() {
+            let shown = format!("{}{MANIFEST}", "../".repeat(level));
+            let relative = file
+                .strip_prefix(directory)
+                .map(display)
+                .unwrap_or_default();
+            found.push((manifest, shown, relative));
+        }
+        if current.as_deref() == Some(directory) || directory.join(".git").exists() {
+            break;
+        }
+    }
+    found
+}
+
+/// Check a single `.fox` file through the nearest enclosing manifest that
+/// references it, reporting only that file's diagnostics. A manifest that
+/// cannot be read well enough to tell fails the run with its own errors.
+#[cfg(feature = "site")]
+fn enclosing_manifest(
+    project: &Project,
+    diagnostics: &mut Vec<Diagnostic>,
+    checks: &mut Vec<CheckRun>,
+) -> BTreeSet<String> {
+    let mut files = 0;
+    let mut covered = BTreeSet::new();
+    for (manifest, shown, relative) in enclosing_manifests(project) {
+        let result = crate::site::check(&manifest);
+        files += result.files;
+        if !result.templates_known {
+            diagnostics.extend(
+                result
+                    .diagnostics
+                    .into_iter()
+                    .map(|d| d.in_file(shown.clone())),
+            );
+            covered.extend(project.templates.iter().cloned());
+            break;
+        }
+        if result.templates.contains(&relative) {
+            let template = project.templates[0].clone();
+            diagnostics.extend(
+                result
+                    .diagnostics
+                    .into_iter()
+                    .filter(|d| d.file.as_deref() == Some(relative.as_str()))
+                    .map(|d| d.in_file(template.clone())),
+            );
+            covered.insert(template);
+            break;
+        }
+    }
+    checks.push(CheckRun {
+        name: "site-manifests".into(),
+        files,
+    });
+    covered
+}
+
+/// Without the `site` feature an enclosing manifest cannot be checked: it
+/// is an error (`FOX-P0002`), never a pass.
+#[cfg(not(feature = "site"))]
+fn enclosing_manifest(
+    project: &Project,
+    diagnostics: &mut Vec<Diagnostic>,
+    _checks: &mut Vec<CheckRun>,
+) -> BTreeSet<String> {
+    let Some((_, shown, _)) = enclosing_manifests(project).into_iter().next() else {
+        return BTreeSet::new();
+    };
+    diagnostics.push(
+        Diagnostic::new(
+            "FOX-P0002",
+            format!("`{shown}` was not checked: this build has no `site` feature"),
+        )
+        .in_file(shown),
+    );
+    project.templates.iter().cloned().collect()
 }
 
 #[cfg(feature = "site")]

@@ -1632,8 +1632,8 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Error,
         [
             "Linked site manifest not checked",
-            "A `fox.site.json` in the project is a symbolic link that is broken or points outside the project directory, so it was not checked.",
-            "Point the link at a manifest inside the project, or run `fox check` on the directory that holds the manifest.",
+            "A `fox.site.json` in the project is a symbolic link. `fox site build` opens manifests without following links and refuses it, so `fox check` does not check it through the link either.",
+            "Replace the link with the manifest file, or run `fox check` on the directory that holds the real manifest.",
         ],
     ),
     entry(
@@ -1642,9 +1642,31 @@ static CATALOGUE: &[CodeInfo] = &[
         "link_not_followed",
         Severity::Warning,
         [
-            "Linked path not followed",
-            "A symbolic link in the project is broken or points outside the project directory, so `fox check` did not follow it; anything behind it was not checked.",
+            "Linked file not followed",
+            "A symbolic link to a file in the project is broken or points outside the project directory, so `fox check` did not follow it.",
             "Point the link inside the project, remove it, or run `fox check` on its target.",
+        ],
+    ),
+    entry(
+        "FOX-P0007",
+        Source::Project,
+        "directory_link_not_followed",
+        Severity::Error,
+        [
+            "Linked directory not checked",
+            "A symbolic link to a directory points outside the project directory, so nothing behind it was checked; an unchecked directory is an error, never a pass.",
+            "Run `fox check` on the link's target, or replace the link with the directory.",
+        ],
+    ),
+    entry(
+        "FOX-P0008",
+        Source::Project,
+        "non_utf8_name",
+        Severity::Error,
+        [
+            "Path name is not UTF-8",
+            "A file or directory name in the project is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built.",
+            "Rename the file or directory with a UTF-8 name.",
         ],
     ),
 ];

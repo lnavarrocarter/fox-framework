@@ -45,4 +45,20 @@ fn a_site_manifest_without_the_site_feature_fails_with_the_install_command() {
     let stdout = String::from_utf8(text.stdout).unwrap();
     assert!(stdout.contains("error[FOX-P0002]"), "{stdout}");
     assert!(stdout.contains("--features site"), "{stdout}");
+
+    // A template path whose enclosing manifest cannot be checked fails too.
+    let page = Command::new(env!("CARGO_BIN_EXE_fox"))
+        .args(["check", "--json"])
+        .arg(clean.join("page.fox"))
+        .output()
+        .unwrap();
+    assert_eq!(page.status.code(), Some(1), "{page:?}");
+    let report: Value = serde_json::from_slice(&page.stdout).unwrap();
+    let codes: Vec<_> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["FOX-P0002"]);
 }

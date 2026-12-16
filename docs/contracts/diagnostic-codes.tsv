@@ -163,3 +163,5 @@ FOX-P0004	Project	walk_limit
 FOX-P0005	Project	manifest_link_not_followed
 FOX-P0006	Project	link_not_followed
 FOX-K0023	Contract	rules_not_checked
+FOX-P0007	Project	directory_link_not_followed
+FOX-P0008	Project	non_utf8_name
