@@ -132,10 +132,16 @@ fn position(source: &str, offset: usize) -> (usize, usize) {
     while !source.is_char_boundary(offset) {
         offset -= 1;
     }
-    let before = &source[..offset];
-    let line = before.matches('\n').count() + 1;
-    let line_start = before.rfind('\n').map_or(0, |index| index + 1);
-    (line, before[line_start..].chars().count() + 1)
+    // A line ends at LF, CRLF or a lone CR, as editors and HTML parsers count.
+    let bytes = source.as_bytes();
+    let (mut line, mut line_start) = (1, 0);
+    for (index, byte) in bytes[..offset].iter().enumerate() {
+        if *byte == b'\n' || (*byte == b'\r' && bytes.get(index + 1) != Some(&b'\n')) {
+            line += 1;
+            line_start = index + 1;
+        }
+    }
+    (line, source[line_start..offset].chars().count() + 1)
 }
 
 /// One diagnostic in the versioned JSON format.
@@ -356,5 +362,8 @@ mod tests {
         assert_eq!(Span::from_bytes(source, 5, 99).end_line, 3);
         assert_eq!(Span::from_bytes(source, 5, 99).end_column, 3);
         assert_eq!(Span::point(0, 0), Span::point(1, 1));
+        // CRLF is one break and a lone CR is a break.
+        let span = Span::from_bytes("a\r\nb\rc", 5, 6);
+        assert_eq!((span.line, span.column), (3, 1));
     }
 }

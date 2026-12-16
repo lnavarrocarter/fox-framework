@@ -5,7 +5,7 @@
 
 use fox_framework::{
     ConfigError, FoxFactory, Method, ServerConfig,
-    diagnostics::{Diagnostic, Status, catalogue, check_project, lookup},
+    diagnostics::{Diagnostic, Severity, Status, catalogue, check_project, lookup},
     health::{self, HealthConfig},
     observe::Observability,
     render::HttpRenderer,
@@ -310,6 +310,11 @@ const PAGE: &str = r#"Input::title: string = () => data.title;
 
 /// A valid site; `change` edits its manifest before `site::check` runs.
 fn site_case(change: impl FnOnce(&mut Value, &Temp)) -> Option<Diagnostic> {
+    site_all(change).into_iter().next()
+}
+
+/// Every diagnostic `site::check` reports for a valid site changed by `change`.
+fn site_all(change: impl FnOnce(&mut Value, &Temp)) -> Vec<Diagnostic> {
     let temp = Temp::new();
     temp.write("page.fox", PAGE)
         .write("page.json", r#"{"title":"Fox"}"#)
@@ -329,10 +334,7 @@ fn site_case(change: impl FnOnce(&mut Value, &Temp)) -> Option<Diagnostic> {
             serde_json::to_vec_pretty(&manifest).unwrap(),
         );
     }
-    site::check(temp.0.join("fox.site.json"))
-        .diagnostics
-        .into_iter()
-        .next()
+    site::check(temp.0.join("fox.site.json")).diagnostics
 }
 
 fn component(child: &str, props: &str) -> Option<Diagnostic> {
@@ -457,7 +459,7 @@ fn template_cases() -> Vec<Case> {
         ("FOX-T0063", Some((2, 4)), compile("Input::title: string = () => data.title;\n<p>$titel</p>")),
         ("FOX-T0064", Some((1, 1)), compile("<p>{{title}}</p>")),
         ("FOX-T0065", Some((1, 1)), compile("<action>x</action>")),
-        ("FOX-T0066", Some((1, 1)), compile("<p>x</p><script>x</script>")),
+        ("FOX-T0066", Some((1, 9)), compile("<p>x</p><script>x</script>")),
         ("FOX-T0067", Some((1, 24)), compile("Input::t: string = \"a\";<p onclick=\"$t\">x</p>")),
         ("FOX-T0068", Some((1, 1)), compile("<p>fox-internal-slot-1</p>")),
         ("FOX-T0069", Some((1, 16)), component("Fragment::flow;<html><body><p>x</p></body></html>", "{}")),
@@ -914,6 +916,49 @@ fn preempted_by_static_analysis() {
     }
 }
 
+/// HTML rejections point at the line where the offending tag starts, and
+/// line breaks are LF, CRLF or a lone CR, as the HTML tokenizer counts them.
+#[test]
+fn html_rejections_report_the_tag_start_line() {
+    for (source, code, position) in [
+        (
+            "Input::x: string = \"a\";<video\n onclick=\"$x\"\n></video>",
+            "FOX-T0067",
+            (1, 24),
+        ),
+        (
+            "<p>a</p>\n<script\n type=\"x\"\n>x</script>",
+            "FOX-T0066",
+            (2, 1),
+        ),
+        (
+            "<p>a</p>\r<p>b</p>\r<script>x</script>",
+            "FOX-T0066",
+            (3, 1),
+        ),
+        (
+            "<p>a</p>\r\n<p>b</p>\r\n<script>x</script>",
+            "FOX-T0066",
+            (3, 1),
+        ),
+        (
+            "<p>a</p>\r<p>b</p>\n<SCRIPT\r>x</script>",
+            "FOX-T0066",
+            (3, 1),
+        ),
+    ] {
+        let diagnostic = compile(source).expect("rejected");
+        assert_eq!(diagnostic.code, code, "{source:?}");
+        let span = diagnostic.span.expect("span");
+        assert_eq!(
+            (span.line, span.column),
+            position,
+            "{source:?}: {}",
+            diagnostic.message
+        );
+    }
+}
+
 #[test]
 fn json_errors_point_at_the_broken_position() {
     let temp = Temp::new();
@@ -925,4 +970,105 @@ fn json_errors_point_at_the_broken_position() {
     assert_eq!(diagnostic.code, "FOX-K0002");
     assert_eq!(diagnostic.file.as_deref(), Some("fox.site.json"));
     assert_eq!(diagnostic.span.map(|s| (s.line, s.column)), Some((4, 3)));
+}
+
+/// The check reads inputs under the manifest's own `limits`, as the build
+/// does: a page input larger than the default ceiling passes when the
+/// manifest allows it, and fails when it does not.
+#[test]
+fn manifest_limits_apply_to_every_input() {
+    let padded = |temp: &Temp| {
+        let mut data = br#"{"title":"Fox"}"#.to_vec();
+        data.resize(33 * 1024 * 1024, b' ');
+        temp.write("page.json", data);
+    };
+    let allowed = site_all(|manifest, temp| {
+        padded(temp);
+        manifest["limits"] = json!({"input_bytes": 64 * 1024 * 1024});
+    });
+    assert!(allowed.is_empty(), "{allowed:?}");
+    let refused = site_all(|_, temp| padded(temp));
+    assert_eq!(refused.first().map(|d| d.code.as_str()), Some("FOX-K0014"));
+}
+
+/// A manifest with several bad records reports every one of them.
+#[test]
+fn every_bad_record_is_reported() {
+    let found = site_all(|manifest, _| {
+        manifest["records"]["Page"]["title"] = json!({"type": "string["});
+        manifest["records"]["Other"] = json!({"count": {"type": "[]"}});
+        manifest["records"]["Third"] = json!({"name": {"type": "string"}});
+    });
+    let messages: Vec<_> = found.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(found.len(), 2, "{messages:?}");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("record `Page`, field `title`"))
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.contains("record `Other`, field `count`"))
+    );
+}
+
+/// Templates a manifest names are never reported as unreferenced
+/// (`FOX-P0001`), even when the manifest or its records are broken: page
+/// modules count, a schema error still names its templates, and a manifest
+/// that is not JSON covers every template under its directory.
+#[test]
+fn broken_manifests_do_not_report_their_templates_as_unreferenced() {
+    let temp = Temp::new();
+    temp.write("site/page.fox", PAGE)
+        .write("site/part.fox", "<p>part</p>")
+        .write("site/page.json", r#"{"title":"Fox"}"#)
+        .write(
+            "site/fox.site.json",
+            serde_json::to_vec(&json!({
+                "format_version": 1, "data_type": "Page",
+                "records": {"Page": {"title": {"type": "strin"}}},
+                "templates": {"page.fox": "page.fox"},
+                "pages": [{"route": "/", "template": "page.fox", "data": "page.json",
+                           "modules": {"part.fox": "part.fox"}}],
+                "assets": [], "output": "dist"
+            }))
+            .unwrap(),
+        )
+        .write("schema/view.fox", "<p>view</p>")
+        .write(
+            "schema/fox.site.json",
+            r#"{"format_version": 1, "unknown": true, "templates": {"view.fox": "view.fox"}}"#,
+        )
+        .write("syntax/a.fox", "<p>a</p>")
+        .write("syntax/nested/b.fox", "<p>b</p>")
+        .write("syntax/fox.site.json", r#"{"format_version": 1,,}"#)
+        .write("loose/c.fox", "<p>c</p>");
+    let report = check_project(&temp.0).unwrap();
+    let unreferenced: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "FOX-P0001")
+        .filter_map(|d| d.file.as_deref())
+        .collect();
+    assert_eq!(unreferenced, ["loose/c.fox"], "{:?}", report.diagnostics);
+    let files: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .filter_map(|d| d.file.as_deref())
+        .collect();
+    for file in [
+        "site/fox.site.json",
+        "schema/fox.site.json",
+        "syntax/fox.site.json",
+    ] {
+        assert!(files.contains(&file), "no error in {file}: {files:?}");
+    }
+}
+
+/// A manifest that cannot be checked is an error, never a pass.
+#[test]
+fn an_unchecked_manifest_is_an_error() {
+    assert_eq!(lookup("FOX-P0002").unwrap().severity, Severity::Error);
 }

@@ -72,7 +72,7 @@ each service. A change is done when these pass, not when it compiles.
 - Errors are typed enums, mapped to the core categories, not strings to parse.
 - A new template diagnostic kind, `ConfigError` message or site error needs
   an entry with a hint in `src/diagnostics/catalogue.rs` (tests enforce it).
-  `FOX_BLESS=1 cargo test --all-features --lib diagnostics` appends the code
+  `FOX_BLESS=1 cargo test --all-features --test diagnostic_catalogue` appends the code
   to `docs/contracts/diagnostic-codes.tsv` and regenerates the catalogue in
   `docs/{en,es}/diagnostics.md`. Never renumber, reuse or delete a code; mark
   it `Status::Reserved`.

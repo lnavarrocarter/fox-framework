@@ -1000,6 +1000,9 @@ pub struct SiteCheck {
     pub templates: BTreeSet<String>,
     /// Number of files read, including the manifest.
     pub files: usize,
+    /// Whether `templates` is known: false when the manifest is not JSON, so
+    /// a caller cannot tell which templates it was meant to cover.
+    pub templates_known: bool,
 }
 
 /// Check a site manifest without writing anything: parse `fox.site.json`,
@@ -1023,6 +1026,9 @@ struct Checker {
     out: SiteCheck,
     /// Module sources by manifest path and kind; `None` when reading failed.
     modules: BTreeMap<(String, bool), Option<String>>,
+    /// Per-file read ceiling: the manifest's effective `limits.input_bytes`
+    /// once it is parsed, as `fox site build` applies it.
+    input_bytes: usize,
 }
 
 impl Checker {
@@ -1032,7 +1038,12 @@ impl Checker {
 
     fn read(&mut self, root: &Dir, path: &str) -> Option<Vec<u8>> {
         self.out.files += 1;
-        match read_file(root, path, SiteLimits::default().input_bytes) {
+        let limit = if self.input_bytes == 0 {
+            SiteLimits::default().input_bytes
+        } else {
+            self.input_bytes
+        };
+        match read_file(root, path, limit) {
             Ok(bytes) => Some(bytes),
             Err(error) => {
                 let mut code = error.fox_code();
@@ -1111,11 +1122,25 @@ impl Checker {
             Ok(config) => config,
             Err(error) => {
                 self.push(json_finding(&error, &name, "site manifest"));
+                // A schema error still names its templates; mark them covered
+                // so they are not reported as unreferenced.
+                if let Ok(value) = serde_json::from_slice::<Value>(&raw) {
+                    self.out.templates_known = true;
+                    self.out.templates.extend(declared_modules(&value));
+                }
                 return;
             }
         };
-        for module in config.templates.values() {
+        self.out.templates_known = true;
+        for module in config
+            .templates
+            .values()
+            .chain(config.pages.iter().flat_map(|page| page.modules.values()))
+        {
             self.out.templates.insert(module_path(module).0);
+        }
+        if (1..isize::MAX as usize).contains(&config.limits.input_bytes) {
+            self.input_bytes = config.limits.input_bytes;
         }
         let Some(engine) = self.engine(&config, &name) else {
             return;
@@ -1140,9 +1165,12 @@ impl Checker {
             finding.message = format!("{} ({context})", finding.message);
             finding
         };
-        let mut builder = EngineBuilder::new(config.data_type.clone());
+        // Report every bad record, not only the first: keep validating after
+        // a failure, registering the rest on a throwaway builder.
+        let mut builder = Some(EngineBuilder::new(config.data_type.clone()));
         for (record, fields) in &config.records {
             let mut parsed = Vec::new();
+            let mut valid = true;
             for (field, spec) in fields {
                 match Type::parse(&spec.ty) {
                     Ok(ty) if spec.optional => parsed.push((field.clone(), Field::optional(ty))),
@@ -1150,20 +1178,29 @@ impl Checker {
                     Err(error) => {
                         let context = format!("record `{record}`, field `{field}`");
                         self.push(template(&error, context));
-                        return None;
+                        valid = false;
                     }
                 }
             }
-            let registered = Record::new(parsed).and_then(|r| builder.record(record.clone(), r));
+            if !valid {
+                builder = None;
+                continue;
+            }
+            let registered = Record::new(parsed).and_then(|r| match builder.take() {
+                Some(current) => current.record(record.clone(), r).map(Some),
+                None => EngineBuilder::new("_")
+                    .record(record.clone(), r)
+                    .map(|_| None),
+            });
             builder = match registered {
                 Ok(next) => next,
                 Err(error) => {
                     self.push(template(&error, format!("record `{record}`")));
-                    return None;
+                    None
                 }
             };
         }
-        match builder.build() {
+        match builder?.build() {
             Ok(engine) => Some(engine),
             Err(error) => {
                 let context = format!("records and data type `{}`", config.data_type);
@@ -1252,6 +1289,34 @@ impl Checker {
             self.push(finding);
         }
     }
+}
+
+/// Module paths a manifest names, read from JSON that does not match the
+/// manifest schema.
+fn declared_modules(manifest: &Value) -> Vec<String> {
+    let path = |module: &Value| match module {
+        Value::String(path) => Some(path.clone()),
+        Value::Object(fields) => fields.get("markdown")?.as_str().map(Into::into),
+        _ => None,
+    };
+    let mut paths: Vec<String> = manifest
+        .get("templates")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|t| t.values())
+        .filter_map(path)
+        .collect();
+    for page in manifest
+        .get("pages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(modules) = page.get("modules").and_then(Value::as_object) {
+            paths.extend(modules.values().filter_map(path));
+        }
+    }
+    paths
 }
 
 fn module_path(module: &Module) -> (String, bool) {

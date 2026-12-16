@@ -149,8 +149,12 @@ Qué no comprueba todavía:
   error, todavía sin códigos.
 - Documentos OpenAPI y JSON Schemas exportados en tiempo de ejecución.
 
-La comprobación `site-manifests` necesita la feature `site`. Un `fox`
-compilado sin ella informa cada manifiesto como no comprobado (`FOX-P0002`).
+El binario `fox` requiere la feature `site` (`cargo install --path . --locked
+--features site`, o `cargo run --features site --bin fox -- …`), así que la CLI
+siempre comprueba los manifiestos de sitio. Solo una build de la biblioteca
+sin `site` que llame a `diagnostics::check_project` no puede; informa cada
+manifiesto como error (`FOX-P0002`), nunca como aprobado, y no lista sus
+plantillas como no referenciadas.
 
 ## Punto de extensión
 
@@ -356,8 +360,7 @@ sustituye.
 | Code | Maps from | Severity | Title | Explanation | Fix |
 | --- | --- | --- | --- | --- | --- |
 | `FOX-P0001` | `template_not_checked` | info | Template not checked | This `.fox` file is not referenced by any `fox.site.json`. Its data type and helpers are registered in Rust, which `fox check` cannot see yet, so it was not compiled. | Compile it in a Rust test with the same `EngineBuilder` your app uses, or list it in a `fox.site.json`. |
-| `FOX-P0002` | `site_feature_missing` | warning | Site manifest not checked | This `fox` binary was built without the `site` feature, so `fox.site.json` and its templates were not checked. | Run `cargo run --features site --bin fox -- check`, or install `fox` with the `site` feature. |
+| `FOX-P0002` | `site_feature_missing` | error | Site manifest not checked | The `fox` CLI always has the `site` feature, but this library build does not, so `fox.site.json` and its templates were not checked. An unchecked manifest is an error, never a pass. | Build with the `site` feature, or run the `fox` CLI: `fox check --json`. |
 | `FOX-P0003` | `unreadable_path` | error | Project path cannot be read | `fox check` could not read a file or directory in the project. | Check the path's permissions, or remove the broken entry. |
 | `FOX-P0004` | `walk_limit` | warning | Project too large to check completely | `fox check` stops after 10,000 entries or 32 directory levels; files beyond that were not checked. | Run `fox check` on a subdirectory. |
-
 <!-- fox:diagnostic-catalogue:end -->

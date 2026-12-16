@@ -239,6 +239,9 @@ fn site_manifests(
         let result = crate::site::check(project.root.join(manifest));
         files += result.files;
         covered.extend(result.templates.iter().map(|path| prefix(path)));
+        if !result.templates_known {
+            covered.extend(templates_under(project, directory));
+        }
         diagnostics.extend(result.diagnostics.into_iter().map(|mut diagnostic| {
             diagnostic.file = diagnostic.file.as_deref().map(prefix);
             diagnostic
@@ -257,6 +260,7 @@ fn site_manifests(
     diagnostics: &mut Vec<Diagnostic>,
     _checks: &mut Vec<CheckRun>,
 ) -> BTreeSet<String> {
+    let mut covered = BTreeSet::new();
     for manifest in &project.manifests {
         diagnostics.push(
             Diagnostic::new(
@@ -265,6 +269,66 @@ fn site_manifests(
             )
             .in_file(manifest.clone()),
         );
+        // Its templates are unchecked because of P0002, not unreferenced.
+        let directory = manifest.rsplit_once('/').map(|(dir, _)| dir);
+        covered.extend(templates_under(project, directory));
     }
-    BTreeSet::new()
+    covered
+}
+
+/// Templates in `directory` (relative to the root, `None` for the root) or
+/// below it: the files a manifest there could reference.
+fn templates_under<'a>(
+    project: &'a Project,
+    directory: Option<&'a str>,
+) -> impl Iterator<Item = String> + 'a {
+    project
+        .templates
+        .iter()
+        .filter_map(move |template| match directory {
+            None => Some(template.clone()),
+            Some(dir) => template
+                .strip_prefix(dir)
+                .is_some_and(|rest| rest.starts_with('/'))
+                .then(|| template.clone()),
+        })
+}
+
+#[cfg(all(test, not(feature = "site")))]
+mod tests {
+    use super::*;
+    use crate::diagnostics::Severity;
+
+    /// Without the `site` feature a manifest is an error, never a pass, and
+    /// its templates are unchecked rather than unreferenced.
+    #[test]
+    fn an_unchecked_manifest_is_an_error_that_covers_its_templates() {
+        let root = std::env::temp_dir().join(format!("fox-p0002-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, text) in [
+            ("site/fox.site.json", "{}"),
+            ("site/page.fox", "<p>a</p>"),
+            ("site/parts/card.fox", "<p>b</p>"),
+            ("sites/loose.fox", "<p>c</p>"),
+        ] {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let report = check_project(&root).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+        let found: Vec<_> = report
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.as_str(), d.severity, d.file.as_deref()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("FOX-P0002", Severity::Error, Some("site/fox.site.json")),
+                ("FOX-P0001", Severity::Info, Some("sites/loose.fox")),
+            ]
+        );
+        assert!(report.has_errors());
+    }
 }

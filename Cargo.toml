@@ -70,7 +70,7 @@ tokio = { version = "1", features = ["macros", "rt", "test-util"] }
 [[bin]]
 name = "fox"
 path = "src/bin/fox.rs"
-required-features = ["server"]
+required-features = ["site"]
 
 [[example]]
 name = "hello"
@@ -90,7 +90,7 @@ required-features = ["streaming"]
 
 [[test]]
 name = "cli"
-required-features = ["server"]
+required-features = ["site"]
 
 [[test]]
 name = "diagnostics"

@@ -33,7 +33,7 @@ independiente, disponibilidad explícita, rutas JSON y middleware.
 ## Generar una aplicación HTTP
 
 ```sh
-cargo run --locked --bin fox -- new ../my-app --framework-path .
+cargo run --locked --features site --bin fox -- new ../my-app --framework-path .
 cd ../my-app
 cargo run
 ```

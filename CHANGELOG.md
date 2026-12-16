@@ -15,9 +15,14 @@
   templates, data and bindings without writing), and
   `diagnostics::check_project_with` with a `Check` extension point. New CLI
   command `fox check [--json] [path]` (exit 0 clean, 1 errors, 2 usage).
-  Template spans are sharper: duplicate inputs point at the name, non-literal
-  defaults at the expression, and HTML rejections such as
-  `unsupported_html_element` at the offending line instead of the whole body.
+  The `fox` binary now requires the `site` feature (`cargo install --path .
+  --locked --features site`), so the CLI always checks site manifests; a
+  library build without `site` reports an unchecked manifest as an error
+  (`FOX-P0002`). Template spans are sharper: duplicate inputs point at the
+  name, non-literal defaults at the expression, and HTML rejections such as
+  `unsupported_html_element` at the line and column where the offending tag
+  starts (LF, CRLF and lone CR all count as line breaks) instead of the
+  whole body.
   Guide: `docs/en/diagnostics.md`.
 - New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
   phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,

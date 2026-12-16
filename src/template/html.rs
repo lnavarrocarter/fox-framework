@@ -9,7 +9,7 @@ use html5ever::{
     Attribute, QualName,
     buffer_queue::BufferQueue,
     tendril::StrTendril,
-    tokenizer::{Token, TokenSink, TokenSinkResult, Tokenizer},
+    tokenizer::{TagKind, Token, TokenSink, TokenSinkResult, Tokenizer},
     tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeBuilder, TreeSink},
 };
 use serde_json::Value;
@@ -372,6 +372,9 @@ impl HtmlPlan {
             span,
             whole: span,
             lines: source_lines(source, offset, &expanded),
+            lower: source.to_ascii_lowercase(),
+            offset,
+            tag: None,
         });
         let sink = Arena {
             nodes: RefCell::new(vec![Node {
@@ -1153,6 +1156,25 @@ struct ParseState<'a> {
     /// Absolute span of each source line, when the tokenized text has the
     /// same lines as the source.
     lines: Vec<SourceSpan>,
+    /// ASCII-lowercased HTML source and its absolute offset, to find where
+    /// the current tag starts when a failure is reported.
+    lower: String,
+    offset: usize,
+    /// The current tag token (name, closing) and its tokenizer line index.
+    tag: Option<(String, bool, usize)>,
+}
+
+/// Byte offsets where each line starts. A line ends at LF, CRLF or a lone CR,
+/// as in the HTML tokenizer's newline normalization.
+fn line_starts(text: &str) -> Vec<usize> {
+    let bytes = text.as_bytes();
+    let mut starts = vec![0];
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'\n' || (*byte == b'\r' && bytes.get(index + 1) != Some(&b'\n')) {
+            starts.push(index + 1);
+        }
+    }
+    starts
 }
 
 /// Absolute spans of each line of `source`, or none when `tokenized` (the
@@ -1160,30 +1182,66 @@ struct ParseState<'a> {
 /// numbers would not match source lines. Lowering only replaces bytes, never
 /// adds newlines, so equal counts mean every line is preserved.
 fn source_lines(source: &str, offset: usize, tokenized: &str) -> Vec<SourceSpan> {
-    if source.matches('\n').count() != tokenized.matches('\n').count() {
+    let starts = line_starts(source);
+    if starts.len() != line_starts(tokenized).len() {
         return Vec::new();
     }
-    let mut start = 0;
-    source
-        .split_inclusive('\n')
-        .map(|line| {
-            let span = SourceSpan {
+    starts
+        .iter()
+        .enumerate()
+        .map(|(index, start)| {
+            let end = starts.get(index + 1).copied().unwrap_or(source.len());
+            let line = source[*start..end].trim_end_matches(['\r', '\n']);
+            SourceSpan {
                 start: offset + start,
-                end: offset + start + line.trim_end_matches(['\r', '\n']).len(),
-            };
-            start += line.len();
-            span
+                end: offset + start + line.len(),
+            }
         })
         .collect()
 }
 
 impl ParseState<'_> {
-    /// Attribute later failures to tokenizer line `line` (1-based).
-    fn focus(&mut self, line: u64) {
+    /// Attribute later failures to tokenizer line `line` (1-based), where
+    /// the current token ends; `tag` is the token's tag, if it is one.
+    fn focus(&mut self, line: u64, tag: Option<(&str, bool)>) {
         let index = usize::try_from(line).ok().and_then(|l| l.checked_sub(1));
         self.span = index
             .and_then(|index| self.lines.get(index).copied())
             .unwrap_or(self.whole);
+        self.tag = match (tag, index) {
+            (Some((name, closing)), Some(index)) if index < self.lines.len() => {
+                Some((name.to_owned(), closing, index))
+            }
+            _ => None,
+        };
+    }
+
+    /// The span of the line where the current tag starts: html5ever reports
+    /// the line where a tag ends, which differs for multi-line tags. Only run
+    /// when reporting a failure, so it costs one backward search.
+    fn tag_start(&self) -> Option<SourceSpan> {
+        let (name, closing, index) = self.tag.as_ref()?;
+        let end = self.lines.get(*index)?.end.checked_sub(self.offset)?;
+        let needle = if *closing {
+            format!("</{name}")
+        } else {
+            format!("<{name}")
+        };
+        let mut before = self.lower.get(..end)?;
+        loop {
+            let found = before.rfind(&needle)?;
+            let next = self.lower.as_bytes().get(found + needle.len());
+            if next.is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/')) {
+                let at = found + self.offset;
+                let line = self.lines.partition_point(|line| line.start <= at);
+                let line = self.lines.get(line.checked_sub(1)?)?;
+                return Some(SourceSpan {
+                    start: at,
+                    end: line.end.max(at),
+                });
+            }
+            before = &before[..found];
+        }
     }
 
     fn charge(&mut self, units: usize) -> bool {
@@ -1199,7 +1257,8 @@ impl ParseState<'_> {
 
     fn reject(&mut self, code: &'static str) {
         if self.error.is_none() {
-            self.error = Some(Diagnostic::new(code, Some(self.span)));
+            let span = self.tag_start().unwrap_or(self.span);
+            self.error = Some(Diagnostic::new(code, Some(span)));
         }
     }
 
@@ -1239,7 +1298,11 @@ impl TokenSink for Guard<'_, '_> {
     fn process_token(&self, token: Token, line: u64) -> TokenSinkResult<Handle> {
         {
             let mut state = self.state.borrow_mut();
-            state.focus(line);
+            let tag = match &token {
+                Token::TagToken(tag) => Some((tag.name.as_ref(), tag.kind == TagKind::EndTag)),
+                _ => None,
+            };
+            state.focus(line, tag);
             if !state.charge(1) {
                 return TokenSinkResult::Continue;
             }
@@ -1788,6 +1851,9 @@ mod tests {
             span: SourceSpan { start: 0, end: 1 },
             whole: SourceSpan { start: 0, end: 1 },
             lines: Vec::new(),
+            lower: String::new(),
+            offset: 0,
+            tag: None,
         });
         let arena = Arena {
             nodes: RefCell::new(vec![Node {
