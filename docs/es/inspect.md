@@ -90,7 +90,8 @@ Todo fallo sale con estado 1 y explica qué hacer:
   del timeout (probablemente empezó a servir), se detiene y se imprime la
   misma pista. En Unix la app corre en su propio grupo de procesos, y se
   detiene el grupo entero, incluido cualquier proceso que haya lanzado y que
-  aún tenga abierta su salida.
+  aún tenga abierta su salida. Ctrl-C o SIGTERM sobre `fox inspect` también
+  detienen ese grupo antes de que `fox inspect` termine.
 - Una descripción con un `format_version` desconocido nombra la versión y
   pide el CLI `fox` correspondiente.
 

@@ -299,9 +299,10 @@ fn main() {
     );
 }
 
+/// A crate whose binary ignores `--fox-describe`: it starts `sleep 300`
+/// inheriting stdout, records both process ids, then blocks. Built already.
 #[cfg(target_os = "linux")]
-#[test]
-fn inspect_timeout_stops_the_app_and_everything_it_started() {
+fn hanging_crate() -> Temp {
     let temp = Temp::new();
     plain_crate(
         &temp,
@@ -325,24 +326,23 @@ fn main() {
 "#,
         )],
     );
-    // Build first, so the timing below measures only the run.
+    // Build first, so later timings measure only the run.
     let build = Command::new(env!("CARGO"))
         .args(["build", "--offline", "--manifest-path"])
         .arg(temp.0.join("Cargo.toml"))
         .output()
         .unwrap();
     assert!(build.status.success());
-    let started = std::time::Instant::now();
-    let output = inspect_crate(&temp, &["--json", "--timeout", "2", "--", "--offline"]);
-    let elapsed = started.elapsed();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8(output.stderr).unwrap();
-    assert!(stderr.contains("within 2 s and was stopped"), "{stderr}");
-    assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
+    temp
+}
+
+/// Assert that the app and its `sleep` stopped: gone, or a zombie waiting
+/// to be reaped by its new parent.
+#[cfg(target_os = "linux")]
+fn assert_app_stopped(temp: &Temp) {
     for file in ["app.pid", "grandchild.pid"] {
         let pid = fs::read_to_string(temp.0.join(file)).unwrap();
         let stat = Path::new("/proc").join(pid.trim()).join("stat");
-        // Gone, or a zombie waiting to be reaped by its new parent.
         let running = || {
             fs::read_to_string(&stat).is_ok_and(|stat| {
                 !stat
@@ -361,5 +361,72 @@ fn main() {
             !running
         });
         assert!(stopped, "{file} {pid} is still running");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_timeout_stops_the_app_and_everything_it_started() {
+    let temp = hanging_crate();
+    let started = std::time::Instant::now();
+    let output = inspect_crate(&temp, &["--json", "--timeout", "2", "--", "--offline"]);
+    let elapsed = started.elapsed();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("within 2 s and was stopped"), "{stderr}");
+    assert!(elapsed < std::time::Duration::from_secs(30), "{elapsed:?}");
+    assert_app_stopped(&temp);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_interrupted_by_a_signal_stops_the_app_and_everything_it_started() {
+    let temp = hanging_crate();
+    for signal in ["INT", "TERM"] {
+        for file in ["app.pid", "grandchild.pid"] {
+            let _ = fs::remove_file(temp.0.join(file));
+        }
+        let mut inspect = Command::new(env!("CARGO_BIN_EXE_fox"))
+            .arg("inspect")
+            .arg(&temp.0)
+            .args(["--json", "--timeout", "120", "--", "--offline"])
+            .env("CARGO", env!("CARGO"))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Wait until the app runs and has started its child.
+        let ready = (0..600).any(|_| {
+            let ready = temp.0.join("app.pid").exists();
+            if !ready {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            ready
+        });
+        assert!(ready, "the app did not start");
+        let sent = Command::new("kill")
+            .arg(format!("-{signal}"))
+            .arg(inspect.id().to_string())
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let started = std::time::Instant::now();
+        let exited = (0..200).any(|_| {
+            let exited = inspect.try_wait().unwrap().is_some();
+            if !exited {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            exited
+        });
+        assert!(exited, "fox inspect ignored SIG{signal}");
+        let output = inspect.wait_with_output().unwrap();
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            stderr.contains(&format!("interrupted by SIG{signal}")),
+            "{stderr}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_app_stopped(&temp);
     }
 }

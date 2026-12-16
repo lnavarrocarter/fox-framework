@@ -90,7 +90,8 @@ Every failure exits with status 1 and explains what to do:
   within the timeout (it probably started serving), it is stopped and the
   same hint is printed. On Unix the app runs in its own process group, and
   the whole group is stopped, including any process it started that still
-  holds its output.
+  holds its output. Ctrl-C or SIGTERM on `fox inspect` stops that group
+  too before `fox inspect` exits.
 - A description with an unknown `format_version` names the version and asks
   for the matching `fox` CLI.
 

@@ -520,12 +520,59 @@ fn stop(child: &mut Child) {
     let _ = child.kill();
 }
 
+/// Termination requests to `fox inspect` itself, through tokio (already a
+/// dependency): SIGINT and SIGTERM on Unix, Ctrl-C elsewhere.
+struct Interrupts {
+    #[cfg(unix)]
+    interrupt: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    terminate: tokio::signal::unix::Signal,
+}
+
+impl Interrupts {
+    fn listen() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            Ok(Self {
+                interrupt: signal(SignalKind::interrupt())?,
+                terminate: signal(SignalKind::terminate())?,
+            })
+        }
+        #[cfg(not(unix))]
+        Ok(Self {})
+    }
+
+    /// Resolves with the signal's name when one arrives.
+    async fn next(&mut self) -> &'static str {
+        #[cfg(unix)]
+        {
+            tokio::select! {
+                _ = self.interrupt.recv() => "SIGINT",
+                _ = self.terminate.recv() => "SIGTERM",
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+            "Ctrl-C"
+        }
+    }
+}
+
 /// Run `command` to completion, or stop it after `timeout` and return
 /// `None`. On Unix it runs in its own process group, and whatever it leaves
-/// running is stopped when it ends. Output is collected for at most
-/// `READ_GRACE` after that, so an escaped process holding a pipe open
-/// cannot hang `fox inspect`.
+/// running is stopped when it ends, when it times out, or when `fox inspect`
+/// receives SIGINT or SIGTERM (then an error is returned). Output is
+/// collected for at most `READ_GRACE` after that, so an escaped process
+/// holding a pipe open cannot hang `fox inspect`.
 fn run_bounded(command: &mut Command, timeout: Duration) -> Result<Option<Output>, Box<dyn Error>> {
+    // Listen before spawning, so no signal is missed. Being in its own
+    // process group, the child does not get the terminal's Ctrl-C itself.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut interrupts = runtime.block_on(async { Interrupts::listen() })?;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
     let mut child = command
@@ -555,17 +602,26 @@ fn run_bounded(command: &mut Command, timeout: Duration) -> Result<Option<Output
     }
     drop(sender);
     let deadline = Instant::now() + timeout;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
+    let waited: Result<Option<ExitStatus>, String> = runtime.block_on(async {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(Some(status)),
+                Ok(None) if Instant::now() >= deadline => return Ok(None),
+                Ok(None) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            tokio::select! {
+                name = interrupts.next() => return Err(format!(
+                    "interrupted by {name}; stopped {:?} and every process it started",
+                    command.get_program()
+                )),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
         }
-        if Instant::now() >= deadline {
-            break None;
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
+    });
     stop(&mut child);
     let _ = child.wait();
+    let status = waited?;
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let grace = Instant::now() + READ_GRACE;
     for _ in 0..2 {
