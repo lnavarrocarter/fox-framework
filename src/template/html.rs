@@ -1169,6 +1169,62 @@ struct ParseState<'a> {
     tag_at: Option<usize>,
 }
 
+/// Markup tokens other than tags that the cursor follows.
+#[derive(Clone, Copy, PartialEq)]
+enum Markup {
+    Comment,
+    Doctype,
+}
+
+/// Index just past the first construct at or after `from` in lowercased
+/// HTML that the tokenizer emits as `kind`, skipping text `<` that starts
+/// nothing. Comments are `<!--` to `-->` (or `--!>`), the abrupt `<!-->` and
+/// `<!--->`, and bogus comments (`<?`, `<!` that is not a doctype, and `</`
+/// followed by neither a letter nor `>`) to the next `>`. A doctype is
+/// `<!doctype` to the next `>`. `None` when no such construct follows.
+fn markup_end(text: &str, from: usize, kind: Markup) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let to_close = |at: usize| text[at..].find('>').map_or(text.len(), |i| at + i + 1);
+    let mut at = from;
+    while let Some(found) = text.get(at..)?.find('<') {
+        let start = at + found;
+        let rest = &text[start..];
+        let next = bytes.get(start + 1).copied();
+        let end = if rest.starts_with("<!doctype") {
+            (kind == Markup::Doctype).then(|| to_close(start))
+        } else if kind == Markup::Doctype {
+            None
+        } else if let Some(body) = rest.strip_prefix("<!--") {
+            Some(if body.starts_with('>') {
+                start + 5
+            } else if body.starts_with("->") {
+                start + 6
+            } else {
+                let body_start = start + 4;
+                let close = [("-->", 3), ("--!>", 4)]
+                    .into_iter()
+                    .filter_map(|(end, len)| text[body_start..].find(end).map(|i| i + len))
+                    .min();
+                close.map_or(text.len(), |close| body_start + close)
+            })
+        } else if matches!(next, Some(b'!' | b'?'))
+            || (next == Some(b'/')
+                && bytes
+                    .get(start + 2)
+                    .is_some_and(|b| !b.is_ascii_alphabetic() && *b != b'>'))
+        {
+            Some(to_close(start))
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            return Some(end);
+        }
+        at = start + 1;
+    }
+    None
+}
+
 /// Index just past the `>` that closes the tag whose name ends at `from`,
 /// skipping quoted attribute values.
 fn tag_end(text: &[u8], from: usize) -> usize {
@@ -1262,11 +1318,13 @@ impl ParseState<'_> {
                 }
             }
             Token::CommentToken(_) => {
-                if let Some(open) = rest.find("<!--") {
-                    let body = self.cursor + open + 4;
-                    self.cursor = self.lower[body..]
-                        .find("-->")
-                        .map_or(self.lower.len(), |close| body + close + 3);
+                if let Some(end) = markup_end(&self.lower, self.cursor, Markup::Comment) {
+                    self.cursor = end;
+                }
+            }
+            Token::DoctypeToken(_) => {
+                if let Some(end) = markup_end(&self.lower, self.cursor, Markup::Doctype) {
+                    self.cursor = end;
                 }
             }
             _ => {}

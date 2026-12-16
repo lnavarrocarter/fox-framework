@@ -1000,6 +1000,28 @@ fn html_rejections_report_the_tag_start_line() {
             "FOX-T0066",
             (1, 1),
         ),
+        // Bogus and abrupt comments end where they are, not at a later
+        // `<!--`, so the next tag is still found in place.
+        (
+            "<?x?>\n<script>a()</script>\n<!-- c -->\n<script>b()</script>",
+            "FOX-T0066",
+            (2, 1),
+        ),
+        (
+            "<!-->\n<script>a()</script>\n<!-- c -->\n<script>b()</script>",
+            "FOX-T0066",
+            (2, 1),
+        ),
+        (
+            "<!--->\n<script>a()</script>\n<!-- c -->\n<script>b()</script>",
+            "FOX-T0066",
+            (2, 1),
+        ),
+        (
+            "<!x>\n</ 3>\n<script>a()</script>\n<!-- c -->\n<script>b()</script>",
+            "FOX-T0066",
+            (3, 1),
+        ),
         // Look-alikes inside an attribute value or a comment are skipped.
         (
             "<p title=\"<script>\"></p><!-- <script> --><script>x</script>",
