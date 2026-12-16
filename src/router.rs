@@ -16,6 +16,12 @@ pub(crate) struct Route {
     path: String,
     segments: Vec<Segment>,
     handler: Handler,
+    /// Stable name for `App::describe`, such as an OpenAPI operation id.
+    pub(crate) name: Option<String>,
+    /// Whether the route is an operation of a mounted `JsonApi`.
+    pub(crate) openapi: bool,
+    /// The plugin that registered the route, if any.
+    pub(crate) plugin: Option<&'static str>,
 }
 
 impl Route {
@@ -59,6 +65,9 @@ impl Route {
             path: path.to_owned(),
             segments,
             handler,
+            name: None,
+            openapi: false,
+            plugin: None,
         })
     }
 
@@ -106,6 +115,16 @@ impl Route {
                 _ => None,
             })
             .collect()
+    }
+}
+
+impl Route {
+    pub(crate) fn method(&self) -> &Method {
+        &self.method
+    }
+
+    pub(crate) fn path(&self) -> &str {
+        &self.path
     }
 }
 

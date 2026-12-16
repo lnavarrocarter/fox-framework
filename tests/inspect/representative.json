@@ -1,0 +1,249 @@
+{
+  "format_version": 1,
+  "fox_version": "<version>",
+  "features": [
+    "<features>"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/",
+      "name": null,
+      "openapi": false,
+      "plugin": null
+    },
+    {
+      "method": "POST",
+      "path": "/billing/charge",
+      "name": null,
+      "openapi": false,
+      "plugin": "billing"
+    },
+    {
+      "method": "GET",
+      "path": "/healthz",
+      "name": "fox.health.liveness",
+      "openapi": false,
+      "plugin": null
+    },
+    {
+      "method": "DELETE",
+      "path": "/hello/:name",
+      "name": null,
+      "openapi": false,
+      "plugin": null
+    },
+    {
+      "method": "GET",
+      "path": "/hello/:name",
+      "name": null,
+      "openapi": false,
+      "plugin": null
+    },
+    {
+      "method": "GET",
+      "path": "/openapi.json",
+      "name": "fox.openapi",
+      "openapi": false,
+      "plugin": null
+    },
+    {
+      "method": "PUT",
+      "path": "/pages/:id",
+      "name": "save-page",
+      "openapi": true,
+      "plugin": null
+    },
+    {
+      "method": "GET",
+      "path": "/readyz",
+      "name": "fox.health.readiness",
+      "openapi": false,
+      "plugin": null
+    }
+  ],
+  "middleware": [
+    {
+      "name": "fox_framework::middleware::request_logging",
+      "plugin": null
+    },
+    {
+      "name": "inspect::representative_app::{{closure}}",
+      "plugin": null
+    },
+    {
+      "name": "fox_framework::middleware::security_headers",
+      "plugin": "billing"
+    }
+  ],
+  "plugins": {
+    "format_version": 1,
+    "plugins": [
+      {
+        "name": "billing",
+        "version": "1.2.3",
+        "depends_on": [],
+        "state": "registered",
+        "start_timeout_ms": 30000,
+        "registered": {
+          "routes": [
+            {
+              "method": "POST",
+              "path": "/billing/charge"
+            }
+          ],
+          "middleware": 1,
+          "health_checks": [
+            "billing"
+          ],
+          "services": [],
+          "telemetry": false
+        }
+      }
+    ]
+  },
+  "health": {
+    "endpoints": {
+      "liveness_path": "/healthz",
+      "readiness_path": "/readyz"
+    },
+    "checks": [
+      {
+        "name": "billing",
+        "required": true,
+        "timeout_ms": 2000,
+        "plugin": "billing"
+      },
+      {
+        "name": "cache",
+        "required": false,
+        "timeout_ms": 500,
+        "plugin": null
+      },
+      {
+        "name": "database",
+        "required": true,
+        "timeout_ms": 2000,
+        "plugin": null
+      }
+    ]
+  },
+  "openapi": {
+    "path": "/openapi.json"
+  },
+  "telemetry": {
+    "custom_hook": false,
+    "observability": true
+  },
+  "config": [
+    {
+      "name": "ServerConfig",
+      "fields": [
+        {
+          "name": "listen_addr",
+          "type": "socket_address",
+          "unit": null,
+          "default": "127.0.0.1:3000",
+          "min": null,
+          "max": null,
+          "rule": "an IP address and port; port 0 asks the OS for a free port"
+        },
+        {
+          "name": "max_body_bytes",
+          "type": "integer",
+          "unit": "bytes",
+          "default": 1048576,
+          "min": 1,
+          "max": null,
+          "rule": "between 1 and isize::MAX"
+        },
+        {
+          "name": "request_timeout",
+          "type": "duration",
+          "unit": "ms",
+          "default": 30000,
+          "min": null,
+          "max": null,
+          "rule": "positive, and within the clock's range"
+        },
+        {
+          "name": "write_timeout",
+          "type": "duration",
+          "unit": "ms",
+          "default": 30000,
+          "min": null,
+          "max": null,
+          "rule": "positive, and within the clock's range"
+        },
+        {
+          "name": "shutdown_timeout",
+          "type": "duration",
+          "unit": "ms",
+          "default": 10000,
+          "min": null,
+          "max": null,
+          "rule": "positive, and within the clock's range"
+        },
+        {
+          "name": "max_connections",
+          "type": "integer",
+          "unit": null,
+          "default": 1024,
+          "min": 1,
+          "max": null,
+          "rule": "between 1 and tokio's Semaphore::MAX_PERMITS"
+        }
+      ]
+    },
+    {
+      "name": "HealthConfig",
+      "fields": [
+        {
+          "name": "liveness_path",
+          "type": "path",
+          "unit": null,
+          "default": "/healthz",
+          "min": null,
+          "max": null,
+          "rule": "a valid route that differs from readiness_path and conflicts with no other route"
+        },
+        {
+          "name": "readiness_path",
+          "type": "path",
+          "unit": null,
+          "default": "/readyz",
+          "min": null,
+          "max": null,
+          "rule": "a valid route that differs from liveness_path and conflicts with no other route"
+        },
+        {
+          "name": "cache_ttl",
+          "type": "duration",
+          "unit": "ms",
+          "default": 1000,
+          "min": 0,
+          "max": 60000,
+          "rule": "at most 60 s; 0 disables caching"
+        },
+        {
+          "name": "total_timeout",
+          "type": "duration",
+          "unit": "ms",
+          "default": 5000,
+          "min": null,
+          "max": 60000,
+          "rule": "positive and at most 60 s"
+        },
+        {
+          "name": "shutdown_grace",
+          "type": "duration",
+          "unit": "ms",
+          "default": 0,
+          "min": 0,
+          "max": 300000,
+          "rule": "at most 300 s"
+        }
+      ]
+    }
+  ]
+}

@@ -24,7 +24,7 @@ anything is implemented, measured or production-ready unless a test shows it.
 | Path | Contents |
 | --- | --- |
 | `src/` | The `fox-framework` crate: router, server, middleware, `template` engine, `site`, `auth`, `streaming`, `health`, `resilience`, `models`, `ai` (features in `Cargo.toml`) |
-| `src/bin/fox.rs` | The `fox` CLI: `fox new` and `fox site new/build/preview` |
+| `src/bin/fox.rs` | The `fox` CLI: `fox new`, `fox inspect` (`src/bin/fox/inspect.rs`) and `fox site new/build/preview` |
 | `crates/` | One crate per integration (`fox-sql`, `fox-redis`, `fox-agents`, `fox-events`…), versioned in lockstep |
 | `tests/`, `examples/` | Core integration tests and runnable examples |
 | `deploy/` | Docker, Compose, Helm, systemd, LXC and Lambda templates, and the `deploy/app` crate |

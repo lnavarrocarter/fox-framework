@@ -24,7 +24,7 @@ repository = "https://github.com/lnavarrocarter/fox-framework"
 
 [features]
 default = ["server"]
-server = ["dep:bytes", "dep:http", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:percent-encoding", "dep:tokio", "dep:tracing"]
+server = ["dep:bytes", "dep:http", "dep:http-body-util", "dep:hyper", "dep:hyper-util", "dep:percent-encoding", "dep:tokio", "dep:tracing", "dep:rustix"]
 site = ["server", "dep:cap-std", "dep:cap-fs-ext", "dep:libc", "dep:pulldown-cmark", "dep:sha2"]
 auth = ["server", "dep:argon2", "dep:base64", "dep:rand_core", "dep:rusqlite", "dep:sha2", "dep:subtle"]
 streaming = ["server", "dep:base64", "dep:futures-util", "dep:tokio-tungstenite"]
@@ -60,6 +60,13 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
 tracing = { version = "0.1", optional = true }
 url = "2"
+
+# Used only by the `fox` CLI to signal and wait on process groups without
+# `unsafe` (fox inspect). Already in Cargo.lock through cap-std. Enabled by
+# `server`, which every feature the `fox` binary may require (`server`,
+# `site`) includes.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["process", "std"], optional = true }
 
 [dev-dependencies]
 jsonschema = { version = "0.64", default-features = false }
@@ -129,3 +136,7 @@ required-features = ["server"]
 [[test]]
 name = "plugins"
 required-features = ["plugins"]
+
+[[test]]
+name = "inspect"
+required-features = ["health", "plugins"]

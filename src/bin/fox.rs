@@ -2,17 +2,26 @@
 
 use std::{env, error::Error, fs, path::Path, process::ExitCode};
 
+#[path = "fox/inspect.rs"]
+mod inspect;
+
 const HELP: &str = "Fox Framework CLI
 
 Usage:
   fox new <directory> [--framework-path <directory>]
   fox site <new|build|preview> <path>  (requires the site feature)
+  fox inspect [<directory>] [--json] [--timeout <seconds>] [--build-timeout <seconds>]
+              [--assume-opt-in] [-- <cargo build arguments>]
   fox --help
   fox --version
 
 Creates a Rust HTTP application without overwriting an existing directory.
 Before the first crates.io release, supply --framework-path pointing to the
 Fox checkout. The generated app listens on FOX_ADDR (default 127.0.0.1:3000).
+
+`fox inspect` builds and runs the project's examples/fox-describe.rs, which
+prints the app's routes, middleware, plugins, health checks, OpenAPI path,
+features and config schema without serving; --json prints the full JSON.
 ";
 
 fn main() -> ExitCode {
@@ -48,6 +57,9 @@ fn run() -> Result<(), Box<dyn Error>> {
         #[cfg(not(feature = "site"))]
         return Err("site commands require cargo run --features site --bin fox -- site ...".into());
     }
+    if command == "inspect" {
+        return inspect::command(args);
+    }
     if command != "new" {
         return Err(format!("unknown command {:?}\n{HELP}", command).into());
     }
@@ -70,6 +82,13 @@ fn run() -> Result<(), Box<dyn Error>> {
     if !valid_name(name) {
         return Err("project name must start with a lowercase ASCII letter and contain only lowercase letters, digits, '-' or '_' (not a Rust keyword)".into());
     }
+    if let Some(reason) = crate_name_collision(name) {
+        return Err(format!(
+            "project name {name:?} would be the crate `{}`, {reason}; choose another name",
+            name.replace('-', "_")
+        )
+        .into());
+    }
     let dependency = match framework {
         Some(path) => {
             let path = Path::new(&path).canonicalize()?;
@@ -89,16 +108,32 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         None => format!("\"{}\"", env!("CARGO_PKG_VERSION")),
     };
-    let manifest = format!(
-        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.100\"\n\n[dependencies]\nfox-framework = {dependency}\ntokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\", \"signal\", \"sync\"] }}\nserde_json = \"1\"\ntracing = \"0.1\"\ntracing-subscriber = {{ version = \"0.3\", features = [\"env-filter\"] }}\n"
+    let mut manifest = format!(
+        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.100\"\n\n[dependencies]\nfox-framework = {dependency}\n"
     );
+    for (dependency, requirement) in SCAFFOLD_DEPENDENCIES {
+        manifest.push_str(&format!("{dependency} = {requirement}\n"));
+    }
     fs::create_dir(directory)?;
     fs::create_dir(directory.join("src"))?;
     fs::write(directory.join("Cargo.toml"), manifest)?;
-    fs::write(
-        directory.join("src/main.rs"),
-        include_str!("../../examples/hello.rs"),
-    )?;
+    // The app is built in src/lib.rs, served by src/main.rs and described,
+    // without serving, by examples/fox-describe.rs (see `fox inspect`).
+    let library = name.replace('-', "_");
+    fs::create_dir(directory.join("examples"))?;
+    for (path, template) in [
+        ("src/lib.rs", include_str!("../scaffold/lib.rs")),
+        ("src/main.rs", include_str!("../scaffold/main.rs")),
+        (
+            "examples/fox-describe.rs",
+            include_str!("../scaffold/fox-describe.rs"),
+        ),
+    ] {
+        fs::write(
+            directory.join(path),
+            template.replace("__CRATE__", &library),
+        )?;
+    }
     fs::write(directory.join(".gitignore"), "/target/\n")?;
     fs::write(
         directory.join("AGENTS.md"),
@@ -177,14 +212,47 @@ fn preview_site(path: &Path, address: std::net::SocketAddr) -> Result<(), Box<dy
     })
 }
 
+/// The generated project's dependencies besides `fox-framework`, whose
+/// requirement depends on `--framework-path`.
+const SCAFFOLD_DEPENDENCIES: [(&str, &str); 4] = [
+    (
+        "tokio",
+        r#"{ version = "1", features = ["macros", "rt-multi-thread", "signal", "sync"] }"#,
+    ),
+    ("serde_json", r#""1""#),
+    ("tracing", r#""0.1""#),
+    (
+        "tracing-subscriber",
+        r#"{ version = "0.3", features = ["env-filter"] }"#,
+    ),
+];
+
+/// Crates of the Rust distribution that every crate can name: a library
+/// called like one of them would not compile.
+const SYSROOT_CRATES: [&str; 5] = ["std", "core", "alloc", "test", "proc_macro"];
+
+/// Why the project's library crate name cannot be used, when it equals a
+/// sysroot crate or one of the generated dependencies.
+fn crate_name_collision(name: &str) -> Option<String> {
+    let crate_name = |name: &str| name.replace('-', "_");
+    if SYSROOT_CRATES.contains(&crate_name(name).as_str()) {
+        return Some("which is part of the Rust distribution".into());
+    }
+    std::iter::once("fox-framework")
+        .chain(SCAFFOLD_DEPENDENCIES.map(|(dependency, _)| dependency))
+        .find(|dependency| crate_name(dependency) == crate_name(name))
+        .map(|dependency| {
+            format!("which the generated project already depends on as `{dependency}`")
+        })
+}
+
 fn valid_name(name: &str) -> bool {
     let keywords = [
         "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
         "extern", "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
         "mut", "pub", "ref", "return", "self", "static", "struct", "super", "trait", "true",
         "type", "unsafe", "use", "where", "while", "abstract", "become", "box", "do", "final",
-        "gen", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield", "test",
-        "std", "core", "alloc",
+        "gen", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
     ];
     !keywords.contains(&name)
         && name

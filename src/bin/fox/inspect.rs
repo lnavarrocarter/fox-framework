@@ -1,0 +1,1274 @@
+//! `fox inspect`: build the project's describe target, run it, and print
+//! the app description it prints.
+//!
+//! The safe default is a dedicated target named `fox-describe` (an example,
+//! preferred, or a binary) that builds the app with the same function as
+//! `main` and prints `fox_framework::inspect::describe_json`, without
+//! serving. Another binary is run only when the user names it with
+//! `--bin <name>` and accepts the risk with `--assume-opt-in`, or names an
+//! example with `--example <name>`. See docs/en/inspect.md.
+
+use serde_json::Value;
+use std::{
+    error::Error,
+    ffi::OsString,
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const FORMAT_VERSION: u64 = 1;
+/// The describe target `fox inspect` looks for.
+const DESCRIBE_TARGET: &str = "fox-describe";
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_BUILD_TIMEOUT: Duration = Duration::from_secs(600);
+const MAX_BUILD_TIMEOUT_SECONDS: u64 = 86_400;
+const METADATA_TIMEOUT: Duration = Duration::from_secs(120);
+/// How often a run is checked for a process stopped by terminal input.
+const STOPPED_CHECK: Duration = Duration::from_millis(200);
+/// How long output is still collected after the process has ended.
+const READ_GRACE: Duration = Duration::from_secs(5);
+const MAX_TIMEOUT_SECONDS: u64 = 3600;
+const GUIDE: &str = "https://lnavarrocarter.github.io/fox-framework/en/inspect.html";
+const RISK: &str = "Risk: that binary runs (and may start serving) until it prints a description or --timeout passes; then it is stopped with every process it started.";
+
+/// Cargo options `fox inspect` passes itself, refused after `--`.
+const OWN_CARGO_OPTIONS: [&str; 2] = ["--manifest-path", "--message-format"];
+
+pub(crate) const USAGE: &str = "fox inspect [<directory>] [--json] [--timeout <seconds>] [--build-timeout <seconds>] [--assume-opt-in] [-- <cargo build arguments>]";
+
+struct Options {
+    directory: PathBuf,
+    json: bool,
+    timeout: Duration,
+    build_timeout: Duration,
+    /// Accept running the binary named with `-- --bin <name>`.
+    assume_opt_in: bool,
+    cargo_args: Vec<OsString>,
+}
+
+/// The value of `--name <seconds>`, within `1..=max`.
+fn seconds(name: &str, value: Option<OsString>, max: u64) -> Result<Duration, Box<dyn Error>> {
+    value
+        .and_then(|value| value.to_str()?.parse::<u64>().ok())
+        .filter(|seconds| (1..=max).contains(seconds))
+        .map(Duration::from_secs)
+        .ok_or_else(|| format!("{name} requires a number of seconds between 1 and {max}").into())
+}
+
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, Box<dyn Error>> {
+    let mut options = Options {
+        directory: PathBuf::from("."),
+        json: false,
+        timeout: DEFAULT_TIMEOUT,
+        build_timeout: DEFAULT_BUILD_TIMEOUT,
+        assume_opt_in: false,
+        cargo_args: Vec::new(),
+    };
+    let mut directory = None;
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            options.cargo_args = args.by_ref().collect();
+            if let Some(arg) = options.cargo_args.iter().find_map(|arg| {
+                let arg = arg.to_string_lossy();
+                OWN_CARGO_OPTIONS
+                    .iter()
+                    .any(|own| arg == *own || arg.starts_with(&format!("{own}=")))
+                    .then_some(arg)
+            }) {
+                return Err(format!(
+                    "fox inspect sets cargo's --manifest-path and --message-format itself, so {arg:?} cannot follow --; pass the project's directory instead: fox inspect <directory>\nusage: {USAGE}"
+                )
+                .into());
+            }
+        } else if arg == "--json" {
+            options.json = true;
+        } else if arg == "--assume-opt-in" {
+            options.assume_opt_in = true;
+        } else if arg == "--timeout" {
+            options.timeout = seconds("--timeout", args.next(), MAX_TIMEOUT_SECONDS)?;
+        } else if arg == "--build-timeout" {
+            options.build_timeout =
+                seconds("--build-timeout", args.next(), MAX_BUILD_TIMEOUT_SECONDS)?;
+        } else if arg.to_string_lossy().starts_with('-') {
+            return Err(format!("unknown inspect option {arg:?}\nusage: {USAGE}").into());
+        } else if directory.replace(PathBuf::from(arg)).is_some() {
+            return Err(format!("inspect takes one directory\nusage: {USAGE}").into());
+        }
+    }
+    if let Some(directory) = directory {
+        options.directory = directory;
+    }
+    Ok(options)
+}
+
+pub(crate) fn command(args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn Error>> {
+    let options = parse(args)?;
+    // One runtime and one set of signal listeners for every process this
+    // command runs, so a signal between two runs is never lost.
+    let mut session = Session::new()?;
+    let description = describe(&options, &mut session)?;
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&description)?);
+    } else {
+        print!("{}", summary(&description));
+    }
+    Ok(())
+}
+
+fn describe(options: &Options, session: &mut Session) -> Result<Value, Box<dyn Error>> {
+    let missing = || {
+        format!(
+            "{} has no Cargo.toml; run fox inspect in a Fox project or pass its directory",
+            options.directory.display()
+        )
+    };
+    // Absolute, because cargo and the app run with it as working directory.
+    let directory = &options.directory.canonicalize().map_err(|_| missing())?;
+    let manifest = directory.join("Cargo.toml");
+    if !manifest.is_file() {
+        return Err(missing().into());
+    }
+    let target = choose_target(&manifest, directory, options, session)?;
+    let executable = build(
+        &manifest,
+        directory,
+        &options.cargo_args,
+        &target,
+        options.build_timeout,
+        session,
+    )?;
+    let output = run_bounded(
+        session,
+        Command::new(&executable).current_dir(directory),
+        options.timeout,
+        Scope::Target,
+    )?;
+    let what = format!("the {} `{}`", target.kind, target.name);
+    let Some(output) = output else {
+        return Err(format!(
+            "{what} did not print a description within {} s and was stopped, with every process it started; a describe target must print the description and exit without serving. See {GUIDE}",
+            options.timeout.as_secs()
+        )
+        .into());
+    };
+    if !output.status.success() {
+        return Err(format!(
+            "{what} failed ({}):\n{}",
+            output.status,
+            tail(&output.stderr)
+        )
+        .into());
+    }
+    // The description is the last stdout line holding a JSON object with a
+    // `format_version`, so log lines printed before or after it are skipped.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let description =
+        stdout
+            .lines()
+            .rev()
+            .find_map(|line| match serde_json::from_str::<Value>(line.trim()) {
+                Ok(value @ Value::Object(_)) if value.get("format_version").is_some() => {
+                    Some(value)
+                }
+                _ => None,
+            });
+    let Some(description) = description else {
+        let cut = if output.cut_short {
+            "; its output was cut short: a process it started outside its process group (such as a setsid daemon) kept stdout open, so only what was read within 5 s of its exit was checked"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "{what} exited without printing a Fox app description{cut}; it should print fox_framework::inspect::describe_json(&app). See {GUIDE}"
+        )
+        .into());
+    };
+    match description["format_version"].as_u64() {
+        Some(FORMAT_VERSION) => Ok(description),
+        _ => Err(format!(
+            "the app's description has format_version {}, but this fox reads {FORMAT_VERSION}; use the fox CLI from the app's fox-framework version",
+            description["format_version"]
+        )
+        .into()),
+    }
+}
+
+/// Every value of a cargo option, in the forms cargo accepts: `--bin x`,
+/// `--bin=x`, and for short options also `-px` and `-p=x`.
+fn cargo_values(args: &[OsString], long: &str, short: Option<&str>) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut args = args.iter().map(|arg| arg.to_string_lossy());
+    while let Some(arg) = args.next() {
+        let separate = arg == long || short.is_some_and(|short| arg == short);
+        if separate {
+            if let Some(value) = args.next() {
+                values.push(value.into_owned());
+            }
+        } else if let Some(value) = arg.strip_prefix(&format!("{long}=")) {
+            values.push(value.to_owned());
+        } else if let Some(value) = short.and_then(|short| arg.strip_prefix(short))
+            && !value.is_empty()
+        {
+            values.push(value.strip_prefix('=').unwrap_or(value).to_owned());
+        }
+    }
+    values
+}
+
+/// The package name in a cargo package spec: `name`, `name@1.2.3`,
+/// `name:1.2.3`, or a package id URL such as `path+file:///w/name#0.1.0` or
+/// `https://host/repo#name@1.2.3`.
+fn package_name(spec: &str) -> &str {
+    let (url, fragment) = match spec.split_once('#') {
+        Some((url, fragment)) => (Some(url), fragment),
+        None if spec.contains("://") => (Some(spec), ""),
+        None => (None, spec),
+    };
+    let name = fragment.split(['@', ':']).next().unwrap_or_default();
+    match url {
+        Some(url) if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) => url
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or_default(),
+        _ => name,
+    }
+}
+
+/// Whether `name` matches a cargo package glob: `*` (any run), `?` (any one
+/// character) and `[...]` (one of a set or range; `[!...]` negates). A
+/// pattern without them must equal the name.
+fn glob_match(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    /// The end of the `[...]` class starting at `start`, and whether `c` is
+    /// in it; `None` when it is not closed (then `[` is literal).
+    fn class(pattern: &[char], start: usize, c: char) -> Option<(usize, bool)> {
+        let mut i = start + 1;
+        let negated = matches!(pattern.get(i), Some('!' | '^'));
+        if negated {
+            i += 1;
+        }
+        let mut matched = false;
+        let mut first = true;
+        while i < pattern.len() && (first || pattern[i] != ']') {
+            first = false;
+            if pattern.get(i + 1) == Some(&'-') && pattern.get(i + 2).is_some_and(|&end| end != ']')
+            {
+                matched |= (pattern[i]..=pattern[i + 2]).contains(&c);
+                i += 3;
+            } else {
+                matched |= pattern[i] == c;
+                i += 1;
+            }
+        }
+        (i < pattern.len()).then_some((i + 1, matched != negated))
+    }
+    fn at(pattern: &[char], p: usize, name: &[char], n: usize) -> bool {
+        match pattern.get(p) {
+            None => n == name.len(),
+            Some('*') => (n..=name.len()).any(|n| at(pattern, p + 1, name, n)),
+            Some('?') => n < name.len() && at(pattern, p + 1, name, n + 1),
+            Some('[') if n < name.len() => match class(pattern, p, name[n]) {
+                Some((next, true)) => at(pattern, next, name, n + 1),
+                Some((_, false)) => false,
+                None => name[n] == '[' && at(pattern, p + 1, name, n + 1),
+            },
+            Some(&c) => name.get(n) == Some(&c) && at(pattern, p + 1, name, n + 1),
+        }
+    }
+    at(&pattern, 0, &name, 0)
+}
+
+/// What `fox inspect` builds and runs.
+struct Target {
+    /// `example` or `bin`.
+    kind: &'static str,
+    name: String,
+    /// Cargo arguments `fox inspect` adds to the user's to select it.
+    added: Vec<String>,
+}
+
+/// The `fox-describe` example file to add, for the error that asks for it.
+fn describe_example(library: Option<&str>) -> String {
+    let library = library.unwrap_or("my_app");
+    format!(
+        "fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    let app = {library}::app(fox_framework::ServerConfig::default())?;\n    println!(\"{{}}\", fox_framework::inspect::describe_json(&app));\n    Ok(())\n}}"
+    )
+}
+
+/// Choose the target: the user's `--example`, the user's `--bin` with
+/// `--assume-opt-in`, or the selected package's `fox-describe` target,
+/// located with `cargo metadata` (no dependency resolution, no build).
+fn choose_target(
+    manifest: &Path,
+    directory: &Path,
+    options: &Options,
+    session: &mut Session,
+) -> Result<Target, Box<dyn Error>> {
+    let args = &options.cargo_args;
+    let bins = cargo_values(args, "--bin", None);
+    let examples = cargo_values(args, "--example", None);
+    match (bins.as_slice(), examples.as_slice()) {
+        ([], [example]) => {
+            return Ok(Target {
+                kind: "example",
+                name: example.clone(),
+                added: Vec::new(),
+            });
+        }
+        ([bin], []) if options.assume_opt_in => {
+            return Ok(Target {
+                kind: "bin",
+                name: bin.clone(),
+                added: Vec::new(),
+            });
+        }
+        ([bin], []) => {
+            return Err(format!(
+                "fox inspect runs `--bin {bin}` only with --assume-opt-in, because it may serve instead of describing; nothing was built or run.\n{RISK}\nThe safe default is an examples/{DESCRIBE_TARGET}.rs target."
+            )
+            .into());
+        }
+        ([], []) => {}
+        _ => return Err("pass at most one --bin or --example after --".into()),
+    }
+    if options.assume_opt_in {
+        return Err("--assume-opt-in needs the binary to run: pass `-- --bin <name>`".into());
+    }
+    let output = run_bounded(
+        session,
+        cargo_command()
+            .args([
+                "metadata",
+                "--format-version",
+                "1",
+                "--no-deps",
+                "--manifest-path",
+            ])
+            .arg(manifest)
+            .current_dir(directory),
+        METADATA_TIMEOUT,
+        Scope::Cargo,
+    )?
+    .ok_or("cargo metadata did not finish within 120 s and was stopped; if it waits for input such as git credentials, run `cargo metadata` once in this directory, then retry")?;
+    if !output.status.success() {
+        return Err(format!("cargo metadata failed:\n{}", tail(&output.stderr)).into());
+    }
+    let metadata: Value = serde_json::from_slice(&output.stdout)?;
+    let packages = list(&metadata["packages"]);
+    let specs = cargo_values(args, "--package", Some("-p"));
+    // Both sides canonicalized the same way, so a symlinked Cargo.toml
+    // still matches.
+    let canonical = |path: &Path| path.canonicalize().ok();
+    let own_manifest = canonical(manifest);
+    let own = |package: &&Value| {
+        package["manifest_path"]
+            .as_str()
+            .and_then(|path| canonical(Path::new(path)))
+            .is_some_and(|path| Some(path) == own_manifest)
+    };
+    // The user's `-p`; otherwise the package at `manifest`, or every member
+    // of a virtual workspace.
+    let candidates: Vec<&Value> = if !specs.is_empty() {
+        let names: Vec<_> = specs.iter().map(|spec| package_name(spec)).collect();
+        let selected: Vec<_> = packages
+            .iter()
+            .filter(|package| {
+                let package = package["name"].as_str().unwrap_or_default();
+                names.iter().any(|name| glob_match(name, package))
+            })
+            .collect();
+        if selected.is_empty() {
+            return Err(format!(
+                "-p {} matched no package of this project; its packages: {}",
+                specs.join(" -p "),
+                packages
+                    .iter()
+                    .filter_map(|package| package["name"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+            .into());
+        }
+        selected
+    } else if packages.iter().any(|package| own(&package)) {
+        packages.iter().filter(own).collect()
+    } else {
+        packages.iter().collect()
+    };
+    let has_kind = |target: &Value, kind: &str| list(&target["kind"]).iter().any(|k| k == kind);
+    let mut found = Vec::new();
+    for package in &candidates {
+        let targets = list(&package["targets"]);
+        let describe = |kind| {
+            targets
+                .iter()
+                .any(|target| target["name"] == DESCRIBE_TARGET && has_kind(target, kind))
+        };
+        // Examples are preferred: they are never installed or deployed.
+        if let Some(kind) = ["example", "bin"].into_iter().find(|kind| describe(kind)) {
+            found.push((package["name"].as_str().unwrap_or_default(), kind));
+        }
+    }
+    match found.as_slice() {
+        [(package, kind)] => {
+            let mut added = Vec::new();
+            // `--example`/`--bin` alone only search a virtual workspace's
+            // default-members, so name the package unless the user did.
+            if specs.is_empty() {
+                added.extend(["-p".to_owned(), (*package).to_owned()]);
+            }
+            added.extend([format!("--{kind}"), DESCRIBE_TARGET.to_owned()]);
+            Ok(Target {
+                kind,
+                name: DESCRIBE_TARGET.to_owned(),
+                added,
+            })
+        }
+        [] => {
+            let library = candidates.iter().find_map(|package| {
+                list(&package["targets"])
+                    .iter()
+                    .find(|target| has_kind(target, "lib"))
+                    .and_then(|target| target["name"].as_str())
+            });
+            let name = library.unwrap_or("my_app");
+            Err(format!(
+                "no `{DESCRIBE_TARGET}` example or binary in {}, so fox inspect has nothing safe to run; nothing was built or run.\n\
+                 hint: add examples/{DESCRIBE_TARGET}.rs, which builds the app with the same function as main and prints its description without serving:\n\n{}\n\n\
+                 `{name}::app` is a `pub fn app(config: ServerConfig) -> Result<App, Box<dyn std::error::Error>>` in src/lib.rs that main.rs also calls; projects created by `fox new` have both. See {GUIDE}\n\
+                 To describe through a binary that prints the description when run, pass `--assume-opt-in -- --bin <name>`. {RISK}",
+                match candidates.as_slice() {
+                    [package] => format!("package `{}`", package["name"].as_str().unwrap_or("?")),
+                    _ => "the workspace".into(),
+                },
+                describe_example(library),
+            )
+            .into())
+        }
+        many => Err(format!(
+            "several packages have a `{DESCRIBE_TARGET}` target ({}); choose one with `-- -p <package>`",
+            many.iter()
+                .map(|(package, _)| *package)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+        .into()),
+    }
+}
+
+/// A cargo command. `CARGO` is how cargo tells subprocesses which cargo
+/// runs them; outside cargo, the `cargo` on PATH is used. Git is told not
+/// to prompt on the terminal (unless the user set `GIT_TERMINAL_PROMPT`),
+/// because cargo runs in a background process group, where a prompt would
+/// stop the build.
+fn cargo_command() -> Command {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    if std::env::var_os("GIT_TERMINAL_PROMPT").is_none() {
+        command.env("GIT_TERMINAL_PROMPT", "0");
+    }
+    command
+}
+
+/// Build the target with cargo, passing the user's arguments unchanged, and
+/// return the executable's path.
+fn build(
+    manifest: &Path,
+    directory: &Path,
+    cargo_args: &[OsString],
+    target: &Target,
+    timeout: Duration,
+    session: &mut Session,
+) -> Result<PathBuf, Box<dyn Error>> {
+    let mut command = cargo_command();
+    command
+        .args([
+            "build",
+            "--message-format=json-render-diagnostics",
+            "--manifest-path",
+        ])
+        .arg(manifest)
+        .args(cargo_args)
+        .args(&target.added)
+        .current_dir(directory);
+    let output = run_bounded(session, &mut command, timeout, Scope::Cargo)?.ok_or_else(|| {
+        format!(
+            "cargo build did not finish within {} s and was stopped; raise the limit with --build-timeout <seconds>, or, if it waits for input such as git credentials, run `cargo build` once in this directory, then retry",
+            timeout.as_secs()
+        )
+    })?;
+    if !output.status.success() {
+        return Err(format!("cargo build failed:\n{}", tail(&output.stderr)).into());
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|message| {
+            message["reason"] == "compiler-artifact"
+                && message["target"]["name"] == target.name.as_str()
+                && list(&message["target"]["kind"])
+                    .iter()
+                    .any(|kind| kind == target.kind)
+        })
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .ok_or_else(|| {
+            format!(
+                "cargo build did not report the {} `{}` executable",
+                target.kind, target.name
+            )
+            .into()
+        })
+}
+
+struct Output {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    /// A process outside the group (such as a `setsid` daemon) still held
+    /// stdout or stderr open after `READ_GRACE`; only what was read by then
+    /// is here.
+    cut_short: bool,
+}
+
+/// Bytes read from a pipe so far, and whether it reached end of file.
+#[derive(Default)]
+struct Pipe {
+    bytes: Vec<u8>,
+    done: bool,
+}
+
+/// Read `source` into a shared buffer as data arrives, so a caller that
+/// stops waiting still has everything read until then.
+fn collect(mut source: impl Read + Send + 'static) -> std::sync::Arc<std::sync::Mutex<Pipe>> {
+    let pipe = std::sync::Arc::new(std::sync::Mutex::new(Pipe::default()));
+    let shared = pipe.clone();
+    thread::spawn(move || {
+        let mut chunk = [0; 8192];
+        loop {
+            match source.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => shared
+                    .lock()
+                    .expect("pipe buffer poisoned")
+                    .bytes
+                    .extend_from_slice(&chunk[..read]),
+            }
+        }
+        shared.lock().expect("pipe buffer poisoned").done = true;
+    });
+    pipe
+}
+
+/// Process-group control. The child runs in its own process group so that
+/// everything it starts can be stopped together. The group is signalled only
+/// while its leader is unreaped (alive, or exited but not yet waited for), so
+/// its id cannot have been reused by an unrelated group.
+#[cfg(all(unix, not(any(target_os = "openbsd", target_os = "redox"))))]
+mod group {
+    use rustix::io::Errno;
+    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+    use std::process::{Child, Command};
+
+    pub(super) fn isolate(command: &mut Command) {
+        std::os::unix::process::CommandExt::process_group(command, 0);
+    }
+
+    /// Whether `child` has exited, without reaping it: `Some(true)` when it
+    /// exited with status 0, `Some(false)` when it failed or was killed.
+    pub(super) fn exited(child: &mut Child) -> std::io::Result<Option<bool>> {
+        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let status = waitid(WaitId::Pid(Pid::from_child(child)), options)?;
+        #[cfg(not(target_os = "netbsd"))]
+        let success = |status: rustix::process::WaitIdStatus| status.exit_status() == Some(0);
+        // NetBSD's siginfo has no exit status here: a normal exit counts.
+        #[cfg(target_os = "netbsd")]
+        let success = |status: rustix::process::WaitIdStatus| status.exited();
+        Ok(status.map(success))
+    }
+
+    /// The processes of process group `pgid`, with their state letter
+    /// (`T` stopped, `Z` zombie...), from `/proc`.
+    #[cfg(target_os = "linux")]
+    fn members(pgid: u32) -> impl Iterator<Item = char> {
+        let entries = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+        entries.filter_map(move |entry| {
+            entry.file_name().to_str()?.parse::<u32>().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            // After the command name: state, parent id, process group id.
+            let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+            let state = fields.next()?.chars().next()?;
+            let group = fields.nth(1)?.parse::<u32>().ok()?;
+            (group == pgid).then_some(state)
+        })
+    }
+
+    /// Whether the group is stopped, as a background process is when it
+    /// reads from or writes to the terminal: its leader (everywhere) or any
+    /// member (on Linux).
+    pub(super) fn stopped(child: &mut Child) -> bool {
+        let options = WaitIdOptions::STOPPED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let leader = matches!(
+            waitid(WaitId::Pid(Pid::from_child(child)), options),
+            Ok(Some(_))
+        );
+        #[cfg(target_os = "linux")]
+        return leader || members(child.id()).any(|state| state == 'T');
+        #[cfg(not(target_os = "linux"))]
+        leader
+    }
+
+    /// Whether the group has a member that is not a zombie. While the
+    /// leader is unreaped the group id stays valid, so it is never empty;
+    /// "only zombies left" means everything in it has exited. Without
+    /// `/proc` that cannot be seen, so it is assumed to be busy.
+    fn busy(child: &mut Child) -> bool {
+        #[cfg(target_os = "linux")]
+        return members(child.id()).any(|state| state != 'Z' && state != 'X');
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = child;
+            true
+        }
+    }
+
+    /// SIGTERM the whole group (and SIGCONT it, so stopped members act on
+    /// it), wait up to `TERMINATE_GRACE` until only zombies are left, then
+    /// SIGKILL the group (see `stop`). On Linux the wait ends as soon as
+    /// every member has exited; elsewhere it lasts the whole grace period.
+    /// Call it before the child is reaped. Returns a warning if the group
+    /// could not be signalled.
+    pub(super) fn terminate(
+        child: &mut Child,
+        runtime: &tokio::runtime::Runtime,
+    ) -> Option<String> {
+        /// How long the group has after SIGTERM before it is killed.
+        const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+        let group = Pid::from_child(child);
+        if kill_process_group(group, Signal::TERM).is_ok() {
+            let _ = kill_process_group(group, Signal::CONT);
+            let deadline = std::time::Instant::now() + TERMINATE_GRACE;
+            runtime.block_on(async {
+                while busy(child) && std::time::Instant::now() < deadline {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            });
+        }
+        stop(child)
+    }
+
+    /// SIGKILL the whole group, then the child itself. Call it before the
+    /// child is reaped. Returns a warning if the group could not be signalled.
+    pub(super) fn stop(child: &mut Child) -> Option<String> {
+        let warning = match kill_process_group(Pid::from_child(child), Signal::KILL) {
+            Ok(()) | Err(Errno::SRCH) => None,
+            Err(error) => Some(format!(
+                "could not stop process group {} ({error}); stopped only its leader, so processes it started may still run",
+                child.id()
+            )),
+        };
+        let _ = child.kill();
+        warning
+    }
+}
+
+/// Without process groups: only the child itself is stopped.
+#[cfg(not(all(unix, not(any(target_os = "openbsd", target_os = "redox")))))]
+mod group {
+    use std::process::{Child, Command};
+
+    pub(super) fn isolate(_: &mut Command) {}
+
+    pub(super) fn exited(child: &mut Child) -> std::io::Result<Option<bool>> {
+        Ok(child.try_wait()?.map(|status| status.success()))
+    }
+
+    /// Without job control, nothing stops for terminal input.
+    pub(super) fn stopped(_: &mut Child) -> bool {
+        false
+    }
+
+    /// Without signals to ask with: kill `child` (Windows has no SIGTERM).
+    pub(super) fn terminate(child: &mut Child, _: &tokio::runtime::Runtime) -> Option<String> {
+        stop(child)
+    }
+
+    pub(super) fn stop(child: &mut Child) -> Option<String> {
+        let _ = child.kill();
+        Some(
+            "process groups are not supported here; processes the app started may still run".into(),
+        )
+    }
+}
+
+/// Termination requests to `fox inspect` itself, through tokio (already a
+/// dependency): SIGINT, SIGTERM, SIGHUP and SIGQUIT on Unix, Ctrl-C on
+/// Windows. Each listener is created once, so a request between two runs is
+/// kept for the next one. SIGKILL cannot be caught: the app would survive
+/// it, and `PR_SET_PDEATHSIG` needs `unsafe` (`Command::pre_exec`), which
+/// this crate forbids.
+///
+/// A signal `fox inspect` inherited as ignored (`nohup`, or SIGINT and
+/// SIGQUIT for a shell's background job) stays ignored: no listener is
+/// installed for it. On Linux that is read from `/proc/self/status`; other
+/// Unix systems have no safe way to query it, so there every listener is
+/// installed.
+struct Interrupts {
+    #[cfg(unix)]
+    interrupt: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    terminate: Option<tokio::signal::unix::Signal>,
+    /// The terminal closed.
+    #[cfg(unix)]
+    hangup: Option<tokio::signal::unix::Signal>,
+    #[cfg(unix)]
+    quit: Option<tokio::signal::unix::Signal>,
+    #[cfg(windows)]
+    ctrl_c: tokio::signal::windows::CtrlC,
+}
+
+/// Whether signal number `signal` is ignored, from a `/proc/<pid>/status`
+/// text: its `SigIgn` line is a hexadecimal mask with bit `signal - 1` set
+/// for each ignored signal.
+#[cfg(unix)]
+fn ignored_in(status: &str, signal: i32) -> bool {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+        .is_some_and(|mask| (1..=64).contains(&signal) && mask & (1 << (signal - 1)) != 0)
+}
+
+impl Interrupts {
+    fn listen() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            #[cfg(target_os = "linux")]
+            let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+            #[cfg(not(target_os = "linux"))]
+            let status = String::new();
+            let listen = |kind: SignalKind| {
+                if ignored_in(&status, kind.as_raw_value()) {
+                    Ok(None)
+                } else {
+                    signal(kind).map(Some)
+                }
+            };
+            Ok(Self {
+                interrupt: listen(SignalKind::interrupt())?,
+                terminate: listen(SignalKind::terminate())?,
+                hangup: listen(SignalKind::hangup())?,
+                quit: listen(SignalKind::quit())?,
+            })
+        }
+        #[cfg(windows)]
+        {
+            Ok(Self {
+                ctrl_c: tokio::signal::windows::ctrl_c()?,
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        Ok(Self {})
+    }
+
+    /// Resolves with the signal's name when one arrives.
+    async fn next(&mut self) -> &'static str {
+        #[cfg(unix)]
+        {
+            /// Never resolves for a signal that has no listener.
+            async fn arrived(signal: &mut Option<tokio::signal::unix::Signal>) {
+                match signal {
+                    Some(signal) => {
+                        signal.recv().await;
+                    }
+                    None => std::future::pending().await,
+                }
+            }
+            tokio::select! {
+                _ = arrived(&mut self.interrupt) => "SIGINT",
+                _ = arrived(&mut self.terminate) => "SIGTERM",
+                _ = arrived(&mut self.hangup) => "SIGHUP",
+                _ = arrived(&mut self.quit) => "SIGQUIT",
+            }
+        }
+        #[cfg(windows)]
+        {
+            self.ctrl_c.recv().await;
+            "Ctrl-C"
+        }
+        #[cfg(not(any(unix, windows)))]
+        std::future::pending().await
+    }
+}
+
+/// The runtime and signal listeners shared by every process one
+/// `fox inspect` command runs. Created once, before the first process, so a
+/// signal that arrives between two runs is still seen by the next one.
+struct Session {
+    runtime: tokio::runtime::Runtime,
+    interrupts: Interrupts,
+}
+
+impl Session {
+    fn new() -> std::io::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let interrupts = runtime.block_on(async { Interrupts::listen() })?;
+        Ok(Self {
+            runtime,
+            interrupts,
+        })
+    }
+}
+
+/// When `run_bounded` stops a run's process group. Either way the command
+/// runs in its own process group (on Unix), so everything it started can
+/// be stopped with it.
+#[derive(Clone, Copy, PartialEq)]
+enum Scope {
+    /// Cargo. Its group is stopped only on timeout or interrupt: SIGTERM,
+    /// then SIGKILL after a grace period. Cargo itself does not stop rustc
+    /// or build scripts when it gets SIGTERM, so the whole group gets it.
+    /// After any exit nothing is stopped, so helpers a build leaves (an
+    /// sccache server) keep running; on timeout or interrupt they are
+    /// stopped too (sccache starts again on demand).
+    Cargo,
+    /// The describe target. Its group is killed on timeout, interrupt or a
+    /// failed exit; after a successful exit what it started is left alone.
+    Target,
+}
+
+/// Run `command` to completion, or stop it after `timeout` and return
+/// `None`. It is stopped, with an error, when `fox inspect` receives
+/// SIGINT, SIGTERM, SIGHUP or SIGQUIT, including one received before this
+/// run started. It runs in its own process group, stopped as `scope` says
+/// while its leader is unreaped, so the group id cannot belong to another
+/// group yet. Output is collected for at most `READ_GRACE` after the
+/// command ends, so an escaped process holding a pipe open cannot hang
+/// `fox inspect`.
+fn run_bounded(
+    session: &mut Session,
+    command: &mut Command,
+    timeout: Duration,
+    scope: Scope,
+) -> Result<Option<Output>, Box<dyn Error>> {
+    let Session {
+        runtime,
+        interrupts,
+    } = session;
+    // In its own process group, the child does not get the terminal's
+    // Ctrl-C itself; `fox inspect` stops the group instead.
+    group::isolate(command);
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("cannot run {:?}: {error}", command.get_program()))?;
+    let stdout = collect(child.stdout.take().expect("stdout is piped"));
+    let stderr = collect(child.stderr.take().expect("stderr is piped"));
+    let deadline = Instant::now() + timeout;
+    // In a background process group, reading from or writing to the
+    // terminal stops a process instead of prompting; say so at once.
+    let stopped = match scope {
+        Scope::Cargo => "the build stopped waiting for terminal input (e.g. git credentials); run `cargo build` once in this directory, then retry".to_owned(),
+        Scope::Target => format!(
+            "{:?} stopped waiting for terminal input; a describe target must not read from the terminal",
+            command.get_program()
+        ),
+    };
+    let mut checked = Instant::now();
+    // `Ok(Some(success))`: exited (not reaped yet); `Ok(None)`: timed out.
+    let waited: Result<Option<bool>, String> = runtime.block_on(async {
+        loop {
+            match group::exited(&mut child) {
+                Ok(Some(success)) => return Ok(Some(success)),
+                Ok(None) if Instant::now() >= deadline => return Ok(None),
+                Ok(None) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            if checked.elapsed() >= STOPPED_CHECK {
+                checked = Instant::now();
+                if group::stopped(&mut child) {
+                    return Err(stopped.clone());
+                }
+            }
+            tokio::select! {
+                name = interrupts.next() => return Err(format!(
+                    "interrupted by {name}; stopped {:?} and every process it started",
+                    command.get_program()
+                )),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        }
+    });
+    let warning = match (scope, &waited) {
+        // A successful exit, or cargo exiting by itself: nothing to stop.
+        (_, Ok(Some(true))) | (Scope::Cargo, Ok(Some(_))) => None,
+        // Cargo timed out, stopped for input or was interrupted: SIGTERM the
+        // group, then SIGKILL it once it is done or the grace period ends.
+        (Scope::Cargo, _) => group::terminate(&mut child, runtime),
+        // The describe target timed out, stopped for input, was
+        // interrupted or failed.
+        (Scope::Target, _) => group::stop(&mut child),
+    };
+    if let Some(warning) = warning {
+        eprintln!("fox: warning: {warning}");
+    }
+    let status = child.wait()?;
+    let status = waited?.map(|_| status);
+    let grace = Instant::now() + READ_GRACE;
+    let finished = || {
+        [&stdout, &stderr]
+            .iter()
+            .all(|pipe| pipe.lock().expect("pipe buffer poisoned").done)
+    };
+    while !finished() && Instant::now() < grace {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let cut_short = !finished();
+    let take = |pipe: &std::sync::Mutex<Pipe>| {
+        std::mem::take(&mut pipe.lock().expect("pipe buffer poisoned").bytes)
+    };
+    let (stdout, stderr) = (take(&stdout), take(&stderr));
+    Ok(status.map(|status| Output {
+        status,
+        stdout,
+        stderr,
+        cut_short,
+    }))
+}
+
+/// The last lines of a process's stderr, for error messages.
+fn tail(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let lines: Vec<_> = text.lines().collect();
+    lines[lines.len().saturating_sub(20)..].join("\n")
+}
+
+fn names<'a>(values: impl IntoIterator<Item = &'a Value>, key: &str) -> Vec<String> {
+    values
+        .into_iter()
+        .filter_map(|value| value[key].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn list(value: &Value) -> &[Value] {
+    value.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+
+/// A short, human-readable summary of a description.
+fn summary(description: &Value) -> String {
+    let mut out = format!(
+        "Fox app (fox-framework {}, description format {})\n",
+        description["fox_version"].as_str().unwrap_or("?"),
+        description["format_version"]
+    );
+    let features = names_plain(list(&description["features"]));
+    out += &format!("Features: {}\n", features.join(", "));
+    let routes = list(&description["routes"]);
+    out += &format!("Routes ({}):\n", routes.len());
+    for route in routes {
+        let mut notes = Vec::new();
+        if let Some(name) = route["name"].as_str() {
+            notes.push(name.to_owned());
+        }
+        if route["openapi"] == true {
+            notes.push("openapi".into());
+        }
+        if let Some(plugin) = route["plugin"].as_str() {
+            notes.push(format!("plugin {plugin}"));
+        }
+        let notes = if notes.is_empty() {
+            String::new()
+        } else {
+            format!("  ({})", notes.join(", "))
+        };
+        out += &format!(
+            "  {:<7} {}{notes}\n",
+            route["method"].as_str().unwrap_or("?"),
+            route["path"].as_str().unwrap_or("?")
+        );
+    }
+    let middleware = list(&description["middleware"]);
+    out += &format!("Middleware ({}, in order):\n", middleware.len());
+    for (index, name) in names(middleware, "name").iter().enumerate() {
+        out += &format!("  {}. {name}\n", index + 1);
+    }
+    let plugins = list(&description["plugins"]["plugins"]);
+    let plugins: Vec<_> = plugins
+        .iter()
+        .map(|plugin| {
+            format!(
+                "{} {}",
+                plugin["name"].as_str().unwrap_or("?"),
+                plugin["version"].as_str().unwrap_or("?")
+            )
+        })
+        .collect();
+    out += &format!("Plugins ({}): {}\n", plugins.len(), or_none(&plugins));
+    let health = &description["health"];
+    let checks: Vec<_> = list(&health["checks"])
+        .iter()
+        .map(|check| {
+            format!(
+                "{} ({}, {} ms)",
+                check["name"].as_str().unwrap_or("?"),
+                if check["required"] == true {
+                    "required"
+                } else {
+                    "optional"
+                },
+                check["timeout_ms"]
+            )
+        })
+        .collect();
+    out += &format!("Health checks ({}): {}\n", checks.len(), or_none(&checks));
+    let endpoints = &health["endpoints"];
+    if endpoints.is_object() {
+        out += &format!(
+            "Health endpoints: {} (liveness), {} (readiness)\n",
+            endpoints["liveness_path"].as_str().unwrap_or("?"),
+            endpoints["readiness_path"].as_str().unwrap_or("?")
+        );
+    } else {
+        out += "Health endpoints: none\n";
+    }
+    out += &format!(
+        "OpenAPI: {}\n",
+        description["openapi"]["path"].as_str().unwrap_or("none")
+    );
+    out += &format!(
+        "Telemetry: {} hook, observability {}\n",
+        if description["telemetry"]["custom_hook"] == true {
+            "custom"
+        } else {
+            "default"
+        },
+        if description["telemetry"]["observability"] == true {
+            "on"
+        } else {
+            "off"
+        }
+    );
+    let config: Vec<_> = list(&description["config"])
+        .iter()
+        .map(|schema| {
+            format!(
+                "{} ({} fields)",
+                schema["name"].as_str().unwrap_or("?"),
+                list(&schema["fields"]).len()
+            )
+        })
+        .collect();
+    out += &format!(
+        "Config schema: {} (defaults and limits in --json)\n",
+        or_none(&config)
+    );
+    out
+}
+
+fn names_plain(values: &[Value]) -> Vec<String> {
+    values
+        .iter()
+        .filter_map(|value| value.as_str().map(str::to_owned))
+        .collect()
+}
+
+fn or_none(items: &[String]) -> String {
+    if items.is_empty() {
+        "none".into()
+    } else {
+        items.join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn options_parse_and_reject_unknown_flags() {
+        let parsed = |args: &[&str]| parse(args.iter().map(OsString::from));
+        let options = parsed(&["app", "--json", "--timeout", "5", "--", "--offline"]).unwrap();
+        assert_eq!(options.directory, PathBuf::from("app"));
+        assert!(options.json);
+        assert_eq!(options.timeout, Duration::from_secs(5));
+        assert_eq!(options.cargo_args, [OsString::from("--offline")]);
+        assert_eq!(parsed(&[]).unwrap().directory, PathBuf::from("."));
+        assert!(!parsed(&[]).unwrap().assume_opt_in);
+        assert_eq!(parsed(&[]).unwrap().build_timeout, DEFAULT_BUILD_TIMEOUT);
+        let options = parsed(&["--assume-opt-in", "--build-timeout", "1800"]).unwrap();
+        assert!(options.assume_opt_in);
+        assert_eq!(options.build_timeout, Duration::from_secs(1800));
+        for bad in [
+            &["--yaml"][..],
+            &["a", "b"],
+            &["--timeout"],
+            &["--timeout", "0"],
+            &["--timeout", "x"],
+            &["--build-timeout"],
+            &["--build-timeout", "0"],
+            &["--build-timeout", "86401"],
+        ] {
+            assert!(parsed(bad).is_err(), "{bad:?}");
+        }
+        // Options fox inspect passes to cargo itself cannot follow `--`.
+        for own in [
+            &["--", "--manifest-path", "x/Cargo.toml"][..],
+            &["--", "--offline", "--manifest-path=x/Cargo.toml"],
+            &["--", "--message-format", "short"],
+            &["--", "--message-format=json"],
+        ] {
+            let error = parsed(own).err().expect("refused").to_string();
+            assert!(error.contains("fox inspect <directory>"), "{error}");
+        }
+    }
+
+    #[test]
+    fn cargo_options_and_package_specs_parse_in_every_form() {
+        let args: Vec<OsString> = [
+            "--offline",
+            "-p",
+            "one",
+            "-ptwo",
+            "-p=three",
+            "--package",
+            "four@1.0.0",
+            "--package=five",
+            "--example=ex",
+            "--bin",
+            "b",
+            "--features",
+            "x",
+        ]
+        .iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(
+            cargo_values(&args, "--package", Some("-p")),
+            ["one", "two", "three", "four@1.0.0", "five"]
+        );
+        assert_eq!(cargo_values(&args, "--example", None), ["ex"]);
+        assert_eq!(cargo_values(&args, "--bin", None), ["b"]);
+        assert!(cargo_values(&args, "--lib", None).is_empty());
+        for (spec, name) in [
+            ("server", "server"),
+            ("server@0.1.0", "server"),
+            ("server:0.1.0", "server"),
+            ("path+file:///work/server#0.1.0", "server"),
+            ("path+file:///work/dir#server@0.1.0", "server"),
+            ("https://github.com/o/r#server@1.2.3", "server"),
+            ("https://github.com/o/server", "server"),
+        ] {
+            assert_eq!(package_name(spec), name, "{spec}");
+        }
+    }
+
+    #[test]
+    fn package_globs_match_like_cargo() {
+        for (pattern, name, matches) in [
+            ("server", "server", true),
+            ("server", "servers", false),
+            ("svc-*", "svc-api", true),
+            ("svc-*", "svc-", true),
+            ("svc-*", "api", false),
+            ("*-api", "svc-api", true),
+            ("svc-?", "svc-a", true),
+            ("svc-?", "svc-ab", false),
+            ("svc-[ab]", "svc-b", true),
+            ("svc-[ab]", "svc-c", false),
+            ("svc-[a-c]x", "svc-bx", true),
+            ("svc-[!a-c]", "svc-d", true),
+            ("svc-[!a-c]", "svc-a", false),
+            ("a[", "a[", true),
+            ("*", "anything", true),
+        ] {
+            assert_eq!(glob_match(pattern, name), matches, "{pattern} {name}");
+        }
+    }
+
+    #[test]
+    fn the_hint_is_a_five_line_describe_example() {
+        let example = describe_example(Some("hello_fox"));
+        assert_eq!(example.lines().count(), 5);
+        assert!(example.contains("hello_fox::app(fox_framework::ServerConfig::default())?"));
+        assert!(example.contains("fox_framework::inspect::describe_json(&app)"));
+        assert!(
+            include_str!("../../scaffold/fox-describe.rs").contains(
+                &example
+                    .replace("hello_fox", "__CRATE__")
+                    .lines()
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignored_signals_are_read_from_the_sigign_mask() {
+        // SIGHUP (1) and SIGQUIT (3) ignored.
+        let status = "Name:\tfox\nSigBlk:\t0000000000000002\nSigIgn:\t0000000000000005\n";
+        assert!(ignored_in(status, 1));
+        assert!(!ignored_in(status, 2));
+        assert!(ignored_in(status, 3));
+        assert!(!ignored_in(status, 15));
+        assert!(!ignored_in("", 1));
+        assert!(!ignored_in(status, 0));
+    }
+
+    /// A signal that arrives before a run starts (for example between the
+    /// build and the run) stops that run instead of being lost.
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_between_runs_is_not_lost() {
+        let mut session = Session::new().unwrap();
+        let sent = Command::new("kill")
+            .args(["-HUP", &std::process::id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let started = Instant::now();
+        let error = run_bounded(
+            &mut session,
+            Command::new("sleep").arg("30"),
+            Duration::from_secs(60),
+            Scope::Cargo,
+        )
+        .err()
+        .expect("the run was interrupted");
+        assert!(
+            error.to_string().contains("interrupted by SIGHUP"),
+            "{error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// The group is signalled before its leader is reaped: `exited` leaves
+    /// the exited child a zombie (so its process group id stays reserved),
+    /// and only `wait` after `stop` reaps it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn exit_is_detected_without_reaping_the_group_leader() {
+        let mut command = Command::new("true");
+        group::isolate(&mut command);
+        let mut child = command.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while group::exited(&mut child).unwrap().is_none() {
+            assert!(Instant::now() < deadline, "`true` did not exit");
+            thread::sleep(Duration::from_millis(10));
+        }
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", child.id())).unwrap();
+        let state = stat.rsplit(')').next().unwrap().trim_start();
+        assert!(state.starts_with('Z'), "{stat}");
+        assert_eq!(group::stop(&mut child), None);
+        assert!(child.wait().unwrap().success());
+        assert!(!Path::new(&format!("/proc/{}", child.id())).exists());
+    }
+}

@@ -223,10 +223,9 @@ impl JsonApi {
                 Ok(response)
             })
         });
-        router::register(
-            &mut self.routes,
-            Route::new(operation.method.clone(), &operation.path, handler)?,
-        )?;
+        let mut route = Route::new(operation.method.clone(), &operation.path, handler)?;
+        route.name = Some(operation.id.clone());
+        router::register(&mut self.routes, route)?;
         self.ids.insert(operation.id.clone());
         self.operations.push(Documented {
             path,
@@ -243,6 +242,39 @@ impl JsonApi {
         for route in self.routes {
             router::register(&mut app.routes, route)?;
         }
+        Ok(app)
+    }
+
+    /// Mount the operations like [`JsonApi::mount`] and serve their OpenAPI
+    /// 3.1 document (see [`JsonApi::document`]) with `GET path`.
+    ///
+    /// [`App::describe`] reports `path` as the app's OpenAPI document. An app
+    /// serves at most one document this way; a second call fails, as does a
+    /// path that conflicts with an existing route.
+    pub fn mount_with_openapi(
+        self,
+        app: App,
+        path: &str,
+        title: &str,
+        version: &str,
+    ) -> Result<App, RouteError> {
+        if app.openapi_path.is_some() {
+            return Err(RouteError(
+                "an OpenAPI document is already mounted on this app".into(),
+            ));
+        }
+        let document = Arc::new(self.document(title, version));
+        // Only these operations are in the document this app serves.
+        let mut api = self;
+        for route in &mut api.routes {
+            route.openapi = true;
+        }
+        let mut app = api.mount(app)?.route(Method::GET, path, move |_| {
+            let document = document.clone();
+            async move { json(&*document) }
+        })?;
+        app.name_last_route("fox.openapi");
+        app.openapi_path = Some(path.to_owned());
         Ok(app)
     }
 

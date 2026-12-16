@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- New `fox inspect [--json]` ([#144](https://github.com/lnavarrocarter/fox-framework/issues/144),
+  experimental): describes an app as versioned JSON (`format_version: 1`,
+  schema in `docs/contracts/app-description-v1.schema.json`): routes (sorted,
+  with name, OpenAPI flag and owning plugin), middleware in order, the plugin
+  snapshot, health checks and endpoints, the OpenAPI path, telemetry, enabled
+  features and the static schema of `ServerConfig`/`HealthConfig`, never
+  config values or secrets. The library side is the pure `App::describe()`
+  and `inspect::describe_json` in the new `inspect` module. `fox inspect`
+  never runs the server: it builds and runs the package's `fox-describe`
+  example (or binary), which builds the app with the same function as
+  `main` and prints the description, and fails before building, with the
+  five-line file to add, when there is none. `-- --example <name>` or
+  `--assume-opt-in -- --bin <name>` choose another target; cargo arguments
+  pass through unchanged (except `--manifest-path` and `--message-format`,
+  which `fox inspect` sets and refuses; `-p` globs are matched); `--timeout` and `--build-timeout` bound the run
+  and the build. On Unix the target runs in its own process group, stopped
+  as a whole on timeout, failure, SIGINT, SIGTERM, SIGHUP or SIGQUIT (an
+  inherited ignored signal stays ignored on Linux, so `nohup` works);
+  cargo's group is stopped only on timeout or a signal (SIGTERM, then
+  SIGKILL once it is done or after 3 s), so build helpers such as
+  `sccache` survive normal runs; a build stopped for terminal input (git
+  credentials) fails at once with a hint, and git is told not to prompt.
+  `routes[].openapi` is true only for operations mounted with
+  `mount_with_openapi`.
+  `fox new` refuses names whose crate name is one of the generated
+  dependencies (`tokio`, `serde-json`, …) or a sysroot crate (`std`,
+  `core`, `alloc`, `test`, `proc-macro`).
+  `fox new` projects now build the app in `src/lib.rs` (`pub fn app`),
+  serve it from `src/main.rs` and describe it in
+  `examples/fox-describe.rs`. New `JsonApi::mount_with_openapi` mounts
+  operations and serves their OpenAPI document at a path.
 - New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
   phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,
   `StartContext`, `ShutdownContext` and the typed `PluginError`, plus

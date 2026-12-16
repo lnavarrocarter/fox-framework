@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lnavarrocarter.github.io/fox-framework/contracts/app-description-v1.schema.json",
+  "title": "Fox app description, format_version 1",
+  "description": "Output of App::describe, fox_framework::inspect::describe_json and `fox inspect --json`. Structure only: never configuration values or secrets. New optional fields may appear within format_version 1; removing a field or changing its meaning bumps the version.",
+  "type": "object",
+  "required": ["format_version", "fox_version", "features", "routes", "middleware", "plugins", "health", "openapi", "telemetry", "config"],
+  "properties": {
+    "format_version": {"const": 1},
+    "fox_version": {"type": "string", "minLength": 1},
+    "features": {
+      "description": "Enabled cargo features of fox-framework, sorted.",
+      "type": "array",
+      "items": {"enum": ["ai", "auth", "health", "models", "plugins", "resilience", "server", "site", "streaming"]},
+      "uniqueItems": true
+    },
+    "routes": {
+      "description": "Sorted by path, then method.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["method", "path", "name", "openapi", "plugin"],
+        "properties": {
+          "method": {"type": "string", "minLength": 1},
+          "path": {"type": "string", "pattern": "^/"},
+          "name": {"type": ["string", "null"]},
+          "openapi": {"type": "boolean"},
+          "plugin": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "middleware": {
+      "description": "In execution order.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "plugin"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "plugin": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "plugins": {
+      "description": "The PluginSnapshot of App::plugins, in registration order.",
+      "type": "object",
+      "required": ["format_version", "plugins"],
+      "properties": {
+        "format_version": {"const": 1},
+        "plugins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "version", "depends_on", "state", "start_timeout_ms", "registered"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "version": {"type": "string", "minLength": 1},
+              "depends_on": {"type": "array", "items": {"type": "string"}},
+              "state": {"enum": ["registered", "starting", "running", "stopping", "stopped", "failed"]},
+              "start_timeout_ms": {"type": "integer", "minimum": 0},
+              "registered": {
+                "type": "object",
+                "required": ["routes", "middleware", "health_checks", "services", "telemetry"],
+                "properties": {
+                  "routes": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["method", "path"],
+                      "properties": {"method": {"type": "string"}, "path": {"type": "string"}}
+                    }
+                  },
+                  "middleware": {"type": "integer", "minimum": 0},
+                  "health_checks": {"type": "array", "items": {"type": "string"}},
+                  "services": {"type": "array", "items": {"type": "string"}},
+                  "telemetry": {"type": "boolean"}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "health": {
+      "type": "object",
+      "required": ["endpoints", "checks"],
+      "properties": {
+        "endpoints": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["liveness_path", "readiness_path"],
+              "properties": {
+                "liveness_path": {"type": "string", "pattern": "^/"},
+                "readiness_path": {"type": "string", "pattern": "^/"}
+              }
+            }
+          ]
+        },
+        "checks": {
+          "description": "Sorted by name.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "required", "timeout_ms", "plugin"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "required": {"type": "boolean"},
+              "timeout_ms": {"type": "integer", "minimum": 0},
+              "plugin": {"type": ["string", "null"]}
+            }
+          }
+        }
+      }
+    },
+    "openapi": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["path"],
+          "properties": {"path": {"type": "string", "pattern": "^/"}}
+        }
+      ]
+    },
+    "telemetry": {
+      "type": "object",
+      "required": ["custom_hook", "observability"],
+      "properties": {
+        "custom_hook": {"type": "boolean"},
+        "observability": {"type": "boolean"}
+      }
+    },
+    "config": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "fields"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1},
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "type", "unit", "default", "min", "max", "rule"],
+              "properties": {
+                "name": {"type": "string", "minLength": 1},
+                "type": {"enum": ["socket_address", "integer", "duration", "path"]},
+                "unit": {"enum": ["bytes", "ms", null]},
+                "default": {"type": ["string", "integer", "boolean", "null"]},
+                "min": {"type": ["integer", "null"], "minimum": 0},
+                "max": {"type": ["integer", "null"], "minimum": 0},
+                "rule": {"type": "string", "minLength": 1}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
