@@ -18,7 +18,10 @@
   The `fox` binary now requires the `site` feature (`cargo install --path .
   --locked --features site`), so the CLI always checks site manifests; a
   library build without `site` reports an unchecked manifest as an error
-  (`FOX-P0002`). Template spans are sharper: duplicate inputs point at the
+  (`FOX-P0002`), as is a walk cut short (`FOX-P0004`). Templates a manifest
+  names but no page imports are compiled too. Symbolic links inside the
+  project are followed (loops end); broken or outside links are reported
+  (`FOX-P0005` error for a manifest, `FOX-P0006` warning otherwise). Template spans are sharper: duplicate inputs point at the
   name, non-literal defaults at the expression, and HTML rejections such as
   `unsupported_html_element` at the line and column where the offending tag
   starts (LF, CRLF and lone CR all count as line breaks) instead of the

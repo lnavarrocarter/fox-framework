@@ -1607,11 +1607,33 @@ static CATALOGUE: &[CodeInfo] = &[
         "FOX-P0004",
         Source::Project,
         "walk_limit",
-        Severity::Warning,
+        Severity::Error,
         [
             "Project too large to check completely",
-            "`fox check` stops after 10,000 entries or 32 directory levels; files beyond that were not checked.",
+            "`fox check` stops after 10,000 entries or 32 directory levels; files beyond that were not checked, so the run is an error, never a pass.",
             "Run `fox check` on a subdirectory.",
+        ],
+    ),
+    entry(
+        "FOX-P0005",
+        Source::Project,
+        "manifest_link_not_followed",
+        Severity::Error,
+        [
+            "Linked site manifest not checked",
+            "A `fox.site.json` in the project is a symbolic link that is broken or points outside the project directory, so it was not checked.",
+            "Point the link at a manifest inside the project, or run `fox check` on the directory that holds the manifest.",
+        ],
+    ),
+    entry(
+        "FOX-P0006",
+        Source::Project,
+        "link_not_followed",
+        Severity::Warning,
+        [
+            "Linked path not followed",
+            "A symbolic link in the project is broken or points outside the project directory, so `fox check` did not follow it; anything behind it was not checked.",
+            "Point the link inside the project, remove it, or run `fox check` on its target.",
         ],
     ),
 ];

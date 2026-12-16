@@ -276,6 +276,17 @@ impl Engine {
         bundle::compile(self, entry, sources)
     }
 
+    /// Compile module `id` of `sources` and its imports without requiring
+    /// a document entry (for checking modules no bundle reaches).
+    #[cfg_attr(not(feature = "site"), allow(dead_code))]
+    pub(crate) fn check_module(
+        self: &Arc<Self>,
+        id: &str,
+        sources: &BTreeMap<String, String>,
+    ) -> Result<(), BundleDiagnostic> {
+        bundle::check_module(self, id, sources)
+    }
+
     /// Compile and statically validate a complete `.fox` source document.
     pub fn compile(self: &Arc<Self>, source: &str) -> Result<CompiledTemplate, Diagnostic> {
         self.compile_with(source, Cancellation::default())

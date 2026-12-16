@@ -129,10 +129,16 @@ What it checks today:
   page's data and bindings against the data type, with the JSON Pointer of
   the first mismatch; an in-memory render of each page; and the publication
   rules `fox site build` applies (routes, assets and limits). Nothing is
-  written.
+  written. Templates and page modules the manifest names but no page
+  imports are compiled on their own, with the manifest's types.
 - Every `.fox` file: compiled if a manifest references it. Otherwise it is
   listed as not checked (`FOX-P0001`, a note) because its data type and
   helpers are registered in Rust code that `fox check` cannot see.
+- Symbolic links that resolve inside the project are followed, each real
+  directory once, so link loops end. A broken link, or one that leaves the
+  project, is reported: an error for a `fox.site.json` (`FOX-P0005`), a
+  warning otherwise (`FOX-P0006`). A walk cut short by the size limits
+  (`FOX-P0004`) is an error: unchecked files never pass.
 
 What it does not check yet:
 
@@ -353,5 +359,7 @@ checker's identifier the code replaces.
 | `FOX-P0001` | `template_not_checked` | info | Template not checked | This `.fox` file is not referenced by any `fox.site.json`. Its data type and helpers are registered in Rust, which `fox check` cannot see yet, so it was not compiled. | Compile it in a Rust test with the same `EngineBuilder` your app uses, or list it in a `fox.site.json`. |
 | `FOX-P0002` | `site_feature_missing` | error | Site manifest not checked | The `fox` CLI always has the `site` feature, but this library build does not, so `fox.site.json` and its templates were not checked. An unchecked manifest is an error, never a pass. | Build with the `site` feature, or run the `fox` CLI: `fox check --json`. |
 | `FOX-P0003` | `unreadable_path` | error | Project path cannot be read | `fox check` could not read a file or directory in the project. | Check the path's permissions, or remove the broken entry. |
-| `FOX-P0004` | `walk_limit` | warning | Project too large to check completely | `fox check` stops after 10,000 entries or 32 directory levels; files beyond that were not checked. | Run `fox check` on a subdirectory. |
+| `FOX-P0004` | `walk_limit` | error | Project too large to check completely | `fox check` stops after 10,000 entries or 32 directory levels; files beyond that were not checked, so the run is an error, never a pass. | Run `fox check` on a subdirectory. |
+| `FOX-P0005` | `manifest_link_not_followed` | error | Linked site manifest not checked | A `fox.site.json` in the project is a symbolic link that is broken or points outside the project directory, so it was not checked. | Point the link at a manifest inside the project, or run `fox check` on the directory that holds the manifest. |
+| `FOX-P0006` | `link_not_followed` | warning | Linked path not followed | A symbolic link in the project is broken or points outside the project directory, so `fox check` did not follow it; anything behind it was not checked. | Point the link inside the project, remove it, or run `fox check` on its target. |
 <!-- fox:diagnostic-catalogue:end -->

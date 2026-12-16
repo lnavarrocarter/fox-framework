@@ -13,8 +13,11 @@ const MANIFEST: &str = "fox.site.json";
 
 /// The files `fox check` found in a project.
 ///
-/// Discovery walks the directory tree without following symlinks and skips
-/// hidden entries, `target` and `node_modules`.
+/// Discovery walks the directory tree and skips hidden entries, `target` and
+/// `node_modules`. Symbolic links that resolve inside the project are
+/// followed (each real directory and file is visited once, under its real
+/// path, so link loops end); broken links and links that leave the project
+/// are reported (`FOX-P0005` for a `fox.site.json`, else `FOX-P0006`).
 #[derive(Clone, Debug)]
 pub struct Project {
     root: PathBuf,
@@ -55,14 +58,21 @@ impl Project {
             }
             return Ok(project);
         }
-        let mut entries = 0;
-        project.walk(Path::new(""), 0, &mut entries);
+        let real = fs::canonicalize(path)?;
+        let mut walk = Walk {
+            visited: BTreeSet::from([real.clone()]),
+            real,
+            entries: 0,
+        };
+        project.walk(Path::new(""), 0, &mut walk);
         project.manifests.sort();
+        project.manifests.dedup();
         project.templates.sort();
+        project.templates.dedup();
         Ok(project)
     }
 
-    fn walk(&mut self, relative: &Path, depth: usize, entries: &mut usize) {
+    fn walk(&mut self, relative: &Path, depth: usize, walk: &mut Walk) {
         let directory = self.root.join(relative);
         let listing = match fs::read_dir(&directory) {
             Ok(listing) => listing,
@@ -80,8 +90,8 @@ impl Project {
         }
         children.sort_by_key(|entry| entry.file_name());
         for entry in children {
-            *entries += 1;
-            if *entries > MAX_ENTRIES {
+            walk.entries += 1;
+            if walk.entries > MAX_ENTRIES {
                 self.limit(relative);
                 return;
             }
@@ -99,18 +109,70 @@ impl Project {
                     continue;
                 }
             };
-            if kind.is_dir() {
-                if depth + 1 >= MAX_DEPTH {
-                    self.limit(&child);
-                } else {
-                    self.walk(&child, depth + 1, entries);
-                }
+            if kind.is_symlink() {
+                self.link(&child, &name, depth, walk);
+            } else if kind.is_dir() {
+                self.directory(&child, depth, walk);
             } else if kind.is_file() {
-                if name == MANIFEST {
-                    self.manifests.push(display(&child));
-                } else if name.ends_with(".fox") {
-                    self.templates.push(display(&child));
-                }
+                self.file(&child, &name);
+            }
+        }
+    }
+
+    fn directory(&mut self, relative: &Path, depth: usize, walk: &mut Walk) {
+        // A directory reached twice (through a link) is walked once.
+        let real = walk.real.join(relative);
+        if !walk.visited.insert(fs::canonicalize(&real).unwrap_or(real)) {
+            return;
+        }
+        if depth + 1 >= MAX_DEPTH {
+            self.limit(relative);
+        } else {
+            self.walk(relative, depth + 1, walk);
+        }
+    }
+
+    fn file(&mut self, relative: &Path, name: &str) {
+        if name == MANIFEST {
+            self.manifests.push(display(relative));
+        } else if name.ends_with(".fox") {
+            self.templates.push(display(relative));
+        }
+    }
+
+    /// Follow a symbolic link that resolves inside the project, under its
+    /// real path; report one that is broken or leaves the project.
+    fn link(&mut self, relative: &Path, name: &str, depth: usize, walk: &mut Walk) {
+        let target = fs::canonicalize(self.root.join(relative));
+        let inside = target.as_ref().ok().and_then(|target| {
+            let rest = target.strip_prefix(&walk.real).ok()?;
+            Some((rest.to_path_buf(), fs::metadata(target).ok()?))
+        });
+        match inside {
+            Some((rest, metadata)) if metadata.is_dir() => self.directory(&rest, depth, walk),
+            // Classified by the link's name. A manifest is checked at its
+            // real path (its relative paths resolve from there); a template
+            // keeps the link's path, the one a manifest beside it names.
+            Some((rest, metadata)) if metadata.is_file() && name == MANIFEST => {
+                self.file(&rest, name);
+            }
+            Some((_, metadata)) if metadata.is_file() => self.file(relative, name),
+            Some(_) => {}
+            None => {
+                let shown = display(relative);
+                let why = match target {
+                    Ok(target) => format!("points outside the project, to `{}`", target.display()),
+                    Err(error) => format!("is broken: {error}"),
+                };
+                let code = if name == MANIFEST {
+                    "FOX-P0005"
+                } else {
+                    "FOX-P0006"
+                };
+                self.diagnostics.push(
+                    Diagnostic::new(code, format!("`{shown}` was not followed: the link {why}"))
+                        .in_file(shown),
+                );
             }
         }
     }
@@ -153,6 +215,14 @@ impl Project {
     pub fn templates(&self) -> &[String] {
         &self.templates
     }
+}
+
+/// Walk state: the project's real path, every real directory visited (to end
+/// link loops) and the entry count.
+struct Walk {
+    real: PathBuf,
+    visited: BTreeSet<PathBuf>,
+    entries: usize,
 }
 
 fn display(path: &Path) -> String {

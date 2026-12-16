@@ -374,7 +374,8 @@ impl HtmlPlan {
             lines: source_lines(source, offset, &expanded),
             lower: source.to_ascii_lowercase(),
             offset,
-            tag: None,
+            cursor: 0,
+            tag_at: None,
         });
         let sink = Arena {
             nodes: RefCell::new(vec![Node {
@@ -1160,8 +1161,33 @@ struct ParseState<'a> {
     /// the current tag starts when a failure is reported.
     lower: String,
     offset: usize,
-    /// The current tag token (name, closing) and its tokenizer line index.
-    tag: Option<(String, bool, usize)>,
+    /// Position in `lower` just past the last tag or comment matched; tokens
+    /// arrive in source order, so each search starts here and never looks
+    /// inside an earlier tag's attributes or an earlier comment.
+    cursor: usize,
+    /// Where the current tag token starts in `lower`, if it is a tag.
+    tag_at: Option<usize>,
+}
+
+/// Index just past the `>` that closes the tag whose name ends at `from`,
+/// skipping quoted attribute values.
+fn tag_end(text: &[u8], from: usize) -> usize {
+    let (mut quote, mut after_equals) = (None, false);
+    for (index, byte) in text.iter().enumerate().skip(from) {
+        match quote {
+            Some(open) if *byte == open => quote = None,
+            Some(_) => {}
+            None if *byte == b'>' => return index + 1,
+            None if after_equals && matches!(byte, b'"' | b'\'') => {
+                quote = Some(*byte);
+                after_equals = false;
+            }
+            None if *byte == b'=' => after_equals = true,
+            None if !byte.is_ascii_whitespace() => after_equals = false,
+            None => {}
+        }
+    }
+    text.len()
 }
 
 /// Byte offsets where each line starts. A line ends at LF, CRLF or a lone CR,
@@ -1202,46 +1228,61 @@ fn source_lines(source: &str, offset: usize, tokenized: &str) -> Vec<SourceSpan>
 
 impl ParseState<'_> {
     /// Attribute later failures to tokenizer line `line` (1-based), where
-    /// the current token ends; `tag` is the token's tag, if it is one.
-    fn focus(&mut self, line: u64, tag: Option<(&str, bool)>) {
+    /// the current token ends.
+    fn focus(&mut self, line: u64) {
         let index = usize::try_from(line).ok().and_then(|l| l.checked_sub(1));
         self.span = index
             .and_then(|index| self.lines.get(index).copied())
             .unwrap_or(self.whole);
-        self.tag = match (tag, index) {
-            (Some((name, closing)), Some(index)) if index < self.lines.len() => {
-                Some((name.to_owned(), closing, index))
-            }
-            _ => None,
-        };
     }
 
-    /// The span of the line where the current tag starts: html5ever reports
-    /// the line where a tag ends, which differs for multi-line tags. Only run
-    /// when reporting a failure, so it costs one backward search.
-    fn tag_start(&self) -> Option<SourceSpan> {
-        let (name, closing, index) = self.tag.as_ref()?;
-        let end = self.lines.get(*index)?.end.checked_sub(self.offset)?;
-        let needle = if *closing {
-            format!("</{name}")
-        } else {
-            format!("<{name}")
+    /// Follow `token` in the source: html5ever reports only the line where a
+    /// token ends, so find where a tag starts by searching forward from the
+    /// end of the previous tag or comment. The cursor only moves forward, so
+    /// the whole parse searches the source once.
+    fn advance(&mut self, token: &Token) {
+        self.tag_at = None;
+        let Some(rest) = self.lower.get(self.cursor..) else {
+            return;
         };
-        let mut before = self.lower.get(..end)?;
-        loop {
-            let found = before.rfind(&needle)?;
-            let next = self.lower.as_bytes().get(found + needle.len());
-            if next.is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/')) {
-                let at = found + self.offset;
-                let line = self.lines.partition_point(|line| line.start <= at);
-                let line = self.lines.get(line.checked_sub(1)?)?;
-                return Some(SourceSpan {
-                    start: at,
-                    end: line.end.max(at),
-                });
+        match token {
+            Token::TagToken(tag) => {
+                let closing = if tag.kind == TagKind::EndTag { "/" } else { "" };
+                let needle = format!("<{closing}{}", &*tag.name);
+                let mut from = 0;
+                while let Some(found) = rest[from..].find(&needle) {
+                    let at = self.cursor + from + found;
+                    let next = self.lower.as_bytes().get(at + needle.len());
+                    if next.is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/')) {
+                        self.tag_at = Some(at);
+                        self.cursor = tag_end(self.lower.as_bytes(), at + needle.len());
+                        return;
+                    }
+                    from += found + needle.len();
+                }
             }
-            before = &before[..found];
+            Token::CommentToken(_) => {
+                if let Some(open) = rest.find("<!--") {
+                    let body = self.cursor + open + 4;
+                    self.cursor = self.lower[body..]
+                        .find("-->")
+                        .map_or(self.lower.len(), |close| body + close + 3);
+                }
+            }
+            _ => {}
         }
+    }
+
+    /// From where the current tag starts to the end of that line.
+    fn tag_start(&self) -> Option<SourceSpan> {
+        let at = self.tag_at?;
+        let line = self.lower[at..]
+            .find(['\n', '\r'])
+            .unwrap_or(self.lower.len() - at);
+        Some(SourceSpan {
+            start: self.offset + at,
+            end: self.offset + at + line,
+        })
     }
 
     fn charge(&mut self, units: usize) -> bool {
@@ -1298,11 +1339,8 @@ impl TokenSink for Guard<'_, '_> {
     fn process_token(&self, token: Token, line: u64) -> TokenSinkResult<Handle> {
         {
             let mut state = self.state.borrow_mut();
-            let tag = match &token {
-                Token::TagToken(tag) => Some((tag.name.as_ref(), tag.kind == TagKind::EndTag)),
-                _ => None,
-            };
-            state.focus(line, tag);
+            state.focus(line);
+            state.advance(&token);
             if !state.charge(1) {
                 return TokenSinkResult::Continue;
             }
@@ -1853,7 +1891,8 @@ mod tests {
             lines: Vec::new(),
             lower: String::new(),
             offset: 0,
-            tag: None,
+            cursor: 0,
+            tag_at: None,
         });
         let arena = Arena {
             nodes: RefCell::new(vec![Node {

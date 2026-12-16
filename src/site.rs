@@ -1029,11 +1029,17 @@ struct Checker {
     /// Per-file read ceiling: the manifest's effective `limits.input_bytes`
     /// once it is parsed, as `fox site build` applies it.
     input_bytes: usize,
+    /// Shared template ids some page's bundle compiled.
+    reached: BTreeSet<String>,
 }
 
 impl Checker {
     fn push(&mut self, diagnostic: Finding) {
-        self.out.diagnostics.push(diagnostic);
+        // A module reached by several pages, or checked standalone after a
+        // page failed, reports the same finding once.
+        if !self.out.diagnostics.contains(&diagnostic) {
+            self.out.diagnostics.push(diagnostic);
+        }
     }
 
     fn read(&mut self, root: &Dir, path: &str) -> Option<Vec<u8>> {
@@ -1149,6 +1155,7 @@ impl Checker {
         for page in &config.pages {
             self.page(&root, &engine, &config, page, &name);
         }
+        self.unreached(&root, &engine, &config, &name);
         let clean = !self
             .out
             .diagnostics
@@ -1276,8 +1283,9 @@ impl Checker {
                 }
             }
         };
-        let finding = match engine.compile_bundle(&page.template, &sources) {
-            Err(error) => Some(locate(&error)),
+        let compiled = engine.compile_bundle(&page.template, &sources);
+        let finding = match &compiled {
+            Err(error) => Some(locate(error)),
             Ok(plan) => match (data, bindings) {
                 (Some(data), Some(bindings)) => {
                     plan.render(&data, &bindings).err().map(|e| locate(&e))
@@ -1286,6 +1294,71 @@ impl Checker {
             },
         };
         if let Some(finding) = finding {
+            self.push(finding);
+        }
+        let reached: BTreeSet<String> = match &compiled {
+            Ok(plan) => plan.module_ids().map(Into::into).collect(),
+            Err(_) => BTreeSet::new(),
+        };
+        // A page module this page's entry does not import is still compiled,
+        // with the page's other modules, so a broken one never passes.
+        for id in page.modules.keys().filter(|id| !reached.contains(*id)) {
+            if let Err(error) = engine.check_module(id, &sources) {
+                self.push(locate(&error));
+            }
+        }
+        self.reached.extend(
+            reached
+                .into_iter()
+                .filter(|id| !page.modules.contains_key(id)),
+        );
+    }
+
+    /// Compile every shared template no page reaches, standalone with the
+    /// manifest's types: a template the manifest names is checked even when
+    /// it is unused.
+    fn unreached(
+        &mut self,
+        root: &Dir,
+        engine: &Arc<crate::template::Engine>,
+        config: &Config,
+        name: &str,
+    ) {
+        let mut sources = BTreeMap::new();
+        let mut files = BTreeMap::new();
+        for (id, module) in &config.templates {
+            // Unreadable modules were reported when a page read them.
+            let Some(source) = self.module(root, module) else {
+                return;
+            };
+            sources.insert(id.clone(), source);
+            files.insert(id.clone(), module_path(module));
+        }
+        let unreached: Vec<&String> = config
+            .templates
+            .keys()
+            .filter(|id| !self.reached.contains(*id))
+            .collect();
+        for id in unreached {
+            let Err(error) = engine.check_module(id, &sources) else {
+                continue;
+            };
+            let module = error.module.as_deref().unwrap_or(id);
+            let finding = match files.get(module) {
+                Some((path, markdown)) => {
+                    let source = if *markdown { None } else { sources.get(module) };
+                    Finding::from_template(
+                        &error.diagnostic,
+                        source.map(String::as_str),
+                        Some(path),
+                    )
+                }
+                None => {
+                    let mut finding = Finding::from_template(&error.diagnostic, None, Some(name));
+                    finding.message = format!("{} (template `{id}`)", finding.message);
+                    finding
+                }
+            };
             self.push(finding);
         }
     }

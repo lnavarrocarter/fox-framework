@@ -160,3 +160,5 @@ FOX-P0001	Project	template_not_checked
 FOX-P0002	Project	site_feature_missing
 FOX-P0003	Project	unreadable_path
 FOX-P0004	Project	walk_limit
+FOX-P0005	Project	manifest_link_not_followed
+FOX-P0006	Project	link_not_followed

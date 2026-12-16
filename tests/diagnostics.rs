@@ -816,6 +816,15 @@ fn project_cases() -> Vec<Case> {
         ("FOX-P0001", None, first(&loose, "FOX-P0001")),
         ("FOX-P0004", None, first(&deep, "FOX-P0004")),
     ];
+    #[cfg(unix)]
+    {
+        let links = Temp::new();
+        links.write("site/page.fox", "<p>x</p>");
+        std::os::unix::fs::symlink("missing.json", links.0.join("site/fox.site.json")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent-fox-dir", links.0.join("gone")).unwrap();
+        cases.push(("FOX-P0005", None, first(&links, "FOX-P0005")));
+        cases.push(("FOX-P0006", None, first(&links, "FOX-P0006")));
+    }
     // Root can read a mode-000 directory; the case only applies otherwise.
     if fs::read_dir(&locked).is_err() {
         cases.push(("FOX-P0003", None, first(&unreadable, "FOX-P0003")));
@@ -946,6 +955,23 @@ fn html_rejections_report_the_tag_start_line() {
             "FOX-T0066",
             (3, 1),
         ),
+        // Repeated tags on one line: the first one, not the last.
+        (
+            "<script>a()</script><p>x</p><script>b()</script>",
+            "FOX-T0066",
+            (1, 1),
+        ),
+        // Look-alikes inside an attribute value or a comment are skipped.
+        (
+            "<p title=\"<script>\"></p><!-- <script> --><script>x</script>",
+            "FOX-T0066",
+            (1, 42),
+        ),
+        (
+            "Input::x: string = \"a\";<p title='a>b'>x</p><p>y</p><video onclick=\"$x\"></video>",
+            "FOX-T0067",
+            (1, 52),
+        ),
     ] {
         let diagnostic = compile(source).expect("rejected");
         assert_eq!(diagnostic.code, code, "{source:?}");
@@ -1071,4 +1097,97 @@ fn broken_manifests_do_not_report_their_templates_as_unreferenced() {
 #[test]
 fn an_unchecked_manifest_is_an_error() {
     assert_eq!(lookup("FOX-P0002").unwrap().severity, Severity::Error);
+}
+
+/// A walk cut short leaves files unchecked, so it fails the run.
+#[test]
+fn a_walk_limit_is_an_error() {
+    let deep = Temp::new();
+    deep.write(&format!("{}fox.site.json", "d/".repeat(34)), "{}");
+    let report = check_project(&deep.0).unwrap();
+    assert!(report.has_errors(), "{:?}", report.diagnostics);
+    assert_eq!(lookup("FOX-P0004").unwrap().severity, Severity::Error);
+}
+
+/// Links inside the project are followed, each real file once, and loops
+/// end; broken links and links that leave the project are reported, as an
+/// error for a manifest and a warning otherwise.
+#[cfg(unix)]
+#[test]
+fn symlinks_inside_the_project_are_followed_and_others_reported() {
+    use std::os::unix::fs::symlink;
+    let outside = Temp::new();
+    outside
+        .write("fox.site.json", "{")
+        .write("views/x.fox", "<p>x</p>");
+    let temp = Temp::new();
+    temp.write("real/fox.site.json", r#"{"format_version": 1,,}"#)
+        .write("shared/fox.site.json", "[")
+        .write("linked/keep.txt", "");
+    let root = &temp.0;
+    symlink("real", root.join("alias")).unwrap();
+    symlink("..", root.join("real/up")).unwrap();
+    symlink(".", root.join("self")).unwrap();
+    symlink("../shared/fox.site.json", root.join("linked/fox.site.json")).unwrap();
+    symlink(outside.0.join("fox.site.json"), root.join("external.json")).unwrap();
+    fs::create_dir(root.join("ext")).unwrap();
+    symlink(
+        outside.0.join("fox.site.json"),
+        root.join("ext/fox.site.json"),
+    )
+    .unwrap();
+    symlink(outside.0.join("views"), root.join("views")).unwrap();
+    fs::create_dir(root.join("broken")).unwrap();
+    symlink("missing.json", root.join("broken/fox.site.json")).unwrap();
+    let report = check_project(root).unwrap();
+    let found: Vec<_> = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.as_str(), d.severity, d.file.as_deref().unwrap_or("")))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("FOX-P0005", Severity::Error, "broken/fox.site.json"),
+            ("FOX-P0005", Severity::Error, "ext/fox.site.json"),
+            ("FOX-P0006", Severity::Warning, "external.json"),
+            ("FOX-K0002", Severity::Error, "real/fox.site.json"),
+            ("FOX-K0002", Severity::Error, "shared/fox.site.json"),
+            ("FOX-P0006", Severity::Warning, "views"),
+        ],
+        "{:?}",
+        report.diagnostics
+    );
+}
+
+/// Every module a manifest names is compiled, even when no page imports it:
+/// a broken unused template or page module fails the check, and a valid one
+/// (a fragment that only compiles inside a bundle) passes.
+#[test]
+fn unused_templates_and_page_modules_are_compiled() {
+    let valid = site_all(|manifest, temp| {
+        temp.write("card.fox", CHILD);
+        manifest["templates"]["card.fox"] = json!("card.fox");
+    });
+    assert!(valid.is_empty(), "{valid:?}");
+    let found = site_all(|manifest, temp| {
+        temp.write("unused.fox", "<main>\n<p>$nope</p>\n</main>")
+            .write("extra.fox", "Fragment::flow;<p>$gone</p>");
+        manifest["templates"]["unused.fox"] = json!("unused.fox");
+        manifest["pages"][0]["modules"] = json!({"extra.fox": "extra.fox"});
+    });
+    let found: Vec<_> = found
+        .iter()
+        .map(|d| {
+            let span = d.span.map(|s| (s.line, s.column));
+            (d.code.as_str(), d.file.as_deref(), span)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("FOX-T0063", Some("extra.fox"), Some((1, 19))),
+            ("FOX-T0063", Some("unused.fox"), Some((2, 4))),
+        ]
+    );
 }
