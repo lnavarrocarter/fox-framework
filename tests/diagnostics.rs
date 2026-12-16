@@ -819,8 +819,18 @@ fn project_cases() -> Vec<Case> {
             .into_iter()
             .find(|d| d.code == code)
     };
+    let broken = broken_records();
     let mut cases: Vec<Case> = vec![
         ("FOX-P0001", None, first(&loose, "FOX-P0001")),
+        (
+            "FOX-P0009",
+            None,
+            check_project(broken.0.join("site/page.fox"))
+                .unwrap()
+                .diagnostics
+                .into_iter()
+                .find(|d| d.code == "FOX-P0009"),
+        ),
         ("FOX-P0004", None, first(&deep, "FOX-P0004")),
     ];
     #[cfg(unix)]
@@ -1023,6 +1033,20 @@ fn json_errors_point_at_the_broken_position() {
     assert_eq!(diagnostic.code, "FOX-K0002");
     assert_eq!(diagnostic.file.as_deref(), Some("fox.site.json"));
     assert_eq!(diagnostic.span.map(|s| (s.line, s.column)), Some((4, 3)));
+
+    // Columns count characters, not bytes: `í` and `ñ` are two bytes each.
+    let found = site_all(|_, temp| {
+        temp.write("page.json", r#"{"título": "Añadir",, }"#);
+    });
+    let diagnostic = &found[0];
+    assert_eq!(diagnostic.code, "FOX-K0002");
+    assert_eq!(diagnostic.file.as_deref(), Some("page.json"));
+    assert_eq!(diagnostic.span.map(|s| (s.line, s.column)), Some((1, 21)));
+    assert!(
+        diagnostic.message.ends_with("at line 1 column 21"),
+        "{}",
+        diagnostic.message
+    );
 }
 
 /// The check reads inputs under the manifest's own `limits`, as the build
@@ -1377,6 +1401,7 @@ fn links_into_skipped_directories_are_not_followed() {
     symlink("../node_modules", root.join("site/vendor")).unwrap();
     symlink("../target", root.join("site/build")).unwrap();
     symlink("../.cache", root.join("site/cache")).unwrap();
+    symlink("../node_modules/x.fox", root.join("site/item.fox")).unwrap();
     symlink(
         "../node_modules/fox.site.json",
         root.join("site/fox.site.json"),
@@ -1385,12 +1410,23 @@ fn links_into_skipped_directories_are_not_followed() {
     let report = check_project(root).unwrap();
     // Nothing behind the links is walked; the linked manifest itself is an
     // error because `fox site build` refuses it.
+    // Each link into a skipped directory is reported: a directory link is an
+    // error, as nothing behind it is checked.
     let found: Vec<_> = report
         .diagnostics
         .iter()
-        .map(|d| (d.code.as_str(), d.file.as_deref()))
+        .map(|d| (d.code.as_str(), d.severity, d.file.as_deref()))
         .collect();
-    assert_eq!(found, [("FOX-P0005", Some("site/fox.site.json"))]);
+    assert_eq!(
+        found,
+        [
+            ("FOX-P0007", Severity::Error, Some("site/build")),
+            ("FOX-P0007", Severity::Error, Some("site/cache")),
+            ("FOX-P0005", Severity::Error, Some("site/fox.site.json")),
+            ("FOX-P0006", Severity::Warning, Some("site/item.fox")),
+            ("FOX-P0007", Severity::Error, Some("site/vendor")),
+        ]
+    );
     let project = fox_framework::diagnostics::Project::discover(root).unwrap();
     assert!(project.manifests().is_empty() && project.templates().is_empty());
 }
@@ -1428,6 +1464,9 @@ fn a_template_path_is_checked_through_its_manifest() {
     let repo = temp.0.join("outer/repo");
     let summary = |path: &str| {
         let report = check_project(repo.join(path)).unwrap();
+        // One run per check, also for a single file.
+        let checks: Vec<_> = report.checks.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(checks, ["site-manifests", "templates"]);
         let found: Vec<(String, Option<String>)> = report
             .diagnostics
             .iter()
@@ -1436,14 +1475,30 @@ fn a_template_path_is_checked_through_its_manifest() {
         (report.has_errors(), found)
     };
     let own = |code: &str, file: &str| (code.to_owned(), Some(file.to_owned()));
-    // Only page.fox's own diagnostic: not about.json's data error.
+    // The file's own diagnostics and everything not about another template
+    // (here a page's data and the note on unchecked totals); card.fox's
+    // error is left out of page.fox's report and the other way round.
     assert_eq!(
         summary("site/page.fox"),
-        (true, vec![own("FOX-T0063", "page.fox")])
+        (
+            true,
+            vec![
+                own("FOX-T0024", "about.json"),
+                own("FOX-K0023", "fox.site.json"),
+                own("FOX-T0063", "page.fox"),
+            ]
+        )
     );
     assert_eq!(
         summary("site/parts/card.fox"),
-        (true, vec![own("FOX-T0063", "card.fox")])
+        (
+            true,
+            vec![
+                own("FOX-T0024", "../about.json"),
+                own("FOX-K0023", "../fox.site.json"),
+                own("FOX-T0063", "card.fox"),
+            ]
+        )
     );
     // outer/fox.site.json lies above the repository root: not used.
     assert_eq!(
@@ -1494,4 +1549,48 @@ fn links_are_followed_exactly_as_the_build_follows_them() {
         "{:?}",
         report.diagnostics
     );
+}
+
+/// A template whose manifest fails before it is compiled is not passed:
+/// the manifest's own errors are kept and the template is reported as not
+/// compiled (`FOX-P0009`).
+#[test]
+fn a_template_behind_a_broken_manifest_is_an_error() {
+    let report = check_project(broken_records().0.join("site/page.fox")).unwrap();
+    assert!(report.has_errors());
+    let found: Vec<_> = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.as_str(), d.file.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("FOX-K0023", Some("fox.site.json")),
+            ("FOX-T0009", Some("fox.site.json")),
+            ("FOX-P0009", Some("page.fox")),
+        ],
+        "{:?}",
+        report.diagnostics
+    );
+}
+
+/// A site whose record type is invalid, so no template compiles.
+fn broken_records() -> Temp {
+    let temp = Temp::new();
+    temp.write(".git/HEAD", "")
+        .write("site/page.fox", PAGE)
+        .write("site/page.json", r#"{"title":"Fox"}"#)
+        .write(
+            "site/fox.site.json",
+            serde_json::to_vec(&json!({
+                "format_version": 1, "data_type": "Page",
+                "records": {"Page": {"title": {"type": "string["}}},
+                "templates": {"page.fox": "page.fox"},
+                "pages": [{"route": "/", "template": "page.fox", "data": "page.json"}],
+                "assets": [], "output": "dist"
+            }))
+            .unwrap(),
+        );
+    temp
 }

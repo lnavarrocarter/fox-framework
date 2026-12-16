@@ -1643,7 +1643,7 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Warning,
         [
             "Linked file not followed",
-            "A symbolic link to a file in the project is broken or points outside the project directory, so `fox check` did not follow it.",
+            "A symbolic link to a file in the project is broken, points outside the project directory, or points into a directory `fox check` skips (hidden, `target`, `node_modules`), so `fox check` did not follow it.",
             "Point the link inside the project, remove it, or run `fox check` on its target.",
         ],
     ),
@@ -1654,7 +1654,7 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Error,
         [
             "Linked directory not checked",
-            "A symbolic link to a directory points outside the project directory, so nothing behind it was checked; an unchecked directory is an error, never a pass.",
+            "A symbolic link to a directory points outside the project directory or into a directory `fox check` skips (hidden, `target`, `node_modules`), so nothing behind it was checked; an unchecked directory is an error, never a pass.",
             "Run `fox check` on the link's target, or replace the link with the directory.",
         ],
     ),
@@ -1667,6 +1667,17 @@ static CATALOGUE: &[CodeInfo] = &[
             "Path name is not UTF-8",
             "A file or directory name in the project is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built.",
             "Rename the file or directory with a UTF-8 name.",
+        ],
+    ),
+    entry(
+        "FOX-P0009",
+        Source::Project,
+        "template_not_compiled",
+        Severity::Error,
+        [
+            "Template not compiled",
+            "The `.fox` file passed to `fox check` is referenced by its `fox.site.json`, but errors in that manifest (its schema or records) stopped the check before the template was compiled.",
+            "Fix the manifest errors reported with it, then run `fox check` on the template again.",
         ],
     ),
 ];

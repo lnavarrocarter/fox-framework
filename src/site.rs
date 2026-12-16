@@ -1050,6 +1050,10 @@ pub struct SiteCheck {
     /// Whether `templates` is known: false when the manifest is not JSON, so
     /// a caller cannot tell which templates it was meant to cover.
     pub templates_known: bool,
+    /// Template and Markdown paths that were compiled (a subset of
+    /// `templates`): a template the manifest names but that did not compile,
+    /// because the manifest or its records failed first, is not here.
+    pub compiled: BTreeSet<String>,
 }
 
 /// Check a site manifest without writing anything: parse `fox.site.json`,
@@ -1115,7 +1119,7 @@ impl Checker {
         match serde_json::from_slice(&bytes) {
             Ok(value) => Some(value),
             Err(error) => {
-                self.push(json_finding(&error, path, what));
+                self.push(json_finding(&error, &bytes, path, what));
                 None
             }
         }
@@ -1174,7 +1178,7 @@ impl Checker {
         let config: Config = match serde_json::from_slice(&raw) {
             Ok(config) => config,
             Err(error) => {
-                self.push(json_finding(&error, &name, "site manifest"));
+                self.push(json_finding(&error, &raw, &name, "site manifest"));
                 // A schema error still names its templates; mark them covered
                 // so they are not reported as unreferenced.
                 if let Ok(value) = serde_json::from_slice::<Value>(&raw) {
@@ -1393,6 +1397,11 @@ impl Checker {
             Some(Ok(plan)) => plan.module_ids().map(Into::into).collect(),
             _ => BTreeSet::new(),
         };
+        let paths = |ids: &mut dyn Iterator<Item = &String>| -> Vec<String> {
+            ids.filter_map(|id| files.get(id).map(|(path, _)| path.clone()))
+                .collect()
+        };
+        let mut done = paths(&mut reached.iter());
         // A page module this page's entry does not import is still compiled,
         // with the page's other modules, so a broken one never passes.
         for id in page.modules.keys().filter(|id| !reached.contains(*id)) {
@@ -1400,12 +1409,14 @@ impl Checker {
                 continue;
             }
             match engine.check_module(id, &sources) {
+                Ok(()) => done.extend(paths(&mut std::iter::once(id))),
                 Err(error) if !(missing_import(&error) && !complete) => {
                     self.push(locate(&error));
                 }
-                _ => {}
+                Err(_) => {}
             }
         }
+        self.out.compiled.extend(done);
         self.reached.extend(
             reached
                 .into_iter()
@@ -1443,6 +1454,9 @@ impl Checker {
             .collect();
         for id in unreached {
             let Err(error) = engine.check_module(id, &sources) else {
+                if let Some((path, _)) = files.get(id) {
+                    self.out.compiled.insert(path.clone());
+                }
                 continue;
             };
             // A module importing an unreadable one cannot be checked; that
@@ -1574,16 +1588,29 @@ fn first_mismatch(root: &Value, node: &Value, value: &Value, at: String) -> Opti
     (!fits).then_some(at)
 }
 
-fn json_finding(error: &serde_json::Error, path: &str, what: &str) -> Finding {
+fn json_finding(error: &serde_json::Error, source: &[u8], path: &str, what: &str) -> Finding {
     let code = if error.is_data() {
         "FOX-K0003"
     } else {
         "FOX-K0002"
     };
-    Finding::new(code, format!("{what}: {error}"))
+    let (line, bytes) = (error.line(), error.column());
+    // serde_json counts columns in bytes; spans count characters.
+    let column = source
+        .split(|byte| *byte == b'\n')
+        .nth(line.saturating_sub(1))
+        .map_or(bytes, |text| {
+            String::from_utf8_lossy(&text[..bytes.min(text.len())])
+                .chars()
+                .count()
+        });
+    let text = error.to_string();
+    let suffix = format!(" at line {line} column {bytes}");
+    let message = match text.strip_suffix(&suffix) {
+        Some(text) if line > 0 => format!("{what}: {text} at line {line} column {column}"),
+        _ => format!("{what}: {text}"),
+    };
+    Finding::new(code, message)
         .in_file(path)
-        .at(crate::diagnostics::Span::point(
-            error.line(),
-            error.column(),
-        ))
+        .at(crate::diagnostics::Span::point(line, column))
 }

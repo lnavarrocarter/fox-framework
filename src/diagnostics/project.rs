@@ -186,10 +186,28 @@ impl Project {
         match inside {
             // The walk's skip rules apply to where a link leads: a link into
             // `node_modules`, `target` or a hidden directory is not followed.
-            Some((rest, _))
+            Some((rest, metadata))
                 if rest
                     .components()
-                    .any(|part| part.as_os_str().to_str().is_none_or(skipped)) => {}
+                    .any(|part| part.as_os_str().to_str().is_none_or(skipped)) =>
+            {
+                let shown = display(relative);
+                let code = if metadata.is_dir() {
+                    "FOX-P0007"
+                } else {
+                    "FOX-P0006"
+                };
+                self.diagnostics.push(
+                    Diagnostic::new(
+                        code,
+                        format!(
+                            "`{shown}` was not followed: the link points into `{}`, which `fox check` skips",
+                            display(&rest)
+                        ),
+                    )
+                    .in_file(shown),
+                );
+            }
             // A linked directory is walked at its real path, as
             // `fox site build dir/fox.site.json` opens a manifest's
             // directory through links. Inside a site, the build opens files
@@ -310,10 +328,11 @@ pub fn check_project_with(path: impl AsRef<Path>, extra: &[&dyn Check]) -> io::R
     let project = Project::discover(path)?;
     let mut diagnostics = project.diagnostics.clone();
     let mut checks = Vec::new();
-    let mut covered = site_manifests(&project, &mut diagnostics, &mut checks);
-    if project.single {
-        covered.extend(enclosing_manifest(&project, &mut diagnostics, &mut checks));
-    }
+    let covered = if project.single {
+        enclosing_manifest(&project, &mut diagnostics, &mut checks)
+    } else {
+        site_manifests(&project, &mut diagnostics, &mut checks)
+    };
     let mut unchecked = 0;
     for template in &project.templates {
         if !covered.contains(template) {
@@ -345,8 +364,8 @@ pub fn check_project_with(path: impl AsRef<Path>, extra: &[&dyn Check]) -> io::R
 
 /// `fox.site.json` files in the template's directory and its ancestors,
 /// nearest first, as (path, path relative to the project root, template
-/// path relative to the manifest's directory). The search stops at the
-/// current directory or a repository root (a directory with `.git`).
+/// path relative to the manifest's directory). The search stops at a
+/// repository root (a directory with `.git`) or the filesystem root.
 fn enclosing_manifests(project: &Project) -> Vec<(PathBuf, String, String)> {
     let Some(template) = project.templates.first() else {
         return Vec::new();
@@ -354,7 +373,6 @@ fn enclosing_manifests(project: &Project) -> Vec<(PathBuf, String, String)> {
     let Ok(file) = fs::canonicalize(project.root.join(template)) else {
         return Vec::new();
     };
-    let current = std::env::current_dir().and_then(fs::canonicalize).ok();
     let mut found = Vec::new();
     for (level, directory) in file.ancestors().skip(1).enumerate() {
         let manifest = directory.join(MANIFEST);
@@ -366,7 +384,7 @@ fn enclosing_manifests(project: &Project) -> Vec<(PathBuf, String, String)> {
                 .unwrap_or_default();
             found.push((manifest, shown, relative));
         }
-        if current.as_deref() == Some(directory) || directory.join(".git").exists() {
+        if directory.join(".git").exists() {
             break;
         }
     }
@@ -399,13 +417,33 @@ fn enclosing_manifest(
         }
         if result.templates.contains(&relative) {
             let template = project.templates[0].clone();
-            diagnostics.extend(
-                result
-                    .diagnostics
-                    .into_iter()
-                    .filter(|d| d.file.as_deref() == Some(relative.as_str()))
-                    .map(|d| d.in_file(template.clone())),
-            );
+            let prefix = shown.strip_suffix(MANIFEST).unwrap_or_default();
+            let mut examined = result.compiled.contains(&relative);
+            for diagnostic in result.diagnostics {
+                // Keep the template's own diagnostics and everything not about
+                // another template: manifest, record, data and rule errors.
+                let file = match diagnostic.file.as_deref() {
+                    Some(file) if file == relative => {
+                        examined = true;
+                        template.clone()
+                    }
+                    Some(file) if result.templates.contains(file) => continue,
+                    Some(file) => format!("{prefix}{file}"),
+                    None => shown.clone(),
+                };
+                diagnostics.push(diagnostic.in_file(file));
+            }
+            if !examined {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "FOX-P0009",
+                        format!(
+                            "`{template}` was not compiled: errors in `{shown}` stopped the check first"
+                        ),
+                    )
+                    .in_file(template.clone()),
+                );
+            }
             covered.insert(template);
             break;
         }

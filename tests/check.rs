@@ -188,3 +188,54 @@ fn a_site_over_its_output_limit_exits_1() {
     let codes: Vec<_> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
     assert_eq!(codes, ["FOX-K0016"]);
 }
+
+/// The search for a template's manifest goes past the current directory, up
+/// to the repository root: `cd site/pages && fox check card.fox` uses
+/// `site/fox.site.json`.
+#[test]
+fn a_template_is_checked_from_a_subdirectory() {
+    let root = std::env::temp_dir().join(format!("fox-check-cwd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let pages = root.join("site/pages");
+    std::fs::create_dir_all(&pages).unwrap();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    for name in [
+        "fox.site.json",
+        "page.json",
+        "site.css",
+        "page.fox",
+        "feature.fox",
+    ] {
+        std::fs::copy(
+            Path::new(&fixture("clean")).join(name),
+            root.join("site").join(name),
+        )
+        .unwrap();
+    }
+    std::fs::write(pages.join("card.fox"), "<main><p>$nope</p></main>").unwrap();
+    let manifest = root.join("site/fox.site.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&manifest).unwrap()).unwrap();
+    config["templates"]["pages/card.fox"] = serde_json::json!("pages/card.fox");
+    std::fs::write(&manifest, serde_json::to_vec(&config).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_fox"))
+        .args(["check", "--json", "card.fox"])
+        .current_dir(&pages)
+        .output()
+        .unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report: Report = serde_json::from_slice(&output.stdout).unwrap();
+    let found: Vec<_> = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.as_str(), d.file.as_deref()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("FOX-K0023", Some("../fox.site.json")),
+            ("FOX-T0063", Some("card.fox")),
+        ]
+    );
+}

@@ -14,7 +14,8 @@ Checks today: each fox.site.json (manifest schema, records, page templates,
 page data and bindings, an in-memory render, routes and assets). .fox files no
 fox.site.json references are listed as not checked, because their types are
 registered in Rust. Given a .fox path, it is checked through the nearest
-fox.site.json at or above it that references it.
+fox.site.json at or above it that references it, searching up to the
+repository root (.git) or the filesystem root.
 
   --json   Print one JSON report (format_version 1) instead of text.
 
