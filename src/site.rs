@@ -41,7 +41,11 @@ impl SiteError {
     /// [`check`] reports those with their precise codes and positions.
     pub fn fox_code(&self) -> &'static str {
         use crate::diagnostics::{Source, catalogue};
-        catalogue::by_kind(Source::Contract, &self.0)
+        // A message may end with context in parentheses, such as the route
+        // it is about; the kind is the text before it.
+        let kind = |message: &str| catalogue::by_kind(Source::Contract, message);
+        kind(&self.0)
+            .or_else(|| kind(self.0.split_once(" (")?.0))
             .unwrap_or_else(|| catalogue::unclassified(Source::Contract))
             .code
     }
@@ -59,6 +63,12 @@ impl From<serde_json::Error> for SiteError {
 
 fn fail(message: &str) -> SiteError {
     SiteError(message.into())
+}
+
+/// `error` with `context` after it in parentheses; `fox_code` still finds
+/// the kind before it.
+fn about(error: SiteError, context: impl std::fmt::Display) -> SiteError {
+    SiteError(format!("{} ({context})", error.0))
 }
 
 #[derive(Deserialize)]
@@ -400,37 +410,55 @@ fn check_file_count(config: &Config) -> Result<(), SiteError> {
 /// output paths and collisions with an earlier route.
 fn check_routes(config: &Config) -> Vec<SiteError> {
     let mut errors = Vec::new();
-    let mut paths = BTreeSet::new();
-    for (route, html) in config.pages.iter().map(|p| (&p.route, true)).chain(
-        config
-            .assets
-            .iter()
-            .map(|a| (&a.route, is_html(mime(&a.source)))),
-    ) {
+    // Output path -> the page or asset that publishes it.
+    let mut paths: BTreeMap<String, String> = BTreeMap::new();
+    let entries = config
+        .pages
+        .iter()
+        .map(|p| (&p.route, true, format!("page `{}`", p.route)))
+        .chain(config.assets.iter().map(|a| {
+            let html = is_html(mime(&a.source));
+            (
+                &a.route,
+                html,
+                format!("asset `{}` (`{}`)", a.route, a.source),
+            )
+        }));
+    for (route, html, owner) in entries {
+        // Each error names its route, so several are told apart.
         let path = match output_path(route, html) {
             Ok(path) => path.to_ascii_lowercase(),
             Err(error) => {
-                errors.push(error);
+                errors.push(about(error, format_args!("route `{route}`")));
                 continue;
             }
         };
         if let Err(error) = public_asset(&path) {
-            errors.push(error);
+            errors.push(about(error, format_args!("route `{route}`")));
             continue;
         }
         let prefix = format!("{path}/");
-        if paths.contains(&path)
-            || paths
-                .range(prefix.clone()..)
-                .next()
-                .is_some_and(|p: &String| p.starts_with(&prefix))
-            || path
-                .match_indices('/')
-                .any(|(i, _)| paths.contains(&path[..i]))
-        {
-            errors.push(fail("publication route/output collision"));
+        let clash = paths
+            .get_key_value(&path)
+            .or_else(|| {
+                paths
+                    .range(prefix.clone()..)
+                    .next()
+                    .filter(|(p, _)| p.starts_with(&prefix))
+            })
+            .or_else(|| {
+                path.match_indices('/')
+                    .find_map(|(i, _)| paths.get_key_value(&path[..i]))
+            });
+        if let Some((other_path, other)) = clash {
+            errors.push(about(
+                fail("publication route/output collision"),
+                format_args!(
+                    "{owner} publishes `{path}`, which collides with `{other_path}` from {other}"
+                ),
+            ));
         }
-        paths.insert(path);
+        paths.insert(path, owner);
     }
     errors
 }

@@ -1803,3 +1803,41 @@ fn a_bad_record_reports_no_errors_for_valid_later_records() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].message.contains("record `A`"), "{found:?}");
 }
+
+/// Each bad route is its own error naming the route, and a collision names
+/// both pages and the output they share, so equal messages are not merged.
+#[test]
+fn every_bad_route_is_reported_by_name() {
+    let found = errors(site_all(|manifest, _| {
+        let page = manifest["pages"][0].clone();
+        let mut pages = vec![page.clone()];
+        for route in ["/a?x", "/b#y", "/c", "/c/"] {
+            let mut page = page.clone();
+            page["route"] = json!(route);
+            pages.push(page);
+        }
+        manifest["pages"] = json!(pages);
+    }));
+    let routes: Vec<_> = found
+        .iter()
+        .filter(|d| d.code == "FOX-K0007")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        routes,
+        [
+            "invalid publication route (route `/a?x`)",
+            "invalid publication route (route `/b#y`)"
+        ],
+        "{found:?}"
+    );
+    let collisions: Vec<_> = found.iter().filter(|d| d.code == "FOX-K0008").collect();
+    assert_eq!(collisions.len(), 1, "{found:?}");
+    assert_eq!(
+        collisions[0].message,
+        "publication route/output collision (page `/c/` publishes `c/index.html`, \
+         which collides with `c/index.html` from page `/c`)"
+    );
+    assert_eq!(collisions[0].file.as_deref(), Some("fox.site.json"));
+    assert_eq!(found.len(), 3, "{found:?}");
+}
