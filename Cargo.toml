@@ -36,7 +36,7 @@ resilience = ["dep:tokio", "dep:tracing"]
 
 [dependencies]
 argon2 = { version = "0.5", optional = true }
-base64 = { version = "0.22", optional = true }
+base64 = { version = "0.23", optional = true }
 bytes = { version = "1", optional = true }
 cap-std = { version = "3", optional = true }
 cap-fs-ext = { version = "3", optional = true }

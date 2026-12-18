@@ -1305,7 +1305,7 @@ name = "fox-framework"
 version = "2.0.0-beta.1"
 dependencies = [
  "argon2",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "cap-fs-ext",
  "cap-std",
@@ -1346,7 +1346,7 @@ dependencies = [
 name = "fox-lambda"
 version = "2.0.0-beta.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "fox-framework",
  "http",
  "http-body-util",
