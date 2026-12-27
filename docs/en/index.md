@@ -24,6 +24,7 @@ The [engine](engine.md) remains experimental, without a stable-release claim.
 - [Health: liveness and readiness](health.md)
 - [Plugins: core trait and registry](plugin-api.md)
 - [Inspect: the app as structure (`fox inspect --json`)](inspect.md)
+- [MCP: Fox tools for coding agents (`fox mcp`)](mcp.md)
 - [Configurable generation of typed AI data](ai.md)
 - [Model providers: Anthropic, Ollama, GitHub Models and OpenAI-compatible](models.md)
 - [Agents: bounded tool loops over any model](agents.md)

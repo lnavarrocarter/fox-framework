@@ -239,3 +239,49 @@ fn a_template_is_checked_from_a_subdirectory() {
         ]
     );
 }
+
+/// `check_project_within` never reads a manifest above its root: the
+/// template that `site/fox.site.json` references is then not checked
+/// (`FOX-P0001`) instead of being checked through it, while
+/// `check_project` still finds that manifest.
+#[test]
+fn check_project_within_stops_the_manifest_search_at_its_root() {
+    let root = std::env::temp_dir().join(format!("fox-check-within-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let pages = root.join("site/pages");
+    std::fs::create_dir_all(&pages).unwrap();
+    std::fs::write(root.join("site/fox.site.json"), "{ broken").unwrap();
+    std::fs::write(pages.join("card.fox"), "<main><p>hi</p></main>").unwrap();
+    let card = pages.join("card.fox");
+    let within = fox_framework::diagnostics::check_project_within(&card, &pages).unwrap();
+    let unbounded = fox_framework::diagnostics::check_project(&card).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let codes = |report: &Report| -> Vec<String> {
+        report.diagnostics.iter().map(|d| d.code.clone()).collect()
+    };
+    assert_eq!(codes(&within), ["FOX-P0001"]);
+    assert_eq!(codes(&unbounded), ["FOX-K0002"]);
+}
+
+/// Each directory above the checked path is compared with the boundary
+/// after resolving its links: `r/a` links out of `r`, so `r/a/fox.site.json`
+/// is not read although `r/a/c/page.fox` is lexically inside `r`.
+#[cfg(unix)]
+#[test]
+fn check_project_within_does_not_follow_an_ancestor_link_out_of_its_root() {
+    let temp = std::env::temp_dir().join(format!("fox-check-ancestor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp);
+    let root = temp.join("r");
+    let outside = temp.join("outside/b");
+    std::fs::create_dir_all(root.join("site")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(root.join("site/page.fox"), "<p>hi</p>\n").unwrap();
+    std::fs::write(outside.join("fox.site.json"), "{ broken").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("a")).unwrap();
+    std::os::unix::fs::symlink(root.join("site"), outside.join("c")).unwrap();
+    let report =
+        fox_framework::diagnostics::check_project_within(root.join("a/c/page.fox"), &root).unwrap();
+    std::fs::remove_dir_all(&temp).unwrap();
+    let codes: Vec<_> = report.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["FOX-P0001"]);
+}

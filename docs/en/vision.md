@@ -59,17 +59,20 @@ These exist in the Rust beta (see the [release notes](release-notes.md)):
 ## What is planned (H13: AI + human)
 
 Tracked in the [H13 milestone](https://github.com/lnavarrocarter/fox-framework/milestone/13).
-None of the following is implemented yet:
+Items marked **experimental** are implemented and have a guide; the rest is
+not implemented yet:
 
 - [#144](https://github.com/lnavarrocarter/fox-framework/issues/144):
   `fox inspect --json`, the application described as data (routes,
   middleware, plugins, configuration schema, health, OpenAPI).
+  **Experimental**: [Inspect](inspect.md).
 - [#145](https://github.com/lnavarrocarter/fox-framework/issues/145):
   diagnostics built for fixing — stable error codes, spans and hints, and
-  `fox check --json`.
+  `fox check --json`. **Experimental**: [Diagnostics](diagnostics.md).
 - [#146](https://github.com/lnavarrocarter/fox-framework/issues/146):
   `fox mcp`, an MCP server that gives coding agents inspect, check,
-  generators and documentation search.
+  generators and documentation search. **Experimental**, without
+  generators, which arrive with #147: [MCP](mcp.md).
 - [#147](https://github.com/lnavarrocarter/fox-framework/issues/147):
   safe generators (`fox gen route|plugin|adapter`) whose output compiles and
   ships with tests.

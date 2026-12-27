@@ -36,7 +36,8 @@
         {"guide": "resilience.md", "status": "available", "description": "Timeouts, retries, circuit breakers and bulkheads for outgoing calls"},
         {"guide": "telemetry.md", "status": "available", "description": "Request span conventions and the OpenTelemetry exporter"},
         {"guide": "plugin-api.md", "status": "experimental", "description": "Plugins behind the `plugins` feature: ordered start and shutdown, typed services and an inspectable snapshot"},
-        {"guide": "inspect.md", "status": "experimental", "description": "`fox inspect --json`: routes, middleware, plugins, health checks, OpenAPI path, features and config schema as versioned JSON, without values or secrets"}
+        {"guide": "inspect.md", "status": "experimental", "description": "`fox inspect --json`: routes, middleware, plugins, health checks, OpenAPI path, features and config schema as versioned JSON, without values or secrets"},
+        {"guide": "mcp.md", "status": "experimental", "description": "`fox mcp`: a stdio MCP server for coding agents with fox_check, fox_inspect and search over the embedded guides; path arguments are confined to one project root"}
       ]
     },
     {

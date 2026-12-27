@@ -30,6 +30,10 @@ pub struct Project {
     /// Discovered from one `.fox` file: check it through the nearest
     /// enclosing `fox.site.json` that references it.
     single: bool,
+    /// The directory above which no enclosing `fox.site.json` is looked
+    /// for (see [`check_project_within`]); `None` searches up to a
+    /// repository root or the filesystem root.
+    boundary: Option<PathBuf>,
 }
 
 impl Project {
@@ -46,6 +50,7 @@ impl Project {
             diagnostics: Vec::new(),
             leaves: BTreeSet::new(),
             single: false,
+            boundary: None,
         };
         if metadata.is_file() {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -390,7 +395,45 @@ pub fn check_project(path: impl AsRef<Path>) -> io::Result<Report> {
 
 /// Check a project with the built-in checks and `extra` checks.
 pub fn check_project_with(path: impl AsRef<Path>, extra: &[&dyn Check]) -> io::Result<Report> {
-    let project = Project::discover(path)?;
+    run_checks(Project::discover(path)?, extra)
+}
+
+/// Check a project with the built-in checks, reading nothing above `root`.
+///
+/// Like [`check_project`], except that the search for an enclosing
+/// `fox.site.json` (for a `.fox` path, or templates no manifest below the
+/// path covers) stops at `root` instead of at a repository root, so a
+/// manifest above `root` is never read. `fox mcp` uses it with its project
+/// root. `path` should be inside `root`. Each directory above `path` must
+/// be inside `root` both as written (made absolute without resolving
+/// links) and with its links resolved, so a directory that links out of
+/// `root` ends the search.
+pub fn check_project_within(path: impl AsRef<Path>, root: impl AsRef<Path>) -> io::Result<Report> {
+    let mut project = Project::discover(path)?;
+    project.boundary = Some(lexical_absolute(root.as_ref()).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, "the current directory is unknown")
+    })?);
+    run_checks(project, &[])
+}
+
+/// `path` made absolute against the current directory, with `.` and `..`
+/// removed lexically (links are not resolved).
+fn lexical_absolute(path: &Path) -> Option<PathBuf> {
+    let current = std::env::current_dir().ok()?;
+    let mut absolute = PathBuf::new();
+    for part in current.join(path).components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                absolute.pop();
+            }
+            part => absolute.push(part),
+        }
+    }
+    Some(absolute)
+}
+
+fn run_checks(project: Project, extra: &[&dyn Check]) -> io::Result<Report> {
     let mut diagnostics = project.diagnostics.clone();
     let mut checks = Vec::new();
     let mut covered = BTreeSet::new();
@@ -494,21 +537,31 @@ fn enclosing_manifests(project: &Project) -> Vec<Enclosing> {
     // The path as given, made absolute lexically: links are not resolved,
     // so a linked template is found beside its manifest and read without
     // following the link, as `fox site build` reads it.
-    let Ok(current) = std::env::current_dir() else {
+    let Some(root) = lexical_absolute(&project.root) else {
         return Vec::new();
     };
-    let mut root = PathBuf::new();
-    for part in current.join(&project.root).components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                root.pop();
-            }
-            part => root.push(part),
-        }
-    }
+    // The boundary with its links resolved: each directory is compared
+    // with it after resolving its own, so a directory that is lexically
+    // inside but links out (`root/a -> /elsewhere`) ends the search.
+    let real_boundary = project
+        .boundary
+        .as_ref()
+        .map(|boundary| fs::canonicalize(boundary).ok());
     let mut found = Vec::new();
     for (level, directory) in root.ancestors().enumerate() {
+        if let Some(boundary) = &project.boundary
+            && !directory.starts_with(boundary)
+        {
+            break;
+        }
+        if let Some(real_boundary) = &real_boundary {
+            let inside = real_boundary.as_ref().is_some_and(|real_boundary| {
+                fs::canonicalize(directory).is_ok_and(|real| real.starts_with(real_boundary))
+            });
+            if !inside {
+                break;
+            }
+        }
         // A directory's own manifest was looked for by the walk; only the
         // lookup is skipped there, never the repository-root stop below.
         let manifest = directory.join(MANIFEST);

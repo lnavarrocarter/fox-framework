@@ -4,8 +4,14 @@ use std::{env, error::Error, fs, path::Path, process::ExitCode};
 
 #[path = "fox/check.rs"]
 mod check;
+#[cfg(feature = "mcp")]
+#[path = "fox/docs.rs"]
+mod docs;
 #[path = "fox/inspect.rs"]
 mod inspect;
+#[cfg(feature = "mcp")]
+#[path = "fox/mcp.rs"]
+mod mcp;
 
 const HELP: &str = "Fox Framework CLI
 
@@ -15,6 +21,7 @@ Usage:
   fox site <new|build|preview> <path>  (requires the site feature)
   fox inspect [<directory>] [--json] [--timeout <seconds>] [--build-timeout <seconds>]
               [--assume-opt-in] [-- <cargo build arguments>]
+  fox mcp [--root <directory>]  (MCP server on stdio; requires the mcp feature)
   fox --help
   fox --version
 
@@ -25,6 +32,10 @@ Fox checkout. The generated app listens on FOX_ADDR (default 127.0.0.1:3000).
 `fox inspect` builds and runs the project's examples/fox-describe.rs, which
 prints the app's routes, middleware, plugins, health checks, OpenAPI path,
 features and config schema without serving; --json prints the full JSON.
+
+`fox mcp` serves fox_check, fox_inspect and the embedded guides to a coding
+agent over the Model Context Protocol (stdio), confined to --root (default:
+the current directory). Install it with --features mcp; see docs/en/mcp.md.
 ";
 
 fn main() -> ExitCode {
@@ -33,6 +44,20 @@ fn main() -> ExitCode {
         .is_some_and(|command| command == "check")
     {
         return check::main(env::args_os().skip(2));
+    }
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|command| command == "mcp")
+    {
+        #[cfg(feature = "mcp")]
+        return mcp::main(env::args_os().skip(2));
+        #[cfg(not(feature = "mcp"))]
+        {
+            eprintln!(
+                "fox mcp: this fox was built without the mcp feature. Install it with: cargo install --path <fox checkout> --locked --features mcp"
+            );
+            return ExitCode::from(2);
+        }
     }
     match run() {
         Ok(()) => ExitCode::SUCCESS,

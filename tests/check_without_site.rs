@@ -62,3 +62,17 @@ fn a_site_manifest_without_the_site_feature_fails_with_the_install_command() {
         .collect();
     assert_eq!(codes, ["FOX-P0002"]);
 }
+
+/// The default features have no `mcp` either: `fox mcp` says how to install
+/// it, prints nothing on stdout (which would be read as protocol) and exits 2.
+#[test]
+fn fox_mcp_without_the_mcp_feature_says_how_to_install_it() {
+    let output = Command::new(env!("CARGO_BIN_EXE_fox"))
+        .args(["mcp", "--root", "."])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--features mcp"), "{stderr}");
+}
