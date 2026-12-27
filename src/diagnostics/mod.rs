@@ -39,7 +39,7 @@ pub(crate) mod catalogue;
 mod project;
 
 pub use catalogue::{CodeInfo, Status, catalogue, catalogue_markdown, lookup};
-pub use project::{Check, Project, check_project, check_project_with};
+pub use project::{Check, Project, check_project, check_project_with, check_project_within};
 
 use serde::{Deserialize, Serialize};
 

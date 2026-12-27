@@ -239,3 +239,26 @@ fn a_template_is_checked_from_a_subdirectory() {
         ]
     );
 }
+
+/// `check_project_within` never reads a manifest above its root: the
+/// template that `site/fox.site.json` references is then not checked
+/// (`FOX-P0001`) instead of being checked through it, while
+/// `check_project` still finds that manifest.
+#[test]
+fn check_project_within_stops_the_manifest_search_at_its_root() {
+    let root = std::env::temp_dir().join(format!("fox-check-within-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let pages = root.join("site/pages");
+    std::fs::create_dir_all(&pages).unwrap();
+    std::fs::write(root.join("site/fox.site.json"), "{ broken").unwrap();
+    std::fs::write(pages.join("card.fox"), "<main><p>hi</p></main>").unwrap();
+    let card = pages.join("card.fox");
+    let within = fox_framework::diagnostics::check_project_within(&card, &pages).unwrap();
+    let unbounded = fox_framework::diagnostics::check_project(&card).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    let codes = |report: &Report| -> Vec<String> {
+        report.diagnostics.iter().map(|d| d.code.clone()).collect()
+    };
+    assert_eq!(codes(&within), ["FOX-P0001"]);
+    assert_eq!(codes(&unbounded), ["FOX-K0002"]);
+}
