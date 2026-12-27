@@ -10,6 +10,7 @@ pub mod api;
 mod app;
 #[cfg(feature = "auth")]
 pub mod auth;
+pub mod diagnostics;
 #[cfg(feature = "server")]
 mod error;
 #[cfg(feature = "health")]

@@ -2,10 +2,14 @@
 
 use std::{env, error::Error, fs, path::Path, process::ExitCode};
 
+#[path = "fox/check.rs"]
+mod check;
+
 const HELP: &str = "Fox Framework CLI
 
 Usage:
   fox new <directory> [--framework-path <directory>]
+  fox check [--json] [path]  (exit 0 clean, 1 errors, 2 usage)
   fox site <new|build|preview> <path>  (requires the site feature)
   fox --help
   fox --version
@@ -16,6 +20,12 @@ Fox checkout. The generated app listens on FOX_ADDR (default 127.0.0.1:3000).
 ";
 
 fn main() -> ExitCode {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|command| command == "check")
+    {
+        return check::main(env::args_os().skip(2));
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

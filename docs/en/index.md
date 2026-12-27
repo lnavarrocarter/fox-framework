@@ -27,6 +27,7 @@ The [engine](engine.md) remains experimental, without a stable-release claim.
 - [Model providers: Anthropic, Ollama, GitHub Models and OpenAI-compatible](models.md)
 - [Agents: bounded tool loops over any model](agents.md)
 - [Machine-readable docs: llms.txt and AGENTS.md](llms.md)
+- [Diagnostics: stable codes and `fox check`](diagnostics.md)
 - [Resilience policies: timeouts, retries, circuit breakers and bulkheads](resilience.md)
 - [Telemetry: tracing conventions and OpenTelemetry](telemetry.md)
 - [SQL databases: PostgreSQL and MySQL/MariaDB](sql.md)

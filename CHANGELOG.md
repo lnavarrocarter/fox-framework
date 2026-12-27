@@ -6,6 +6,45 @@
   `tokio` 1.54.2, `base64` 0.23. Password hashes keep the same Argon2id
   defaults (`m=19456,t=2,p=1`, 16-byte random salt) and hashes written by
   earlier versions still verify; site inventory digests are unchanged.
+- `site::build` now releases its build lock explicitly. Before, the `flock`
+  could outlive the build while a child process forked by another thread
+  still shared the lock file's open description, so an immediate next build
+  could see "site build is locked".
+- Stable diagnostic codes and `fox check` ([#145](https://github.com/lnavarrocarter/fox-framework/issues/145)).
+  Every template, core configuration and site contract failure has a code
+  (`FOX-T`, `FOX-C`, `FOX-K`, plus `FOX-P` for the checker) with a title,
+  explanation and fix hint in `diagnostics::catalogue()`; codes are never
+  reused, and `docs/contracts/diagnostic-codes.tsv` locks them. Additive
+  accessors: `template::Diagnostic::fox_code`, `hint` and `catalogue_entry`,
+  `BundleDiagnostic::fox_code`, `ConfigError::fox_code`, `hint` and
+  `catalogue_entry`, and `site::SiteError::fox_code`. New
+  `diagnostics::Diagnostic` and `Report` (JSON, `format_version: 1`) with
+  1-based line/column spans, `site::check` (validates a `fox.site.json`, its
+  templates, data and bindings without writing), and
+  `diagnostics::check_project_with` with a `Check` extension point. New CLI
+  command `fox check [--json] [path]` (exit 0 clean, 1 errors, 2 usage).
+  Checking site manifests needs the `site` feature (`cargo install --path .
+  --locked --features site`); a `fox` built without it reports each manifest
+  as an error (`FOX-P0002`, exit 1), never a pass, as is a walk cut short
+  (`FOX-P0004`). Publication rules (limits, output, file count, routes,
+  assets, module shadowing) are reported alongside other errors; only the
+  total byte limits wait for a clean manifest (`FOX-K0023` note). Templates a manifest
+  names but no page imports are compiled too. Symbolic links inside the
+  project are followed (loops end); broken or outside links are reported
+  (`FOX-P0005` error for a manifest, `FOX-P0006` warning otherwise). A directory link into `node_modules`, `target` or a hidden directory is skipped like that directory, unless it leads straight to a `fox.site.json` (`FOX-P0007` error). Template spans are sharper: duplicate inputs point at the
+  name, non-literal defaults at the expression, and HTML rejections such as
+  `unsupported_html_element` at the line and column where the offending tag
+  starts (LF, CRLF and lone CR all count as line breaks) instead of the
+  whole body; line spans are computed only when a failure is reported, so
+  a parse allocates nothing per line. An unreadable directory or a non-UTF-8 directory name is an
+  error anywhere in the project (`FOX-P0003`, `FOX-P0008`); only a
+  non-UTF-8 file name outside every site is a warning (`FOX-P0011`).
+  Data-mismatch pointers write keys taken from the data as `*`, so no page
+  data reaches a diagnostic, and name the field the engine's validation
+  stops at. Templates in a directory inside a site
+  (`fox check site/pages`) that no manifest inside it covers are checked
+  through the manifest above it, as a single `.fox` path is.
+  Guide: `docs/en/diagnostics.md`.
 - New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
   phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,
   `StartContext`, `ShutdownContext` and the typed `PluginError`, plus

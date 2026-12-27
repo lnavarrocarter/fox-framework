@@ -1,0 +1,3 @@
+Fragment::flow;
+Input::count: number;
+<span>$count</span>
