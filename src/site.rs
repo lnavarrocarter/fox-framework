@@ -548,7 +548,10 @@ struct Inventory {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn write_new(root: &Dir, path: &str, bytes: &[u8]) -> Result<(), SiteError> {
@@ -978,4 +981,15 @@ Input::title: string = () => data.title;
     write_new(&root, "site.css", b"body{font:1.1rem system-ui;line-height:1.6;margin:auto;padding:2rem;max-width:60rem}*{box-sizing:border-box}pre{overflow:auto}img{max-width:100%}")?;
     write_new(&root, ".gitignore", b"/dist/\n/.fox-*\n")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod digest_tests {
+    #[test]
+    fn digest_is_lowercase_sha256_hex() {
+        assert_eq!(
+            super::digest(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 }
