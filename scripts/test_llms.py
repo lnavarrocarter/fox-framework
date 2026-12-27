@@ -126,6 +126,7 @@ class LlmsTests(unittest.TestCase):
         self.assertEqual(statuses["plugins.md"], "design")
         self.assertEqual(statuses["plugin-api.md"], "experimental")
         self.assertEqual(statuses["inspect.md"], "experimental")
+        self.assertEqual(statuses["diagnostics.md"], "experimental")
         files = llms.generate(website.ROOT, COMMIT)
         self.assertLessEqual(len(files[llms.FULL_ROUTE]), llms.FULL_BUDGET)
         self.assertNotIn(b"# Press kit", files[llms.FULL_ROUTE])

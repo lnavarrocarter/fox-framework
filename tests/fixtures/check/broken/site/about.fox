@@ -1,0 +1,6 @@
+Input::title: string = () => data.title;
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>$title</title></head>
+<body><main><h1>$title</h1>
+<script>track()</script>
+</main></body></html>

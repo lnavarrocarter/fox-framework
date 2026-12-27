@@ -9,7 +9,7 @@ use html5ever::{
     Attribute, QualName,
     buffer_queue::BufferQueue,
     tendril::StrTendril,
-    tokenizer::{Token, TokenSink, TokenSinkResult, Tokenizer},
+    tokenizer::{TagKind, Token, TokenSink, TokenSinkResult, Tokenizer},
     tree_builder::{ElementFlags, NodeOrText, QuirksMode, TreeBuilder, TreeSink},
 };
 use serde_json::Value;
@@ -360,7 +360,10 @@ impl HtmlPlan {
         if source.contains("Exec::") {
             return Err(Diagnostic::new("unsupported_legacy_directive", Some(span)));
         }
-        if source.to_ascii_lowercase().contains(MARKER) {
+        // One lowercased copy serves the marker check and, in the parse,
+        // finding where a rejected tag starts.
+        let lower = source.to_ascii_lowercase();
+        if lower.contains(MARKER) {
             return Err(Diagnostic::new("reserved_html_marker", Some(span)));
         }
         reject_encoded_markers(source, budget).map_err(|error| error.at(span))?;
@@ -369,7 +372,15 @@ impl HtmlPlan {
             budget,
             error: None,
             allocated: std::mem::size_of::<Node>(),
-            span,
+            line: None,
+            whole: span,
+            source,
+            lines_match: line_count(source) == line_count(&expanded),
+            lower,
+            offset,
+            cursor: 0,
+            tag_at: None,
+            lost: false,
         });
         let sink = Arena {
             nodes: RefCell::new(vec![Node {
@@ -1144,16 +1155,228 @@ struct ParseState<'a> {
     budget: &'a mut Budget,
     error: Option<Diagnostic>,
     allocated: usize,
-    span: SourceSpan,
+    /// Tokenizer line (0-based) of the current token: a failure is
+    /// attributed to it (see [`ParseState::span`]), else to the whole body.
+    line: Option<usize>,
+    whole: SourceSpan,
+    /// The HTML source; a line's span is computed from it only when a
+    /// failure is reported, so a parse allocates nothing per line.
+    source: &'a str,
+    /// Whether the tokenized text has the same lines as the source, so
+    /// tokenizer line numbers are source lines.
+    lines_match: bool,
+    /// ASCII-lowercased HTML source and its absolute offset, to find where
+    /// the current tag starts when a failure is reported.
+    lower: String,
+    offset: usize,
+    /// Position in `lower` just past the last tag or comment matched; tokens
+    /// arrive in source order, so each search starts here and never looks
+    /// inside an earlier tag's attributes or an earlier comment.
+    cursor: usize,
+    /// Where the current tag token starts in `lower`, if it is a tag.
+    tag_at: Option<usize>,
+    /// Set once a token could not be found in the source (html5ever
+    /// rewrote it, such as a NUL in a tag name): later tokens are not looked
+    /// up and fall back to line spans, so the whole parse scans the source
+    /// at most once instead of once per token.
+    lost: bool,
+}
+
+/// Markup tokens other than tags that the cursor follows.
+#[derive(Clone, Copy, PartialEq)]
+enum Markup {
+    Comment,
+    Doctype,
+}
+
+/// Index just past the first construct at or after `from` in lowercased
+/// HTML that the tokenizer emits as `kind`, skipping text `<` that starts
+/// nothing. Comments are `<!--` to `-->` (or `--!>`), the abrupt `<!-->` and
+/// `<!--->`, and bogus comments (`<?`, `<!` that is not a doctype, and `</`
+/// followed by neither a letter nor `>`) to the next `>`. A doctype is
+/// `<!doctype` to the next `>`. `None` when no such construct follows.
+fn markup_end(text: &str, from: usize, kind: Markup) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let to_close = |at: usize| text[at..].find('>').map_or(text.len(), |i| at + i + 1);
+    let mut at = from;
+    while let Some(found) = text.get(at..)?.find('<') {
+        let start = at + found;
+        let rest = &text[start..];
+        let next = bytes.get(start + 1).copied();
+        let end = if rest.starts_with("<!doctype") {
+            (kind == Markup::Doctype).then(|| to_close(start))
+        } else if kind == Markup::Doctype {
+            None
+        } else if let Some(body) = rest.strip_prefix("<!--") {
+            Some(if body.starts_with('>') {
+                start + 5
+            } else if body.starts_with("->") {
+                start + 6
+            } else {
+                let body_start = start + 4;
+                let close = [("-->", 3), ("--!>", 4)]
+                    .into_iter()
+                    .filter_map(|(end, len)| text[body_start..].find(end).map(|i| i + len))
+                    .min();
+                close.map_or(text.len(), |close| body_start + close)
+            })
+        } else if matches!(next, Some(b'!' | b'?'))
+            || (next == Some(b'/')
+                && bytes
+                    .get(start + 2)
+                    .is_some_and(|b| !b.is_ascii_alphabetic() && *b != b'>'))
+        {
+            Some(to_close(start))
+        } else {
+            None
+        };
+        if let Some(end) = end {
+            return Some(end);
+        }
+        at = start + 1;
+    }
+    None
+}
+
+/// Index just past the `>` that closes the tag whose name ends at `from`,
+/// skipping quoted attribute values.
+fn tag_end(text: &[u8], from: usize) -> usize {
+    let (mut quote, mut after_equals) = (None, false);
+    for (index, byte) in text.iter().enumerate().skip(from) {
+        match quote {
+            Some(open) if *byte == open => quote = None,
+            Some(_) => {}
+            None if *byte == b'>' => return index + 1,
+            None if after_equals && matches!(byte, b'"' | b'\'') => {
+                quote = Some(*byte);
+                after_equals = false;
+            }
+            None if *byte == b'=' => after_equals = true,
+            None if !byte.is_ascii_whitespace() => after_equals = false,
+            None => {}
+        }
+    }
+    text.len()
+}
+
+/// Whether a line ends at `index`: LF, CRLF (at its LF) or a lone CR, as in
+/// the HTML tokenizer's newline normalization.
+fn line_break(bytes: &[u8], index: usize) -> bool {
+    match bytes[index] {
+        b'\n' => true,
+        b'\r' => bytes.get(index + 1) != Some(&b'\n'),
+        _ => false,
+    }
+}
+
+/// Number of lines in `text`, without allocating.
+fn line_count(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    1 + (0..bytes.len()).filter(|i| line_break(bytes, *i)).count()
+}
+
+/// Absolute span of line `index` (0-based) of `source`, without its line
+/// break, or `None` past the last line. Scans the source once, so it is
+/// only called when a failure is reported.
+fn line_span(source: &str, offset: usize, index: usize) -> Option<SourceSpan> {
+    let bytes = source.as_bytes();
+    let mut start = 0;
+    let mut seen = 0;
+    for at in 0..bytes.len() {
+        if line_break(bytes, at) {
+            if seen == index {
+                break;
+            }
+            seen += 1;
+            start = at + 1;
+        }
+    }
+    if seen != index {
+        return None;
+    }
+    let line = source[start..].split(['\r', '\n']).next().unwrap_or("");
+    Some(SourceSpan {
+        start: offset + start,
+        end: offset + start + line.len(),
+    })
 }
 
 impl ParseState<'_> {
+    /// Attribute later failures to tokenizer line `line` (1-based), where
+    /// the current token ends.
+    fn focus(&mut self, line: u64) {
+        self.line = usize::try_from(line).ok().and_then(|l| l.checked_sub(1));
+    }
+
+    /// Span attributed to a failure now: the current token's source line
+    /// when known, otherwise the whole HTML body.
+    fn span(&self) -> SourceSpan {
+        self.line
+            .filter(|_| self.lines_match)
+            .and_then(|index| line_span(self.source, self.offset, index))
+            .unwrap_or(self.whole)
+    }
+
+    /// Follow `token` in the source: html5ever reports only the line where a
+    /// token ends, so find where a tag starts by searching forward from the
+    /// end of the previous tag or comment. The cursor only moves forward, so
+    /// the whole parse searches the source once; after a token is not
+    /// found, later ones are not looked up.
+    fn advance(&mut self, token: &Token) {
+        self.tag_at = None;
+        if self.lost {
+            return;
+        }
+        let Some(rest) = self.lower.get(self.cursor..) else {
+            return;
+        };
+        match token {
+            Token::TagToken(tag) => {
+                let closing = if tag.kind == TagKind::EndTag { "/" } else { "" };
+                let needle = format!("<{closing}{}", &*tag.name);
+                let mut from = 0;
+                while let Some(found) = rest[from..].find(&needle) {
+                    let at = self.cursor + from + found;
+                    let next = self.lower.as_bytes().get(at + needle.len());
+                    if next.is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/')) {
+                        self.tag_at = Some(at);
+                        self.cursor = tag_end(self.lower.as_bytes(), at + needle.len());
+                        return;
+                    }
+                    from += found + needle.len();
+                }
+                self.lost = true;
+            }
+            Token::CommentToken(_) => match markup_end(&self.lower, self.cursor, Markup::Comment) {
+                Some(end) => self.cursor = end,
+                None => self.lost = true,
+            },
+            Token::DoctypeToken(_) => match markup_end(&self.lower, self.cursor, Markup::Doctype) {
+                Some(end) => self.cursor = end,
+                None => self.lost = true,
+            },
+            _ => {}
+        }
+    }
+
+    /// From where the current tag starts to the end of that line.
+    fn tag_start(&self) -> Option<SourceSpan> {
+        let at = self.tag_at?;
+        let line = self.lower[at..]
+            .find(['\n', '\r'])
+            .unwrap_or(self.lower.len() - at);
+        Some(SourceSpan {
+            start: self.offset + at,
+            end: self.offset + at + line,
+        })
+    }
+
     fn charge(&mut self, units: usize) -> bool {
         if self.error.is_some() {
             return false;
         }
         if let Err(error) = self.budget.charge(units) {
-            self.error = Some(error.at(self.span));
+            self.error = Some(error.at(self.span()));
             return false;
         }
         true
@@ -1161,7 +1384,8 @@ impl ParseState<'_> {
 
     fn reject(&mut self, code: &'static str) {
         if self.error.is_none() {
-            self.error = Some(Diagnostic::new(code, Some(self.span)));
+            let span = self.tag_start().unwrap_or_else(|| self.span());
+            self.error = Some(Diagnostic::new(code, Some(span)));
         }
     }
 
@@ -1171,7 +1395,7 @@ impl ParseState<'_> {
             return false;
         }
         if let Err(error) = self.budget.compile_allocation(self.allocated, bytes, work) {
-            self.error = Some(error.at(self.span));
+            self.error = Some(error.at(self.span()));
             return false;
         }
         self.allocated += bytes;
@@ -1184,7 +1408,7 @@ impl ParseState<'_> {
         }
         self.budget
             .checkpoint()
-            .map_err(|error| error.at(self.span))
+            .map_err(|error| error.at(self.span()))
     }
 }
 
@@ -1201,6 +1425,8 @@ impl TokenSink for Guard<'_, '_> {
     fn process_token(&self, token: Token, line: u64) -> TokenSinkResult<Handle> {
         {
             let mut state = self.state.borrow_mut();
+            state.focus(line);
+            state.advance(&token);
             if !state.charge(1) {
                 return TokenSinkResult::Continue;
             }
@@ -1351,7 +1577,7 @@ impl Arena<'_, '_> {
             }
             depth += 1;
             if let Err(error) = state.budget.depth(depth) {
-                state.error = Some(error.at(state.span));
+                state.error = Some(error.at(state.span()));
                 return;
             }
             ancestor = nodes[index].parent;
@@ -1579,6 +1805,51 @@ mod tests {
         Budget::new(Limits::default(), Cancellation::default())
     }
 
+    /// A tag html5ever rewrites (a NUL in its name becomes U+FFFD) is not in
+    /// the source: the lookup stops there instead of rescanning the rest of
+    /// the body for every later tag, so a full-size body of them compiles in
+    /// linear time, and later rejections still get a line span.
+    #[test]
+    fn unfindable_tags_keep_the_tag_scan_linear() {
+        let unit = "<x\0></x\0>\n";
+        let body = unit.repeat(256 * 1024 / unit.len() - 1);
+        let started = std::time::Instant::now();
+        let mut budget = budget();
+        let result = HtmlPlan::compile(&body, 0, &BTreeSet::new(), &mut budget);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "{} bytes took {elapsed:?}: {:?}",
+            body.len(),
+            result.err()
+        );
+        let source = "<x\0></x\0>\n<p>a</p>\n<iframe></iframe>";
+        let error = compile(source).err().unwrap();
+        assert_eq!(error.code, "unsupported_html_element");
+        let span = error.span.unwrap();
+        // `compile` places the body at offset 10.
+        assert_eq!(&source[span.start - 10..span.end - 10], "<iframe></iframe>");
+    }
+
+    /// Line spans are computed on demand with the tokenizer's line breaks
+    /// (LF, CRLF, lone CR), at the body's absolute offset.
+    #[test]
+    fn line_spans_are_computed_on_demand() {
+        let source = "ab\ncd\r\nef\rgh";
+        assert_eq!(line_count(source), 4);
+        assert_eq!(line_count(""), 1);
+        let text = |index| line_span(source, 10, index).map(|s| &source[s.start - 10..s.end - 10]);
+        assert_eq!(
+            [text(0), text(1), text(2), text(3), text(4)],
+            [Some("ab"), Some("cd"), Some("ef"), Some("gh"), None]
+        );
+        assert_eq!(line_span(source, 10, 1).unwrap().start, 13);
+        assert_eq!(
+            line_span("a\n", 0, 1).map(|s| (s.start, s.end)),
+            Some((2, 2))
+        );
+    }
+
     fn compile(source: &str) -> Result<HtmlPlan, Diagnostic> {
         HtmlPlan::compile(
             source,
@@ -1746,7 +2017,15 @@ mod tests {
             budget: &mut budget,
             error: None,
             allocated,
-            span: SourceSpan { start: 0, end: 1 },
+            line: None,
+            whole: SourceSpan { start: 0, end: 1 },
+            source: "",
+            lines_match: true,
+            lower: String::new(),
+            offset: 0,
+            cursor: 0,
+            tag_at: None,
+            lost: false,
         });
         let arena = Arena {
             nodes: RefCell::new(vec![Node {

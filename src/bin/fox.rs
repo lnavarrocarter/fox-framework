@@ -2,6 +2,8 @@
 
 use std::{env, error::Error, fs, path::Path, process::ExitCode};
 
+#[path = "fox/check.rs"]
+mod check;
 #[path = "fox/inspect.rs"]
 mod inspect;
 
@@ -9,6 +11,7 @@ const HELP: &str = "Fox Framework CLI
 
 Usage:
   fox new <directory> [--framework-path <directory>]
+  fox check [--json] [path]  (exit 0 clean, 1 errors, 2 usage)
   fox site <new|build|preview> <path>  (requires the site feature)
   fox inspect [<directory>] [--json] [--timeout <seconds>] [--build-timeout <seconds>]
               [--assume-opt-in] [-- <cargo build arguments>]
@@ -25,6 +28,12 @@ features and config schema without serving; --json prints the full JSON.
 ";
 
 fn main() -> ExitCode {
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|command| command == "check")
+    {
+        return check::main(env::args_os().skip(2));
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

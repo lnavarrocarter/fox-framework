@@ -180,9 +180,10 @@ pub(super) fn parse(
         let start = parser.span.start;
         parser.next()?;
         parser.expect(Token::ColonColon)?;
+        let name_span = parser.span;
         let name = parser.name()?;
         if !names.insert(name.clone()) {
-            return Err(parser.error("duplicate_input"));
+            return Err(Diagnostic::new("duplicate_input", Some(name_span)));
         }
         let optional = parser.take(Token::Punct(b'?'))?;
         parser.expect(Token::Punct(b':'))?;
@@ -206,7 +207,7 @@ pub(super) fn parse(
             } else {
                 let expression = parser.expression()?;
                 if !expression.is_literal() {
-                    return Err(parser.error("nonliteral_default"));
+                    return Err(Diagnostic::new("nonliteral_default", Some(expression.span)));
                 }
                 Some(expression)
             }
@@ -214,7 +215,11 @@ pub(super) fn parse(
             None
         };
         if computed && optional {
-            return Err(parser.error("optional_computed_input"));
+            let span = Span {
+                start,
+                end: parser.span.start,
+            };
+            return Err(Diagnostic::new("optional_computed_input", Some(span)));
         }
         let end = parser.span.end;
         if parser.token != Token::Punct(b';') {
