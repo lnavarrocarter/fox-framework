@@ -2,30 +2,118 @@
 
 **A Rust web framework that people and models understand the same way.**
 
-Fox started as a framework to help people automate work and write code faster.
-Its direction now is to help **language models build software faster and more
-safely**, with code, contracts and errors that humans and machines read the
-same way. One rule drives every design decision: each API, error, contract and
-page of documentation must be readable **and verifiable** by a person and by a
-model.
+[![Status: beta](https://img.shields.io/badge/status-beta-orange)](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/release-notes.md)
+[![Version 2.0.0-beta.1](https://img.shields.io/badge/version-2.0.0--beta.1-blue)](https://github.com/lnavarrocarter/fox-framework/blob/main/CHANGELOG.md)
+[![Not for production](https://img.shields.io/badge/production-not%20ready-red)](#status)
+[![Rust CI](https://github.com/lnavarrocarter/fox-framework/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lnavarrocarter/fox-framework/actions/workflows/ci.yml)
+[![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange)](https://www.rust-lang.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/lnavarrocarter/fox-framework/blob/main/LICENSE)
+[![crates.io: not published](https://img.shields.io/badge/crates.io-not%20published-lightgrey)](#create-an-application)
+
+> **Beta: not for production.** Fox 2.0.0-beta.1 is a preview for trying the
+> framework, giving feedback and building prototypes. APIs, diagnostics and
+> file formats can still change between betas, it is not published to
+> crates.io, it has no TLS or HTTP/2 of its own and it has no security audit.
+> Do not run production services or store real user data with it yet.
+
+## The problem Fox solves
+
+Language models now write a large part of new web code, and most frameworks
+were designed only for people reading documentation. A model working on such
+a project has to guess: conventions are implicit, configuration comes from
+hidden environment reads, limits are unbounded by default and errors are
+prose. The result often compiles and looks right while hiding a mistake, and
+neither the person nor the model can check it quickly.
+
+Fox makes the project itself answer those questions, the same way for a
+person and for a model. One rule drives every design decision: each API,
+error, contract and page of documentation must be readable **and verifiable**
+by both.
 
 - **Explicit by default:** typed configuration with `validate()`, no hidden
   environment reads, typed errors.
 - **Bounded and checkable:** explicit limits on size, time, concurrency,
   retries and render budgets; JSON Schema and OpenAPI 3.1 contracts.
+- **Errors you can act on:** stable diagnostic codes (`FOX-T…`, `FOX-C…`,
+  `FOX-K…`, `FOX-P…`), each with an explanation and a fix hint, reported as
+  JSON by `fox check`.
+- **Tools for coding agents:** `fox inspect --json` describes the app, and
+  `fox mcp` serves checks, inspection and the guides to an agent over the
+  Model Context Protocol.
 - **A clear AI boundary:** models never run inside the template engine;
   generated data is validated before rendering, and agents act under budgets
   and approval.
 
-Read the [vision](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/vision.md)
-([español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/vision.md))
-and the planned [H13: AI + human](https://github.com/lnavarrocarter/fox-framework/milestone/13)
-work: `fox inspect --json`, fixable diagnostics, an MCP server, safe generators
-and a benchmark that measures the result. Models can read the guides as
+Fox started as a TypeScript framework to help people automate work and write
+code faster. Fox 2 is a Rust rewrite with this new focus. Read the
+[vision](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/vision.md)
+([español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/vision.md)).
+Models can read the guides as
 [`llms.txt`](https://lnavarrocarter.github.io/fox-framework/llms.txt) and
 [`llms-full.txt`](https://lnavarrocarter.github.io/fox-framework/llms-full.txt);
 coding agents working on Fox start with
 [`AGENTS.md`](https://github.com/lnavarrocarter/fox-framework/blob/main/AGENTS.md).
+
+## What this version does
+
+**2.0.0-beta.1 (released, source only):**
+
+- An HTTP/1.1 server with its own router, middleware, typed JSON, body and
+  time limits and graceful shutdown (Hyper and Tokio underneath, no other web
+  framework).
+- The typed `.fox` template engine with a bounded renderer and JSON Schema
+  export, shared by static sites, HTTP rendering and WASM.
+- Static sites and the `fox` CLI (`fox new`, `fox site build|preview`),
+  OpenAPI 3.1, CORS and rate limits.
+- Opt-in features: local auth and sessions, SSE and WebSockets, and AI
+  generation of validated data.
+- Separate crates for PostgreSQL/MySQL, Redis, MongoDB, DynamoDB, model
+  providers, agents, vector stores, events and deployment templates.
+
+**On `main`, coming in 2.0.0-beta.2:** `fox check` with stable diagnostic
+codes ([#145](https://github.com/lnavarrocarter/fox-framework/issues/145)),
+`fox inspect --json` ([#144](https://github.com/lnavarrocarter/fox-framework/issues/144))
+and the `fox mcp` server ([#146](https://github.com/lnavarrocarter/fox-framework/issues/146)).
+All three are experimental.
+
+**Planned** ([H13: AI + human](https://github.com/lnavarrocarter/fox-framework/milestone/13)):
+
+- Safe generators, `fox gen route|plugin|adapter` ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147)).
+- Plugin wrappers for the existing crates ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)).
+- A benchmark that measures how well models build with Fox ([#148](https://github.com/lnavarrocarter/fox-framework/issues/148)).
+
+**2.0.0 stable** ([H7](https://github.com/lnavarrocarter/fox-framework/milestone/7))
+comes only after acceptance on physical iPhone and Android devices
+([#81](https://github.com/lnavarrocarter/fox-framework/issues/81)) and the
+security and release-readiness gates
+([#86](https://github.com/lnavarrocarter/fox-framework/issues/86)). There is no
+date; the [roadmap](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/roadmap.md)
+tracks it.
+
+**What Fox is not:** a drop-in upgrade from Fox 1.x, a JavaScript runtime, a
+port of every legacy adapter, or a production-ready release.
+
+## En español
+
+Fox es un framework web en Rust pensado para que personas y modelos de
+lenguaje lo entiendan igual. Resuelve un problema concreto: los modelos ya
+escriben gran parte del código web nuevo, pero los frameworks tienen
+convenciones implícitas, configuración oculta, límites abiertos y errores en
+prosa, así que el código "parece correcto" sin que nadie lo pueda verificar
+rápido. Fox hace que el proyecto responda esas preguntas: configuración
+tipada y explícita, límites acotados, contratos JSON Schema y OpenAPI,
+códigos de diagnóstico estables con su corrección (`fox check`) y
+herramientas para agentes (`fox inspect`, `fox mcp`).
+
+> **Beta: no usar en producción.** 2.0.0-beta.1 sirve para probar, opinar y
+> hacer prototipos. Las APIs todavía pueden cambiar, no está publicada en
+> crates.io, no trae TLS ni HTTP/2 propios y no tiene auditoría de seguridad.
+
+Lo siguiente: beta.2 con `fox check`, `fox inspect` y `fox mcp`; luego
+generadores seguros, plugins y un benchmark con modelos; la versión estable
+2.0.0 llega después de las pruebas en dispositivos físicos. Lee la
+[guía en español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/index.md)
+y la [visión](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/vision.md).
 
 ## Status
 
