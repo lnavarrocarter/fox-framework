@@ -111,6 +111,19 @@ class LlmsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "one non-empty line"):
             self.generate()
 
+    def test_link_only_guides_are_indexed_but_left_out_of_the_full_text(self):
+        self.catalog["sections"][1]["guides"][0]["full"] = False
+        self.write_catalog()
+        files = self.generate()
+        self.assertIn(f"- [Guide one]({BASE}en/one.html): Not built yet "
+                      "(planned; not in llms-full.txt)\n", files[llms.INDEX_ROUTE])
+        self.assertNotIn("# Guide one", files[llms.FULL_ROUTE])
+        self.assertIn("# Guide two", files[llms.FULL_ROUTE])
+        self.catalog["sections"][1]["guides"][0]["full"] = "no"
+        self.write_catalog()
+        with self.assertRaisesRegex(ValueError, "full must be true or false"):
+            self.generate()
+
     def test_full_text_over_budget_fails_the_build(self):
         with patch.object(llms, "FULL_BUDGET", 100):
             with self.assertRaisesRegex(ValueError, "over its 100-byte budget"):
@@ -129,6 +142,8 @@ class LlmsTests(unittest.TestCase):
         self.assertEqual(statuses["diagnostics.md"], "experimental")
         self.assertEqual(statuses["mcp.md"], "experimental")
         self.assertEqual(statuses["islands.md"], "design")
+        link_only = {entry["guide"] for _, entry in llms.entries(catalog) if not llms.in_full(entry)}
+        self.assertEqual(link_only, {"islands.md"})
         files = llms.generate(website.ROOT, COMMIT)
         self.assertLessEqual(len(files[llms.FULL_ROUTE]), llms.FULL_BUDGET)
         self.assertNotIn(b"# Press kit", files[llms.FULL_ROUTE])

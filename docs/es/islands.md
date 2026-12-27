@@ -31,26 +31,34 @@ con una única forma evidente de escribirla.
 
 | Opción | Cómo funciona | Encaje |
 | --- | --- | --- |
-| **A. Islas hidratadas con WASM** | La página sigue siendo HTML del servidor; el motor Fox en WASM vuelve a generar las regiones marcadas tras acciones tipadas. | Elegida: un lenguaje y un motor a ambos lados; estado, eventos y acciones son declaraciones comprobables. |
-| B. Hidratación de la página completa | Un runtime de cliente se adueña de todo el documento. | Rechazada: envía todos los planes y datos, y hace depender de JavaScript el contenido estático. |
-| C. Fragmentos de servidor (estilo htmx) | Unos atributos lanzan peticiones cuyo HTML sustituye partes de la página. | Rechazada como base: un viaje de red por interacción, rutas por fragmento y CSRF, y no sirve para sitios estáticos. |
-| D. Componentes JavaScript | Los autores escriben JS junto a las plantillas. | Rechazada: el JavaScript libre no se puede comprobar contra los records `.fox` ni describir con `fox inspect`. |
+| **A. Islas hidratadas con WASM** | La página sigue siendo HTML del servidor; las regiones marcadas como islas las vuelve a generar el motor Fox en WASM y se actualizan tras acciones tipadas. | Elegida. Un lenguaje y un motor a ambos lados; estado, eventos y acciones son declaraciones que las herramientas pueden comprobar. |
+| B. Hidratación de la página completa | Un runtime de cliente se adueña de todo el documento. | Rechazada: envía el plan y los datos de cada página, hace depender de JavaScript el contenido estático y amplía la superficie sin ganar nada en páginas casi estáticas. |
+| C. Fragmentos de servidor (estilo htmx) | Unos atributos lanzan peticiones cuyo HTML sustituye partes de la página. | Rechazada como modelo base: cada interacción es un viaje de red, necesita rutas por fragmento, CSRF y manejo de errores, y no sirve para sitios estáticos. Una etapa de red posterior podrá devolver datos tipados a una isla. |
+| D. Enviar componentes JavaScript | Los autores escriben JS (o un framework) junto a las plantillas. | Rechazada: el JavaScript libre es justo lo que Fox deja fuera; no se puede comprobar contra los records `.fox` ni describir con `fox inspect`. |
 
 ## Decisión
 
-1. Una isla es un **módulo** (`Island::flow;`), colocado con `<fox:island>`;
-   nada más se hidrata.
-2. El estado es un conjunto cerrado de campos `State::` tipados. Un conjunto
-   cerrado de eventos `fox:on-*` y `fox:bind` ejecuta declaraciones `Action::`
-   de cuatro operaciones puras y luego vuelve a generar solo esa isla.
-3. Solo se serializan los Inputs externos de la isla, en un bloque versionado.
-4. Los planes se **precompilan**. El navegador recibe un cargador, un runtime
-   `.wasm` sin el compilador y un archivo de planes.
-5. La hidratación compara el render WASM con el DOM del servidor; si no
-   coincide, la isla queda inerte con un código. Las actualizaciones usan un
-   morph posicional.
-6. Red, temporizadores, comunicación entre islas, helpers y URL dinámicas son
-   etapas posteriores. El acceso directo al DOM no se ofrece nunca.
+1. Una isla es un **módulo** cuya cabecera dice `Island::flow;` o
+   `Island::phrasing;`. Una página la coloca con `<fox:island>`; nada más se
+   hidrata.
+2. El estado de la isla es un conjunto cerrado de campos `State::` tipados.
+   Los eventos son un conjunto cerrado de atributos `fox:on-*` y `fox:bind`.
+   Ejecutan declaraciones `Action::` con nombre, hechas de cuatro operaciones
+   puras que evalúa el motor, seguidas de un nuevo render de esa isla y nada
+   más.
+3. El servidor serializa solo los Inputs externos declarados de la isla (sus
+   props), en un bloque JSON versionado. El estado se recalcula a partir de
+   ellos.
+4. Los planes de las islas se **precompilan** al compilar o al arrancar. El
+   navegador recibe un cargador, un runtime `.wasm` sin el compilador y un
+   archivo de planes.
+5. La hidratación genera la isla en WASM y exige que el resultado coincida
+   estructuralmente con el DOM del servidor. Si no coincide, el HTML del servidor queda en su sitio,
+   inerte, con un código estable. Las actualizaciones usan un morph posicional
+   del subárbol de la isla.
+6. Red, temporizadores, comunicación entre islas, helpers y URL dinámicas
+   dentro de islas quedan para etapas posteriores. El acceso directo al DOM no
+   se ofrece nunca.
 
 ## 1. Sintaxis de las islas
 
@@ -77,7 +85,9 @@ Action::reset = set(state.count, inputs.start);
   recalculan en cada render de la isla y pueden leer `inputs` y `state`.
 - Los campos **State** usan la forma de declaración de `Input::` con la paleta
   de tipos aprobada, records incluidos. El inicializador es un literal o una
-  flecha que solo lee `inputs`. No se admite `?`: el estado siempre existe.
+  flecha que solo lee Inputs **externos**. Los Inputs calculados pueden leer
+  `state`, así que un inicializador de estado que leyera uno podría formar un
+  ciclo; eso es un error. No se admite `?`: el estado siempre existe.
   Los nombres de State e Input comparten un mismo espacio, así que `$count`
   interpola un campo de estado.
 - Los campos de estado forman el record de estado cerrado de la isla.
@@ -121,20 +131,22 @@ Slot::body: flow;
 **Reglas de anidamiento**, todas comprobadas al compilar, ramas omitidas
 incluidas:
 
-- `fox:island` puede aparecer en cualquier módulo que no sea isla, en fills,
-  `fox:if` y `fox:each` (una instancia por iteración). `fox:component` no
-  puede llamar a una isla, y `fox:island` solo llama a islas.
-- Las islas no se anidan: ninguna isla ni fragmento que use contiene
-  `fox:island`.
-- Una isla puede llamar a fragmentos normales, compilados dentro de su plan;
-  reciben props y no llevan atributos de eventos, así que todos los enlaces de
-  una isla están en su propio archivo.
-- Las islas no declaran `Slot::` ni admiten fills: un fill pertenece al ámbito
-  de quien llama, que el cliente no tiene.
-- Las islas no pueden leer `data`, llamar a helpers (Rust nativo, ausente en
-  el navegador) ni interpolar `href`/`src` (eso añadiría el crate `url`).
-- Las comprobaciones de categoría y de `nested_interactive_content` tratan una
-  isla como un componente.
+- `fox:island` puede aparecer en cualquier módulo que no sea isla, dentro de
+  fills, `fox:if` y `fox:each` (una instancia por iteración). `fox:component`
+  no puede llamar a un módulo isla, y `fox:island` no puede llamar a otra
+  cosa.
+- Las islas no se anidan: un módulo isla, y cada fragmento que use, no pueden
+  contener `fox:island`.
+- Una isla puede llamar a fragmentos normales con `fox:component`. Se compilan
+  dentro de su plan, reciben valores por props y no pueden llevar atributos de
+  eventos: todos los enlaces de una isla están en su propio archivo.
+- Los módulos isla no declaran `Slot::` y `fox:island` no admite fills. Un
+  fill pertenece al ámbito de quien llama, que el cliente no tiene.
+- Los módulos isla no pueden leer `data`, llamar a helpers (los helpers
+  nativos de Rust no existen en el navegador) ni interpolar `href`/`src`
+  dinámicos (validar URL añadiría el crate `url` al runtime; ver mediciones).
+- Las comprobaciones existentes de categoría y de
+  `nested_interactive_content` tratan una isla como un componente.
 - Los bundles con directivas de isla informan `fox-composition-0.2`; los que
   no las usan se comportan exactamente como `fox-composition-0.1`.
 
@@ -168,10 +180,11 @@ existentes no cambian y se añaden dos: un atributo `on*` estático dentro de
 una isla es un error (esquivaría el modelo y rompería la CSP de abajo), y se
 reservan algunos atributos `data-fox-*` escritos por el autor. Dentro de un
 módulo isla, y de los fragmentos que use, se reserva cualquier `data-fox-*`.
-En los demás módulos de un bundle que usa islas solo se reservan los nombres
-del propio motor: `data-fox-island`, `data-fox-load`, `data-fox-island-state`,
-`data-fox-h` y `data-fox-state`. Así el marcado no puede falsificar la raíz de
-una isla. En el resto, los atributos `data-fox-*` del autor siguen
+En los demás módulos de un bundle que usa islas se reserva cada atributo que
+el motor emite o el cargador lee: `data-fox-island`, `data-fox-load`,
+`data-fox-island-state`, `data-fox-h`, `data-fox-state`, `data-fox-wasm` y
+`data-fox-plans`. Así el marcado no puede falsificar la raíz de una isla ni
+una URL del runtime. En el resto, los atributos `data-fox-*` del autor siguen
 permitidos; un `<div data-fox-theme="dark">` existente no se ve afectado, y
 los bundles sin islas se comportan exactamente como `fox-composition-0.1`.
 
@@ -229,9 +242,12 @@ contada desde cero.
 
 **Semántica.** Cada valor de una acción se evalúa contra el estado *anterior*
 a la acción (una instantánea); después se aplican todas las escrituras a la
-vez y la isla se vuelve a generar una vez. Que dos pasos escriban el mismo
-campo, o que una acción escriba un campo que su propio elemento enlaza, es un
-error de compilación. Los destinos son campos de estado de primer nivel. El
+vez y la isla se vuelve a generar una vez. Un **conflicto** son dos
+escrituras al mismo campo dentro de una acción, y es un error de compilación.
+Un enlace no es una escritura de la acción: una acción puede escribir un
+campo que enlaza un control, como `add` vacía `state.draft`. Cuando un mismo
+evento actualiza un enlace y ejecuta una acción, primero se aplica el valor
+enlazado y después las escrituras de la acción, en el mismo render. Los destinos son campos de estado de primer nivel. El
 estado nuevo debe cumplir los tipos declarados y el límite de tamaño de la
 isla. Si algo falla (desbordamiento, índice inválido, límite) el estado no
 cambia y el runtime informa el código. Las acciones no pueden leer el DOM, el
@@ -279,15 +295,20 @@ atributos a su raíz y escribe un bloque de datos justo después:
   emite; las plantillas de autor siguen sin poder escribir `<script>`.
 
 **Límites** (aplicados al generar como códigos `resource_limit`):
-64 KiB por bloque, 64 islas y 256 KiB de bloques por página. En ejecución, los
-mismos 64 KiB acotan las props más el estado de la isla, para que `append` no
-crezca sin límite.
+64 KiB de props por bloque, 64 islas y 256 KiB de bloques por página. El
+estado tiene su propio límite de 64 KiB. El servidor calcula el estado inicial
+de cada isla al generarla (la genera de todos modos) y falla ahí con
+`resource_limit.island_state_bytes`, así que toda isla que el servidor genera
+también puede hidratarse. En ejecución, el mismo límite acota cada cambio de
+estado: una acción que lo superaría falla con `island_action_failed`, para que
+`append` no crezca sin límite.
 
-**Nunca se serializa** nada que no sea un Input externo de la isla. Los datos
-de la petición, las sesiones o los registros de otros usuarios solo llegan a
-la página si el punto de llamada los pasa en `props`, donde los ven los
-revisores y `fox inspect`. Las props son públicas: nunca pases secretos,
-tokens ni identificadores de sesión.
+**Nunca se serializa** lo que no sea un Input externo de la isla. Las islas no
+pueden leer `data`, así que los datos de la petición, las sesiones, la
+configuración o los registros de otros usuarios solo llegan a la página si el
+punto de llamada los pasa explícitamente en `props`, donde un revisor los ve
+y `fox inspect` los lista. Las props son públicas, como el HTML que las
+rodea: nunca pases secretos, tokens ni identificadores de sesión.
 
 ## 5. Hidratación y actualizaciones del DOM
 
@@ -353,14 +374,17 @@ atributos raíz del motor `data-fox-island` y `data-fox-load`, ni el
 
 Por qué esta estrategia:
 
-- Sustituir el subárbol haría perder el foco, el cursor y la composición IME
-  con cada tecla de un `fox:bind`.
-- Un DOM virtual con claves en WASM necesitaría `web-sys`, una llamada FFI
-  por nodo y más código en el binario cuyo tamaño importa.
-- El morph vive en el cargador (se estima en menos de 1,5 KB gzip), y WASM
-  sigue siendo la función pura de render del servidor. El emparejamiento
-  posicional puede mover estado transitorio del DOM cuando cambia una lista;
-  una etapa posterior añade `key` a `fox:each`.
+- Sustituir el subárbol es el código más pequeño, pero `fox:bind` vuelve a
+  generar la isla con cada tecla. Sustituir haría perder el foco, el cursor y
+  la composición IME cada vez, así que la primera isla útil no funcionaría.
+- Un DOM virtual con claves en WASM necesitaría bindings del DOM (`web-sys`),
+  una llamada FFI por nodo y más código en el binario cuyo tamaño importa.
+- El morph va en el cargador fijo, con una estimación de menos de 1,5 KB
+  gzip, y WASM sigue siendo una función pura de (plan, props, estado, evento)
+  a HTML, la misma función que en el servidor. El emparejamiento posicional
+  puede mover estado transitorio del DOM (un `details` abierto) cuando cambia
+  una lista. Una etapa posterior añade `key` a `fox:each` para emparejar por
+  clave.
 
 ## 6. Entrega del runtime
 
@@ -390,8 +414,11 @@ los tres archivos es `Cache-Control: public, max-age=31536000, immutable`; una
 <script type="module" src="/fox/islands.4be1c09d2f7a6e53.js" data-fox-wasm="/fox/islands.91c3e7a0b5d2f468.wasm" data-fox-plans="/fox/islands-plans.0d8f6a2c4e1b7395.json"></script>
 ```
 
-El cargador lee las dos URL de ese elemento, el único con el atributo
-reservado `data-fox-plans`. El runtime exporta su versión de Fox; si no es la
+El cargador lee las dos URL solo de su propio elemento `<script>`: el script
+`type="module"` cuyo `src` resuelto es igual al `import.meta.url` del
+cargador. (`document.currentScript` es `null` en los scripts de módulo.)
+Nunca busca `data-fox-plans` en todo el documento, así que un atributo
+falsificado en otro sitio se ignora. El runtime exporta su versión de Fox; si no es la
 del cargador, la hidratación se detiene con `island_runtime_version_mismatch`.
 Una página en caché de una compilación anterior sigue nombrando los archivos
 de esa compilación, así que el host debería mantenerlos disponibles mientras
@@ -403,10 +430,12 @@ con el manifiesto estático explícito que ya existe. Ambos deben servir `.wasm`
 como `application/wasm`; la tabla MIME de los sitios no lo tiene hoy.
 
 **Los planes se precompilan.** Compilar en el navegador obligaría a enviar el
-compilador y `html5ever` (solo el tokenizador ocupa unos 100 KB en brotli),
-compilar en cada carga y no poder demostrar que el cliente usa el plan del
-servidor. El coste es un formato de plan versionado con JSON Schema y un
-validador acotado (como mucho 512 KiB por archivo de planes).
+compilador y `html5ever`: solo el tokenizador midió unos 100 KB en brotli.
+Además, cada carga de página volvería a compilar, y el cliente no podría
+demostrar que usa el mismo plan que el servidor. Precompilar cuesta un formato
+de plan versionado con JSON Schema y un validador acotado en el runtime (como
+mucho 512 KiB por archivo de planes). Es el mismo intercambio que la
+separación actual entre compilar una vez y generar muchas.
 
 **Carga diferida.** `load` es obligatorio y tiene tres valores:
 
@@ -439,13 +468,14 @@ aproximada (mediciones abajo).
 default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types fox
 ```
 
-No hay `unsafe-inline` ni `unsafe-eval`, pero `wasm-unsafe-eval` **es
-necesario**. Medido en Chromium 159: solo con `script-src 'self'`,
-`WebAssembly.compile` y `compileStreaming` fallan con `CompileError` y una
-violación `wasm-eval`; con `'wasm-unsafe-eval'` ambos funcionan. El código de
-enlace no contiene `eval` ni `new Function`. Fox no envía hoy ninguna CSP; la
-etapa I4 añade un helper opcional que envía esta política, y
-`fox site preview` lo usa con islas.
+No hay `unsafe-inline` ni `unsafe-eval`. `wasm-unsafe-eval` **es necesario**.
+Medido en Chromium 159: solo con `script-src 'self'`, `WebAssembly.compile` y
+`compileStreaming` fallan con `CompileError` y una violación de `script-src`
+por `wasm-eval`. Al añadir `'wasm-unsafe-eval'` ambos funcionan. El código de
+enlace generado no contiene `eval` ni `new Function`. Fox no envía hoy ninguna
+cabecera CSP. La etapa I4 añade un helper opcional de cabecera CSP que envía
+esta política (la aplicación lo activa explícitamente), y `fox site preview`
+lo usa en sitios con islas.
 
 **Sin `innerHTML` no confiable.** La única cadena HTML que analiza el cargador
 es la salida del runtime: el render escapado del motor a partir de un plan
@@ -463,33 +493,40 @@ más las reglas de islas de las secciones 1 y 2.
 navegador y puede editar el bloque de datos, la memoria WASM o las llamadas a
 ella. Por eso el estado de una isla es entrada del usuario, nunca autoridad:
 
-- En las etapas I1–I5 las islas no envían nada, así que manipularlas solo
-  cambia la vista de quien lo hace.
-- El runtime valida las props y cada cambio de estado contra los tipos y
-  límites declarados; eso detecta páginas viejas, no convierte al cliente en
-  confiable.
-- Los valores inyectados siguen pasando por el codificador y no pueden
-  convertirse en marcado.
+- En las etapas I1–I5 las islas no envían nada a ningún sitio, así que
+  manipularlas solo cambia la vista de quien lo hace.
+- El runtime valida las props al hidratar y cada cambio de estado contra los
+  tipos y límites declarados. Esto detecta páginas viejas o corruptas; no
+  convierte al cliente en confiable.
+- Los valores inyectados siguen pasando por el codificador, así que un fallo
+  del servidor que meta texto de usuario en las props no puede convertirse en
+  marcado.
 - El cargador solo lee los atributos `data-fox-*` reservados del motor, que
-  el marcado del autor no puede escribir en un bundle con islas, y ninguna propiedad global o con nombre del DOM, así que
-  los valores `id` dinámicos no pueden suplantarlo (DOM clobbering).
-- Una futura etapa de red deberá validar lo que envíe una isla como datos de
-  petición no confiables (validación tipada, 422), con protección CSRF.
+  el marcado del autor no puede escribir en un bundle con islas. Toma las URL
+  del runtime y de los planes solo de su propio elemento `<script>`,
+  identificado por `import.meta.url`, y no lee ninguna propiedad global o con
+  nombre del DOM, así que ni un atributo falsificado ni un `id` dinámico
+  pueden desviarlo o suplantarlo (DOM clobbering).
+- Cuando exista una etapa de red, el servidor deberá validar todo lo que una
+  isla envíe como datos de petición no confiables (validación tipada, 422),
+  con protección CSRF, como para cualquier formulario.
 
 ## 8. Sin JavaScript
 
 La página tiene que seguir siendo correcta como HTML del servidor:
 
-- Cada isla se genera en su estado inicial; la comprobación sin JavaScript de
-  `verify_website.py` se aplica sin cambios.
-- `fox:on-click` exige `type="button"`, así que un botón nunca envía un
-  formulario exterior sin JavaScript.
-- Un formulario con `fox:on-submit` se envía de forma nativa sin JavaScript;
-  dale un `action` y un `method` estáticos si el servidor debe atenderlo.
-- El contenido tras `fox:if` no existe hasta que cambia el estado; para
-  mostrar y ocultar, mejor `details` nativo.
-- Un cargador bloqueado, la falta de WebAssembly o un fallo de CSP equivalen
-  a no tener JavaScript.
+- El servidor genera cada isla en su estado inicial, y la comprobación sin
+  JavaScript de `verify_website.py` se aplica sin cambios.
+- `fox:on-click` exige `type="button"`, de modo que un botón no hace nada sin
+  JavaScript en lugar de enviar un formulario exterior.
+- Un formulario con `fox:on-submit` se sigue enviando de forma nativa sin
+  JavaScript. Dale un `action` y un `method` estáticos cuando el servidor
+  deba atender ese caso.
+- El contenido tras `fox:if` no existe hasta que cambia el estado. Para
+  mostrar y ocultar algo que deba funcionar en todas partes, mejor `details`
+  nativo.
+- Un cargador bloqueado, la falta de WebAssembly o un fallo de CSP dejan la
+  misma página que sin JavaScript.
 
 ## 9. Herramientas
 
@@ -500,30 +537,30 @@ catálogo y tests como siempre:
 
 | Tipo | Área | Significado |
 | --- | --- | --- |
-| `invalid_island_header` | T | Mal formado, repetido o combinado con `Fragment::`/`Slot::` |
-| `invalid_state_declaration` | T | `State::` incorrecto, `?`, o un inicializador que lee algo más que `inputs` |
-| `state_name_conflict` | T | Un nombre de estado se repite o coincide con un Input |
-| `invalid_action` | T | `Action::` incorrecto, operación o parámetro desconocidos |
+| `invalid_island_header` | T | `Island::` mal formado, repetido o combinado con `Fragment::`/`Slot::` |
+| `invalid_state_declaration` | T | Sintaxis `State::` incorrecta, `?`, o un inicializador que lee algo distinto de Inputs externos (incluido un Input calculado) |
+| `state_name_conflict` | T | Un campo de estado comparte nombre con otro campo o con un Input |
+| `invalid_action` | T | Sintaxis `Action::` incorrecta, operación o parámetro desconocidos |
 | `unknown_action` | T | Un evento nombra una acción que la isla no declara |
-| `action_target_not_state` | T | Un destino no es un campo de estado de primer nivel |
-| `action_operation_type` | T | Una operación sobre un campo o valor del tipo equivocado |
-| `action_conflicting_writes` | T | Dos escrituras a un campo, incluido uno enlazado |
+| `action_target_not_state` | T | Una operación apunta a algo que no es un campo de estado de primer nivel |
+| `action_operation_type` | T | `toggle` sobre algo que no es booleano, `append`/`remove` sobre algo que no es un array, tipo de valor o de índice incorrecto |
+| `action_conflicting_writes` | T | Dos escrituras al mismo campo dentro de una acción (un enlace no es una escritura de la acción) |
 | `action_argument_mismatch` | T | Número o tipos de argumentos incorrectos en un evento |
-| `unsupported_island_event` | T | Un atributo `fox:` fuera del conjunto o en un elemento equivocado |
+| `unsupported_island_event` | T | Un atributo `fox:` fuera del conjunto cerrado, o sobre un elemento que no lo admite |
 | `island_button_type` | T | `fox:on-click` en un botón sin `type="button"` |
-| `invalid_bind_target` | T | `fox:bind` en un elemento, ruta o tipo equivocados, o con su propio `value`/`checked` |
+| `invalid_bind_target` | T | `fox:bind` en un elemento incorrecto, una ruta que no es estado o un campo de tipo incorrecto, o con su propio `value`/`checked` |
 | `island_directive_outside_island` | T | `fox:on-*` o `fox:bind` en un módulo que no es una isla |
 | `static_event_handler_in_island` | T | Un atributo `on*` estático dentro de una isla |
-| `reserved_fox_attribute` | T | Un atributo `data-fox-*` reservado (sección 2) |
-| `island_data_reference` | T | Una isla o sus fragmentos leen `data` |
+| `reserved_fox_attribute` | T | Un módulo isla escribe un atributo `data-fox-*`, u otro módulo de un bundle con islas escribe uno de los nombres del motor |
+| `island_data_reference` | T | Un módulo isla, o un fragmento que use, lee `data` |
 | `island_helper_call` | T | Una isla llama a un helper |
 | `island_dynamic_url` | T | Una isla interpola `href` o `src` |
-| `island_invocation` | T | Módulo equivocado, fills, o `load` ausente o inválido |
+| `island_invocation` | T | `fox:component` sobre una isla, `fox:island` sobre algo que no lo es, fills, o `load` ausente o inválido |
 | `nested_island` | T | Una isla alcanzable desde dentro de otra isla |
 | `island_slot` | T | Un módulo isla declara un slot |
 | `island_root` | T | El marcado de la isla no es exactamente un elemento |
-| `island_runtime_missing` | T | `<fox:islands>` ausente, repetido o fuera de `body` en una página con islas |
-| `resource_limit.island_state_bytes`, `resource_limit.islands`, `resource_limit.island_plans` | T | Se supera el límite por bloque, por página o del archivo de planes |
+| `island_runtime_missing` | T | Una página puede generar islas pero su documento no tiene `<fox:islands>`, o lo tiene dos veces o fuera de `body` |
+| `resource_limit.island_props_bytes`, `resource_limit.island_state_bytes`, `resource_limit.islands`, `resource_limit.island_plans` | T | Se superan, al generar en el servidor, las props por bloque, el estado inicial, el límite por página o el del archivo de planes |
 | `island_plan_mismatch` | R | El `plan` del bloque no es el plan cargado |
 | `island_state_invalid` | R | El bloque está mal formado o sus props no cumplen su schema |
 | `island_hydration_mismatch` | R | El DOM vivo difiere del render WASM en nombres, texto o atributos emitidos |
@@ -532,10 +569,10 @@ catálogo y tests como siempre:
 | `island_action_failed` | R | Una acción falló; el estado no cambia |
 | `invalid_islands_config` | K | El bloque `islands` de `fox.site.json` no es válido |
 | `islands_without_config` | K | Hay páginas que generan islas pero el manifiesto no tiene bloque `islands` |
-| `inline_handler_with_islands` | T, aviso | Una página con islas tiene un atributo `on*` estático |
-| `javascript_url_with_islands` | T, aviso | Una página con islas tiene una URL `javascript:` estática |
-| `invalid islands base path` | C | No es una ruta URL absoluta y normalizada |
-| `invalid content security policy` | C | Una directiva inválida o insegura para el helper CSP |
+| `inline_handler_with_islands` | T, aviso | `fox check`: una página que genera islas también tiene un atributo `on*` estático, que la CSP bloquea |
+| `javascript_url_with_islands` | T, aviso | `fox check`: una página que genera islas también tiene una URL `javascript:` estática, que la CSP bloquea |
+| `invalid islands base path` | C | La ruta base de islas del host no es una ruta URL absoluta y normalizada |
+| `invalid content security policy` | C | El helper CSP opcional recibió una directiva inválida o insegura |
 
 `FOX-R` es un área nueva para los errores que el cargador y el runtime
 producen en el navegador. El catálogo (`src/diagnostics/catalogue.rs`), el
@@ -581,24 +618,30 @@ podrán añadir `fox gen island` más adelante.
 
 ## 10. Pruebas
 
-- **Motor** (nativo): un test por código nuevo (el catálogo lo exige); tipado
-  de acciones e instantáneas; numeración determinista; escapado del bloque
-  (`</script>`, `<!--`, U+2028); ida y vuelta de planes y planes mal formados.
-- **Paridad** (nativa y WASM): para cada fixture y secuencia de acciones, el
-  HTML del runtime es igual al render del servidor, como hoy en la
-  composición.
-- **Navegador**: `scripts/test_islands.mjs` sobre `scripts/wasm_browser.mjs`,
-  con la CSP de arriba: hidratación, cada evento y operación, foco mantenido
-  al escribir, texto escrito antes de hidratar conservado, cada modo de carga,
-  atributos ajenos y un `details` abierto que siguen dando `ready`, un nodo
-  insertado que da `island_hydration_mismatch`, un bloque viejo que da
-  `island_plan_mismatch`, y ningún `securitypolicyviolation`. Cuando el sitio
-  web tenga una isla, `verify_website.py --browser` añade una pasada con
-  JavaScript que espera `data-fox-state="ready"`.
-- **Tamaño**: `scripts/islands.py size` compila con un perfil de tamaño
-  (`opt-level = "z"`, LTO, una unidad de código, `panic = "abort"`) y muestra
-  los tamaños sin comprimir, gzip y brotli; tras I3 hace fallar la CI por
-  encima del presupuesto.
+- **Tests unitarios del motor** (nativos): un test por código nuevo a través de
+  la API pública (el catálogo lo exige); tipado de acciones y semántica de
+  instantánea; números de instancia y de handler deterministas; escapado del
+  bloque de datos (`</script>`, `<!--`, U+2028); ida y vuelta del JSON de
+  planes y validación de planes mal formados.
+- **Paridad** (nativa y WASM): para cada isla de prueba y cada secuencia de
+  acciones, el HTML del runtime es igual al render del servidor con el mismo
+  estado, como ya hace la prueba de paridad de la composición.
+- **Navegador headless**: un `scripts/test_islands.mjs` sobre el helper de
+  Chromium existente (`scripts/wasm_browser.mjs`), servido con la CSP de
+  arriba. Comprueba la hidratación, cada evento y cada operación, que el texto
+  escrito antes de hidratar se conserva como estado, que el foco
+  y el cursor se mantienen al escribir en un input enlazado, cada modo de
+  carga, que atributos ajenos y un `details` abierto antes de hidratar siguen
+  dando `ready`, que un nodo insertado da `island_hydration_mismatch`, que se
+  ignora un `data-fox-plans` falsificado en otro lugar de la página, que un bloque
+  viejo da `island_plan_mismatch`, y que no hay ningún evento
+  `securitypolicyviolation`. Cuando el sitio web tenga una isla,
+  `verify_website.py --browser` mantiene su comparación sin JavaScript y añade
+  una pasada con JavaScript que espera `data-fox-state="ready"`.
+- **Tamaño**: `scripts/islands.py size` compila el runtime con un perfil de
+  tamaño (`opt-level = "z"`, LTO, una unidad de generación de código,
+  `panic = "abort"`) y muestra los tamaños sin comprimir, gzip y brotli.
+  Cuando I3 fije el presupuesto, hace fallar la CI por encima de él.
 
 ## 11. Plan de implementación
 

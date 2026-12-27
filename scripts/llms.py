@@ -59,6 +59,8 @@ def load_catalog(root):
             if entry.get("status") not in STATUSES:
                 website.fail(f"llms catalog: {name}: status must be one of {STATUSES}")
             one_line(entry.get("description"), f"{name} description")
+            if not isinstance(entry.get("full", True), bool):
+                website.fail(f"llms catalog: {name}: full must be true or false")
             listed.append(name)
     excluded = catalog.get("excluded", {})
     for name, reason in excluded.items():
@@ -80,6 +82,12 @@ def entries(catalog):
     for section in catalog["sections"]:
         for entry in section["guides"]:
             yield section, entry
+
+
+def in_full(entry):
+    """Whether the guide's text goes into llms-full.txt. `"full": false` lists
+    it in llms.txt only, as a link, for records an agent rarely needs."""
+    return entry.get("full", True)
 
 
 def guide_title(root, name):
@@ -118,8 +126,9 @@ def render_index(root, catalog):
         lines += [f"## {section['title']}", ""]
         for entry in section["guides"]:
             url = absolute(base, guide_route(entry["guide"]))
+            label = entry["status"] if in_full(entry) else f"{entry['status']}; not in llms-full.txt"
             lines.append(f"- [{guide_title(root, entry['guide'])}]({url}): "
-                         f"{entry['description']} ({entry['status']})")
+                         f"{entry['description']} ({label})")
         lines.append("")
     text = "\n".join(lines).rstrip("\n") + "\n"
     if len(text.encode()) > INDEX_BUDGET:
@@ -163,6 +172,8 @@ def render_full(root, catalog, commit):
               f"Index: {absolute(base, INDEX_ROUTE)}", ""]
     parts = ["\n".join(lines).rstrip("\n")]
     for section, entry in entries(catalog):
+        if not in_full(entry):
+            continue
         url = absolute(base, guide_route(entry["guide"]))
         parts.append(
             f"---\n\nSource: {url}\nSection: {section['title']}\nStatus: {entry['status']}\n\n"

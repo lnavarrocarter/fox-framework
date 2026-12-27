@@ -16,7 +16,7 @@ comprueban en CI.
 | Archivo | Dónde | Para |
 | --- | --- | --- |
 | `llms.txt` | <https://lnavarrocarter.github.io/fox-framework/llms.txt> | Un índice: un resumen y cada guía con una descripción de una línea y un estado |
-| `llms-full.txt` | <https://lnavarrocarter.github.io/fox-framework/llms-full.txt> | El texto completo de las mismas guías, en el mismo orden |
+| `llms-full.txt` | <https://lnavarrocarter.github.io/fox-framework/llms-full.txt> | El texto completo de las mismas guías, en el mismo orden, salvo las que solo se enlazan |
 | `AGENTS.md` | [raíz del repositorio](../../AGENTS.md) | Agentes que modifican Fox: entorno, comandos de verificación, convenciones, reglas de seguridad |
 | `AGENTS.md` | raíz de un proyecto de `fox new` | Agentes que construyen una aplicación con Fox |
 
@@ -62,7 +62,10 @@ de `docs/en/`; nada se copia a mano. El catálogo revisado
 [`website/llms.json`](../../website/llms.json) fija el orden, las secciones, las
 descripciones y los estados. Cada guía en inglés debe aparecer en él o quedar
 excluida con un motivo, así que el build falla si una guía nueva no se ha
-clasificado. Las páginas internas quedan fuera: el kit de prensa, la política
+clasificado. Una guía listada con `"full": false` aparece en `llms.txt` como
+enlace marcado "not in llms-full.txt", pero su texto no entra en
+`llms-full.txt`; sirve para registros de diseño largos que un agente no
+necesita para escribir código Fox hoy, como el [ADR de islas](islands.md). Las páginas internas quedan fuera: el kit de prensa, la política
 de preparación de releases, los procedimientos de aceptación móvil y las
 revisiones históricas. La portada y el índice de guías también, porque
 `llms.txt` los sustituye.

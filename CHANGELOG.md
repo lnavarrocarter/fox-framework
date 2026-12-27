@@ -11,8 +11,12 @@
   CSP without `unsafe-inline` or `unsafe-eval`, a new `FOX-R` area, islands in
   `fox inspect`, and stages I1–I5, with the owner's answers recorded. Nothing
   is implemented; `vision.md` and `sites-web.md` now say so. The guide is
-  listed in `llms.txt` as design (like the accepted plugins ADR) and embedded
-  for `fox mcp`.
+  listed in `llms.txt` as design (like the accepted plugins ADR), as a link
+  only, and embedded for `fox mcp`.
+- Docs tooling: an entry of `website/llms.json` may set `"full": false` to
+  appear in `llms.txt` as a link marked "not in llms-full.txt" while its text
+  is left out of `llms-full.txt`; the islands ADR uses it. Documented in
+  `docs/{en,es}/llms.md` and tested in `scripts/test_llms.py`.
 - README: status badges, a "beta, not for production" notice, the problem
   Fox solves, what 2.0.0-beta.1 does, what comes in beta.2 and before 2.0.0
   stable, and a short summary in Spanish.
