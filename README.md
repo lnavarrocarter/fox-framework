@@ -2,12 +2,12 @@
 
 **A Rust web framework that people and models understand the same way.**
 
-[![Status: beta](https://img.shields.io/badge/status-beta-orange)](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/release-notes.md)
-[![Version 2.0.0-beta.1](https://img.shields.io/badge/version-2.0.0--beta.1-blue)](https://github.com/lnavarrocarter/fox-framework/blob/main/CHANGELOG.md)
+[![Status: beta](https://img.shields.io/badge/status-beta-orange)](https://github.com/lnavarrocarter/fox-framework/releases)
+[![Version 2.0.0-beta.1](https://img.shields.io/badge/version-2.0.0--beta.1-blue)](https://github.com/lnavarrocarter/fox-framework/releases)
 [![Not for production](https://img.shields.io/badge/production-not%20ready-red)](#status)
 [![Rust CI](https://github.com/lnavarrocarter/fox-framework/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lnavarrocarter/fox-framework/actions/workflows/ci.yml)
 [![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange)](https://www.rust-lang.org/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://github.com/lnavarrocarter/fox-framework/blob/main/LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](https://opensource.org/license/mit)
 [![crates.io: not published](https://img.shields.io/badge/crates.io-not%20published-lightgrey)](#create-an-application)
 
 > **Beta: not for production.** Fox 2.0.0-beta.1 is a preview for trying the
