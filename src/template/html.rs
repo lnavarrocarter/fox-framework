@@ -360,7 +360,10 @@ impl HtmlPlan {
         if source.contains("Exec::") {
             return Err(Diagnostic::new("unsupported_legacy_directive", Some(span)));
         }
-        if source.to_ascii_lowercase().contains(MARKER) {
+        // One lowercased copy serves the marker check and, in the parse,
+        // finding where a rejected tag starts.
+        let lower = source.to_ascii_lowercase();
+        if lower.contains(MARKER) {
             return Err(Diagnostic::new("reserved_html_marker", Some(span)));
         }
         reject_encoded_markers(source, budget).map_err(|error| error.at(span))?;
@@ -369,10 +372,11 @@ impl HtmlPlan {
             budget,
             error: None,
             allocated: std::mem::size_of::<Node>(),
-            span,
+            line: None,
             whole: span,
-            lines: source_lines(source, offset, &expanded),
-            lower: source.to_ascii_lowercase(),
+            source,
+            lines_match: line_count(source) == line_count(&expanded),
+            lower,
             offset,
             cursor: 0,
             tag_at: None,
@@ -1150,13 +1154,16 @@ struct ParseState<'a> {
     budget: &'a mut Budget,
     error: Option<Diagnostic>,
     allocated: usize,
-    /// Span attributed to the next failure: the current token's line when
-    /// known, otherwise the whole HTML body.
-    span: SourceSpan,
+    /// Tokenizer line (0-based) of the current token: a failure is
+    /// attributed to it (see [`ParseState::span`]), else to the whole body.
+    line: Option<usize>,
     whole: SourceSpan,
-    /// Absolute span of each source line, when the tokenized text has the
-    /// same lines as the source.
-    lines: Vec<SourceSpan>,
+    /// The HTML source; a line's span is computed from it only when a
+    /// failure is reported, so a parse allocates nothing per line.
+    source: &'a str,
+    /// Whether the tokenized text has the same lines as the source, so
+    /// tokenizer line numbers are source lines.
+    lines_match: bool,
     /// ASCII-lowercased HTML source and its absolute offset, to find where
     /// the current tag starts when a failure is reported.
     lower: String,
@@ -1246,50 +1253,62 @@ fn tag_end(text: &[u8], from: usize) -> usize {
     text.len()
 }
 
-/// Byte offsets where each line starts. A line ends at LF, CRLF or a lone CR,
-/// as in the HTML tokenizer's newline normalization.
-fn line_starts(text: &str) -> Vec<usize> {
-    let bytes = text.as_bytes();
-    let mut starts = vec![0];
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b'\n' || (*byte == b'\r' && bytes.get(index + 1) != Some(&b'\n')) {
-            starts.push(index + 1);
-        }
+/// Whether a line ends at `index`: LF, CRLF (at its LF) or a lone CR, as in
+/// the HTML tokenizer's newline normalization.
+fn line_break(bytes: &[u8], index: usize) -> bool {
+    match bytes[index] {
+        b'\n' => true,
+        b'\r' => bytes.get(index + 1) != Some(&b'\n'),
+        _ => false,
     }
-    starts
 }
 
-/// Absolute spans of each line of `source`, or none when `tokenized` (the
-/// text html5ever reads) has a different number of lines, so tokenizer line
-/// numbers would not match source lines. Lowering only replaces bytes, never
-/// adds newlines, so equal counts mean every line is preserved.
-fn source_lines(source: &str, offset: usize, tokenized: &str) -> Vec<SourceSpan> {
-    let starts = line_starts(source);
-    if starts.len() != line_starts(tokenized).len() {
-        return Vec::new();
-    }
-    starts
-        .iter()
-        .enumerate()
-        .map(|(index, start)| {
-            let end = starts.get(index + 1).copied().unwrap_or(source.len());
-            let line = source[*start..end].trim_end_matches(['\r', '\n']);
-            SourceSpan {
-                start: offset + start,
-                end: offset + start + line.len(),
+/// Number of lines in `text`, without allocating.
+fn line_count(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    1 + (0..bytes.len()).filter(|i| line_break(bytes, *i)).count()
+}
+
+/// Absolute span of line `index` (0-based) of `source`, without its line
+/// break, or `None` past the last line. Scans the source once, so it is
+/// only called when a failure is reported.
+fn line_span(source: &str, offset: usize, index: usize) -> Option<SourceSpan> {
+    let bytes = source.as_bytes();
+    let mut start = 0;
+    let mut seen = 0;
+    for at in 0..bytes.len() {
+        if line_break(bytes, at) {
+            if seen == index {
+                break;
             }
-        })
-        .collect()
+            seen += 1;
+            start = at + 1;
+        }
+    }
+    if seen != index {
+        return None;
+    }
+    let line = source[start..].split(['\r', '\n']).next().unwrap_or("");
+    Some(SourceSpan {
+        start: offset + start,
+        end: offset + start + line.len(),
+    })
 }
 
 impl ParseState<'_> {
     /// Attribute later failures to tokenizer line `line` (1-based), where
     /// the current token ends.
     fn focus(&mut self, line: u64) {
-        let index = usize::try_from(line).ok().and_then(|l| l.checked_sub(1));
-        self.span = index
-            .and_then(|index| self.lines.get(index).copied())
-            .unwrap_or(self.whole);
+        self.line = usize::try_from(line).ok().and_then(|l| l.checked_sub(1));
+    }
+
+    /// Span attributed to a failure now: the current token's source line
+    /// when known, otherwise the whole HTML body.
+    fn span(&self) -> SourceSpan {
+        self.line
+            .filter(|_| self.lines_match)
+            .and_then(|index| line_span(self.source, self.offset, index))
+            .unwrap_or(self.whole)
     }
 
     /// Follow `token` in the source: html5ever reports only the line where a
@@ -1348,7 +1367,7 @@ impl ParseState<'_> {
             return false;
         }
         if let Err(error) = self.budget.charge(units) {
-            self.error = Some(error.at(self.span));
+            self.error = Some(error.at(self.span()));
             return false;
         }
         true
@@ -1356,7 +1375,7 @@ impl ParseState<'_> {
 
     fn reject(&mut self, code: &'static str) {
         if self.error.is_none() {
-            let span = self.tag_start().unwrap_or(self.span);
+            let span = self.tag_start().unwrap_or_else(|| self.span());
             self.error = Some(Diagnostic::new(code, Some(span)));
         }
     }
@@ -1367,7 +1386,7 @@ impl ParseState<'_> {
             return false;
         }
         if let Err(error) = self.budget.compile_allocation(self.allocated, bytes, work) {
-            self.error = Some(error.at(self.span));
+            self.error = Some(error.at(self.span()));
             return false;
         }
         self.allocated += bytes;
@@ -1380,7 +1399,7 @@ impl ParseState<'_> {
         }
         self.budget
             .checkpoint()
-            .map_err(|error| error.at(self.span))
+            .map_err(|error| error.at(self.span()))
     }
 }
 
@@ -1549,7 +1568,7 @@ impl Arena<'_, '_> {
             }
             depth += 1;
             if let Err(error) = state.budget.depth(depth) {
-                state.error = Some(error.at(state.span));
+                state.error = Some(error.at(state.span()));
                 return;
             }
             ancestor = nodes[index].parent;
@@ -1777,6 +1796,25 @@ mod tests {
         Budget::new(Limits::default(), Cancellation::default())
     }
 
+    /// Line spans are computed on demand with the tokenizer's line breaks
+    /// (LF, CRLF, lone CR), at the body's absolute offset.
+    #[test]
+    fn line_spans_are_computed_on_demand() {
+        let source = "ab\ncd\r\nef\rgh";
+        assert_eq!(line_count(source), 4);
+        assert_eq!(line_count(""), 1);
+        let text = |index| line_span(source, 10, index).map(|s| &source[s.start - 10..s.end - 10]);
+        assert_eq!(
+            [text(0), text(1), text(2), text(3), text(4)],
+            [Some("ab"), Some("cd"), Some("ef"), Some("gh"), None]
+        );
+        assert_eq!(line_span(source, 10, 1).unwrap().start, 13);
+        assert_eq!(
+            line_span("a\n", 0, 1).map(|s| (s.start, s.end)),
+            Some((2, 2))
+        );
+    }
+
     fn compile(source: &str) -> Result<HtmlPlan, Diagnostic> {
         HtmlPlan::compile(
             source,
@@ -1944,9 +1982,10 @@ mod tests {
             budget: &mut budget,
             error: None,
             allocated,
-            span: SourceSpan { start: 0, end: 1 },
+            line: None,
             whole: SourceSpan { start: 0, end: 1 },
-            lines: Vec::new(),
+            source: "",
+            lines_match: true,
             lower: String::new(),
             offset: 0,
             cursor: 0,

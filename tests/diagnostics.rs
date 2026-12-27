@@ -1888,6 +1888,28 @@ fn a_site_subdirectory_is_checked_through_its_manifest() {
     assert!(!directory.has_errors(), "{:?}", directory.diagnostics);
 }
 
+/// The upward search for a directory stops at a repository root, the
+/// checked directory included: an app repository with `views/*.fox` and no
+/// manifest is not checked against an unrelated `fox.site.json` above it.
+#[test]
+fn the_upward_search_stops_at_the_checked_repository() {
+    let temp = Temp::new();
+    temp.write("fox.site.json", "{")
+        .write("app/.git/HEAD", "")
+        .write("app/views/card.fox", "<p>$nope</p>");
+    let report = check_project(temp.0.join("app")).unwrap();
+    let found: Vec<_> = report
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.as_str(), d.file.as_deref()))
+        .collect();
+    assert_eq!(found, [("FOX-P0001", Some("views/card.fox"))]);
+    assert!(!report.has_errors());
+    // Inside the repository, a subdirectory stops there too.
+    let report = check_project(temp.0.join("app/views")).unwrap();
+    assert!(!report.has_errors(), "{:?}", report.diagnostics);
+}
+
 /// A copy of the clean fixture site under `dir` in `temp`.
 fn clean_site(temp: &Temp, dir: &str) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check/clean");

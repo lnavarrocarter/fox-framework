@@ -31,7 +31,8 @@
   name, non-literal defaults at the expression, and HTML rejections such as
   `unsupported_html_element` at the line and column where the offending tag
   starts (LF, CRLF and lone CR all count as line breaks) instead of the
-  whole body. An unreadable directory or a non-UTF-8 directory name is an
+  whole body; line spans are computed only when a failure is reported, so
+  a parse allocates nothing per line. An unreadable directory or a non-UTF-8 directory name is an
   error anywhere in the project (`FOX-P0003`, `FOX-P0008`); only a
   non-UTF-8 file name outside every site is a warning (`FOX-P0011`).
   Data-mismatch pointers write keys taken from the data as `*`, so no page

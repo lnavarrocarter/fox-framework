@@ -500,11 +500,12 @@ fn enclosing_manifests(project: &Project) -> Vec<Enclosing> {
             part => root.push(part),
         }
     }
-    let skip = usize::from(!project.single);
     let mut found = Vec::new();
-    for (level, directory) in root.ancestors().enumerate().skip(skip) {
+    for (level, directory) in root.ancestors().enumerate() {
+        // A directory's own manifest was looked for by the walk; only the
+        // lookup is skipped there, never the repository-root stop below.
         let manifest = directory.join(MANIFEST);
-        if manifest.exists() {
+        if (project.single || level > 0) && manifest.exists() {
             found.push(Enclosing {
                 manifest,
                 shown: format!("{}{MANIFEST}", "../".repeat(level)),
