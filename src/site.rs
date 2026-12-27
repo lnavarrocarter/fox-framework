@@ -634,7 +634,10 @@ struct Inventory {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn write_new(root: &Dir, path: &str, bytes: &[u8]) -> Result<(), SiteError> {
@@ -1794,5 +1797,16 @@ mod tests {
         drop(inherited);
         std::fs::remove_file(&path).unwrap();
         result.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod digest_tests {
+    #[test]
+    fn digest_is_lowercase_sha256_hex() {
+        assert_eq!(
+            super::digest(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 }

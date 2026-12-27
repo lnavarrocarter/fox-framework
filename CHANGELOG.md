@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Dependencies: `argon2` 0.6, `sha2` 0.11, `cap-std` and `cap-fs-ext` 4,
+  `tokio` 1.54.2, `base64` 0.23. Password hashes keep the same Argon2id
+  defaults (`m=19456,t=2,p=1`, 16-byte random salt) and hashes written by
+  earlier versions still verify; site inventory digests are unchanged.
 - `site::build` now releases its build lock explicitly. Before, the `flock`
   could outlive the build while a child process forked by another thread
   still shared the lock file's open description, so an immediate next build

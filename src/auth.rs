@@ -6,12 +6,9 @@
 //!
 //! See `docs/en/auth.md`. Secrets deliberately do not implement `Debug`.
 use crate::Request;
-use argon2::{
-    Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
-    password_hash::{SaltString, rand_core::OsRng},
-};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand_core::RngCore;
+use rand_core::{OsRng, RngCore};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1268,9 +1265,9 @@ fn valid_token(value: &str) -> bool {
 }
 
 fn hash_password(password: &str) -> Result<String> {
-    let salt = SaltString::encode_b64(&random_bytes()?).map_err(|_| AuthError::Internal)?;
+    let salt = random_bytes()?;
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password_with_salt(password.as_bytes(), &salt)
         .map(|hash| hash.to_string())
         .map_err(|_| AuthError::Internal)
 }
@@ -1566,6 +1563,46 @@ fn read_session(connection: &Connection, token: TokenDigest) -> Result<Option<Se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A hash written by argon2 0.5 (Fox 2.0.0-beta.1) with the default
+    /// parameters, the salt `fox-fixture-salt` and the password below.
+    const ARGON2_05_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$Zm94LWZpeHR1cmUtc2FsdA$bVRfJPUz2aT1XTu17DnKZTcTOHp5YAThmUXDH/jGpNw";
+
+    #[test]
+    fn password_hashes_from_argon2_0_5_still_verify() {
+        let parsed = PasswordHash::new(ARGON2_05_HASH).unwrap();
+        assert!(
+            Argon2::default()
+                .verify_password(b"correct horse battery", &parsed)
+                .is_ok()
+        );
+        assert!(
+            Argon2::default()
+                .verify_password(b"wrong horse battery", &parsed)
+                .is_err()
+        );
+        let same = Argon2::default()
+            .hash_password_with_salt(b"correct horse battery", b"fox-fixture-salt")
+            .unwrap()
+            .to_string();
+        assert_eq!(same, ARGON2_05_HASH);
+    }
+
+    #[test]
+    fn new_password_hashes_use_the_default_argon2id_parameters() {
+        let hash = hash_password("a long enough password").unwrap();
+        assert!(
+            hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"),
+            "{hash}"
+        );
+        let parsed = PasswordHash::new(&hash).unwrap();
+        assert_eq!(parsed.salt.unwrap().as_ref().len(), 16);
+        assert!(
+            Argon2::default()
+                .verify_password(b"a long enough password", &parsed)
+                .is_ok()
+        );
+    }
 
     async fn memory_auth() -> Auth {
         Auth::open(AuthConfig::loopback_development(
