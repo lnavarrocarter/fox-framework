@@ -404,9 +404,10 @@ pub fn check_project_with(path: impl AsRef<Path>, extra: &[&dyn Check]) -> io::R
 /// `fox.site.json` (for a `.fox` path, or templates no manifest below the
 /// path covers) stops at `root` instead of at a repository root, so a
 /// manifest above `root` is never read. `fox mcp` uses it with its project
-/// root. `path` should be inside `root`; both are compared after making
-/// them absolute without resolving links, so pass canonical paths when
-/// links are involved.
+/// root. `path` should be inside `root`. Each directory above `path` must
+/// be inside `root` both as written (made absolute without resolving
+/// links) and with its links resolved, so a directory that links out of
+/// `root` ends the search.
 pub fn check_project_within(path: impl AsRef<Path>, root: impl AsRef<Path>) -> io::Result<Report> {
     let mut project = Project::discover(path)?;
     project.boundary = Some(lexical_absolute(root.as_ref()).ok_or_else(|| {
@@ -539,12 +540,27 @@ fn enclosing_manifests(project: &Project) -> Vec<Enclosing> {
     let Some(root) = lexical_absolute(&project.root) else {
         return Vec::new();
     };
+    // The boundary with its links resolved: each directory is compared
+    // with it after resolving its own, so a directory that is lexically
+    // inside but links out (`root/a -> /elsewhere`) ends the search.
+    let real_boundary = project
+        .boundary
+        .as_ref()
+        .map(|boundary| fs::canonicalize(boundary).ok());
     let mut found = Vec::new();
     for (level, directory) in root.ancestors().enumerate() {
         if let Some(boundary) = &project.boundary
             && !directory.starts_with(boundary)
         {
             break;
+        }
+        if let Some(real_boundary) = &real_boundary {
+            let inside = real_boundary.as_ref().is_some_and(|real_boundary| {
+                fs::canonicalize(directory).is_ok_and(|real| real.starts_with(real_boundary))
+            });
+            if !inside {
+                break;
+            }
         }
         // A directory's own manifest was looked for by the walk; only the
         // lookup is skipped there, never the repository-root stop below.

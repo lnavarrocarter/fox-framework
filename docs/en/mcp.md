@@ -110,6 +110,13 @@ before each call that is not read-only asks here.
   server gets SIGINT, SIGTERM or SIGHUP or its stdin closes, the build or
   run is stopped the same way, and the server stays responsive meanwhile.
 - Calls run one at a time; a second waits for the first.
+- Its output schema requires only what every fox-framework version prints
+  in `format_version` 1 (`format_version`, `kind`, `fox_version`, and
+  `routes` with `method` and `path`) and leaves the rest open, because the
+  app may be built with another Fox version than the `fox` serving it. The
+  full contract of this version stays in
+  `docs/contracts/app-description-v1.schema.json`. A description without
+  that core is an `invalid_description` error.
 
 ### `fox_docs_search {query, lang?, limit?}`
 
@@ -168,6 +175,7 @@ unknown tool name is a JSON-RPC error (`-32602`) that lists the tools.
 | `not_a_project`, `no_describe_target` | No `Cargo.toml`, or no `fox-describe` example or binary |
 | `build_failed`, `build_timeout` | `cargo build` failed or ran past `build_timeout_seconds` |
 | `describe_failed`, `describe_timeout`, `no_description` | The describe target failed, ran past `timeout_seconds`, or printed no description |
+| `invalid_description` | The description lacks the core every `format_version` 1 description has |
 | `cancelled`, `interrupted` | The call was cancelled, or the server is shutting down |
 | `ambiguous_target`, `cargo_metadata_failed`, `terminal_input`, `unsupported_format_version`, `io` | The other `fox inspect` failures; the message says what to do |
 

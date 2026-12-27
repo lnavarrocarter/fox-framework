@@ -298,7 +298,36 @@ fn resolve(root: &Path, path: Option<&str>) -> Result<PathBuf, ToolError> {
     match joined.canonicalize() {
         // An absolute path that reaches the root through another name (a
         // link to it) is used in its canonical form.
-        Ok(real) if real.starts_with(root) && joined.starts_with(root) => Ok(joined),
+        // Every prefix of the path as given must resolve inside the root
+        // too: `a/c` may leave it through `a` and come back through `c`,
+        // and what is read beside `a` would then be outside.
+        Ok(real) if real.starts_with(root) && joined.starts_with(root) => {
+            let mut prefix = root.to_path_buf();
+            let relative = joined.strip_prefix(root).unwrap_or(Path::new(""));
+            for part in relative.components() {
+                prefix.push(part);
+                match prefix.canonicalize() {
+                    Ok(real) if real.starts_with(root) => {}
+                    Ok(real) => {
+                        return Err(outside(format!(
+                            "path {path:?} passes through {}, a symbolic link to {}, which leaves the project root",
+                            shown(root, &prefix),
+                            real.display()
+                        )));
+                    }
+                    Err(error) => {
+                        return Err(ToolError::new(
+                            "path_not_found",
+                            format!(
+                                "path {path:?} cannot be opened inside the project root {}: {error}",
+                                root.display()
+                            ),
+                        ));
+                    }
+                }
+            }
+            Ok(joined)
+        }
         Ok(real) if real.starts_with(root) => Ok(real),
         Ok(real) => Err(outside(format!(
             "path {path:?} resolves to {}, through a symbolic link that leaves the project root",
@@ -429,12 +458,90 @@ fn report_schema() -> Value {
     })
 }
 
+/// The part of an app description that every fox-framework version
+/// prints within format_version 1. The full contract of this version
+/// (docs/contracts/app-description-v1.schema.json) is stricter: it closes
+/// `features` and requires fields an app built with an older beta may lack,
+/// and a newer version may add fields. `fox_inspect` returns descriptions
+/// of apps built with any version, so it declares and checks only this
+/// core ([`description_problem`]), and leaves everything else open.
+fn description_schema() -> Value {
+    let text = json!({"type": "string", "minLength": 1});
+    json!({
+        "type": "object",
+        "description": "A Fox app description, format_version 1, as `fox inspect --json` prints it. Only the core every fox-framework version prints is required; the full contract of this fox version is docs/contracts/app-description-v1.schema.json, and an app built with another version may add fields or lack some.",
+        "required": ["format_version", "kind", "fox_version", "routes"],
+        "properties": {
+            "format_version": {"const": 1},
+            "kind": {"const": "fox.app"},
+            "fox_version": text,
+            "features": {
+                "description": "Enabled cargo features of the app's fox-framework, sorted.",
+                "type": "array",
+                "items": {"type": "string"}
+            },
+            "routes": {
+                "description": "Sorted by path, then method.",
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["method", "path"],
+                    "properties": {"method": text, "path": text}
+                }
+            },
+            "middleware": {"description": "In the order they run.", "type": "array"}
+        }
+    })
+}
+
+/// What in `description` breaks [`description_schema`], if anything.
+fn description_problem(description: &Value) -> Option<String> {
+    let text = |value: &Value| value.as_str().is_some_and(|text| !text.is_empty());
+    if !description.is_object() {
+        return Some("description is not a JSON object".into());
+    }
+    if description["format_version"] != 1 {
+        return Some("format_version is not 1".into());
+    }
+    if description["kind"] != "fox.app" {
+        return Some("kind is not \"fox.app\"".into());
+    }
+    if !text(&description["fox_version"]) {
+        return Some("fox_version is missing or not a non-empty string".into());
+    }
+    let Some(routes) = description["routes"].as_array() else {
+        return Some("routes is missing or not an array".into());
+    };
+    for (index, route) in routes.iter().enumerate() {
+        if !route.is_object() {
+            return Some(format!("routes[{index}] is not an object"));
+        }
+        for field in ["method", "path"] {
+            if !text(&route[field]) {
+                return Some(format!(
+                    "routes[{index}].{field} is missing or not a non-empty string"
+                ));
+            }
+        }
+    }
+    if let Some(features) = description.get("features")
+        && !features
+            .as_array()
+            .is_some_and(|features| features.iter().all(Value::is_string))
+    {
+        return Some("features is not an array of strings".into());
+    }
+    if description
+        .get("middleware")
+        .is_some_and(|middleware| !middleware.is_array())
+    {
+        return Some("middleware is not an array".into());
+    }
+    None
+}
+
 /// The tools, with their schemas and annotations, as `tools/list` shows them.
 fn tools() -> Vec<Tool> {
-    let description_schema: Value = serde_json::from_str(include_str!(
-        "../../../docs/contracts/app-description-v1.schema.json"
-    ))
-    .expect("the app description schema is JSON");
     let section = json!({
         "type": "object",
         "required": ["heading", "anchor", "level"],
@@ -499,7 +606,7 @@ fn tools() -> Vec<Tool> {
             })),
         )
         .with_title("Describe a Fox app (builds and runs fox-describe)")
-        .with_raw_output_schema(object(description_schema))
+        .with_raw_output_schema(object(description_schema()))
         .with_annotations(
             ToolAnnotations::with_title("Describe a Fox app (builds and runs fox-describe)")
                 .read_only(false)
@@ -737,6 +844,14 @@ impl FoxServer {
         };
         let description = result
             .map_err(|_| ToolError::new("internal", "the inspect run ended without a result"))??;
+        if let Some(problem) = description_problem(&description) {
+            return Err(ToolError::new(
+                "invalid_description",
+                format!(
+                    "the describe target printed a Fox app description in which {problem}, so it is not what format_version 1 guarantees. Build examples/fox-describe.rs with fox_framework::inspect::describe_json(&app), and use a fox CLI from the app's fox-framework version; `fox inspect --json` in the project shows the raw output."
+                ),
+            ));
+        }
         let text = inspect::summary(&description);
         Ok(structured(description, text))
     }
@@ -1000,6 +1115,61 @@ mod tests {
             &tools[3],
             json!({"guide": "inspect", "lang": "en", "section": "Usage"}),
         );
+    }
+
+    /// `description_problem` accepts exactly what `description_schema`
+    /// accepts.
+    #[test]
+    fn the_description_check_matches_its_schema() {
+        let validator = jsonschema::validator_for(&description_schema()).unwrap();
+        let core =
+            json!({"format_version": 1, "kind": "fox.app", "fox_version": "2.0.0", "routes": []});
+        let with = |key: &str, value: Value| {
+            let mut sample = core.clone();
+            sample[key] = value;
+            sample
+        };
+        let without = |key: &str| {
+            let mut sample = core.clone();
+            sample.as_object_mut().unwrap().remove(key);
+            sample
+        };
+        let representative: Value =
+            serde_json::from_str(include_str!("../../../tests/inspect/representative.json"))
+                .unwrap();
+        for (sample, valid) in [
+            (core.clone(), true),
+            (representative, true),
+            (with("features", json!(["server", "quantum"])), true),
+            (with("future_field", json!({"x": 1})), true),
+            (
+                with(
+                    "routes",
+                    json!([{"method": "GET", "path": "/", "since": "3"}]),
+                ),
+                true,
+            ),
+            (without("routes"), false),
+            (without("kind"), false),
+            (without("fox_version"), false),
+            (with("format_version", json!(2)), false),
+            (with("kind", json!("fox.plugins")), false),
+            (with("fox_version", json!("")), false),
+            (with("routes", json!({})), false),
+            (with("routes", json!([{"method": "GET"}])), false),
+            (with("routes", json!([{"method": "GET", "path": 1}])), false),
+            (with("routes", json!(["GET /"])), false),
+            (with("features", json!([1])), false),
+            (with("middleware", json!({})), false),
+            (json!([]), false),
+        ] {
+            assert_eq!(validator.is_valid(&sample), valid, "schema: {sample}");
+            assert_eq!(
+                description_problem(&sample).is_none(),
+                valid,
+                "check: {sample}"
+            );
+        }
     }
 
     #[test]

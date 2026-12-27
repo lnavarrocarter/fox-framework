@@ -868,3 +868,99 @@ fn fox_check_agrees_with_fox_check_on_links_inside_the_root() {
     assert_ne!(codes(&card["structuredContent"]), ["FOX-P0001"], "{card}");
     client.finish();
 }
+
+/// A path that leaves the root through one link and comes back through
+/// another is refused, although its canonical form is inside the root:
+/// checking it would read `a/fox.site.json`, which is outside.
+#[cfg(unix)]
+#[test]
+fn a_path_through_a_link_out_and_back_is_refused() {
+    let temp = Temp::new();
+    let root = temp.0.join("r");
+    let outside = temp.0.join("outside/b");
+    fs::create_dir_all(root.join("site")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(root.join("site/page.fox"), "<p>hi</p>\n").unwrap();
+    fs::write(outside.join("fox.site.json"), "{ broken").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("a")).unwrap();
+    std::os::unix::fs::symlink(root.join("site"), outside.join("c")).unwrap();
+    let mut client = Client::start(&root);
+    for path in ["a/c/page.fox", "a/c", "./a/c/page.fox"] {
+        let result = client.call("fox_check", json!({"path": path}));
+        assert_tool_error(&result, "path_outside_root");
+        assert!(text(&result).contains("symbolic link"), "{result}");
+    }
+    let result = client.call("fox_inspect", json!({"path": "a/c"}));
+    assert_tool_error(&result, "path_outside_root");
+    let absolute = root.join("a/c/page.fox");
+    let result = client.call("fox_check", json!({"path": absolute.to_str().unwrap()}));
+    assert_tool_error(&result, "path_outside_root");
+    // The same file by its own path is fine.
+    let result = client.call("fox_check", json!({"path": "site/page.fox"}));
+    assert_eq!(result["isError"], false, "{result}");
+    client.finish();
+}
+
+/// A crate whose `fox-describe` example prints `line`, built offline.
+fn describing_project(directory: &Path, line: &str) {
+    fs::create_dir_all(directory.join("examples")).unwrap();
+    fs::create_dir_all(directory.join("src")).unwrap();
+    fs::write(
+        directory.join("Cargo.toml"),
+        "[package]\nname = \"describes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .unwrap();
+    fs::write(directory.join("src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(
+        directory.join("examples/fox-describe.rs"),
+        format!("fn main() {{\n    println!(\"{{}}\", {line:?});\n}}\n"),
+    )
+    .unwrap();
+}
+
+/// `fox_inspect` declares only what format_version 1 guarantees across
+/// fox-framework versions, so a description from another version (an
+/// unknown feature, a new field) is returned and valid against it, while
+/// one that lacks the core is an error, never output that breaks the
+/// schema.
+#[test]
+fn fox_inspect_output_is_valid_for_descriptions_of_other_versions() {
+    let temp = Temp::new();
+    let mut client = Client::start_with(&temp.0, |command| {
+        command
+            .env("CARGO", env!("CARGO"))
+            .env("CARGO_NET_OFFLINE", "true");
+    });
+    let tools = list_tools(&mut client);
+    let schema = &tools[1]["outputSchema"];
+    assert_ne!(schema["additionalProperties"], false, "{schema}");
+    assert_eq!(
+        schema["required"],
+        json!(["format_version", "kind", "fox_version", "routes"])
+    );
+    let newer = r#"{"format_version":1,"kind":"fox.app","fox_version":"2.9.0","features":["server","quantum"],"routes":[{"method":"GET","path":"/","name":null,"openapi":false,"plugin":null,"since":"2.9"}],"middleware":[],"plugins":{"format_version":1,"plugins":[]},"health":{"checks":[]},"openapi":null,"config":[],"future_field":{"x":1}}"#;
+    describing_project(&temp.0, newer);
+    let result = client.call_within("fox_inspect", json!({}), Duration::from_secs(300));
+    assert_valid_output(&tools, "fox_inspect", &result);
+    assert_eq!(result["structuredContent"]["future_field"]["x"], 1);
+    assert_eq!(result["structuredContent"]["features"][1], "quantum");
+
+    // Without routes: the describe step already refuses it.
+    describing_project(
+        &temp.0,
+        r#"{"format_version":1,"kind":"fox.app","fox_version":"2.0.0"}"#,
+    );
+    let result = client.call_within("fox_inspect", json!({}), Duration::from_secs(300));
+    assert_tool_error(&result, "no_description");
+    assert!(text(&result).contains("without `routes`"), "{result}");
+
+    // Routes that break the guaranteed core.
+    describing_project(
+        &temp.0,
+        r#"{"format_version":1,"kind":"fox.app","fox_version":"2.0.0","routes":[{"method":"GET"}]}"#,
+    );
+    let result = client.call_within("fox_inspect", json!({}), Duration::from_secs(300));
+    assert_tool_error(&result, "invalid_description");
+    assert!(text(&result).contains("routes[0].path"), "{result}");
+    client.finish();
+}

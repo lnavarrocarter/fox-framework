@@ -115,6 +115,13 @@ pregunta aquí.
   compilación o la ejecución se detiene igual, y el servidor sigue
   respondiendo mientras tanto.
 - Las llamadas se ejecutan de a una; una segunda espera a la primera.
+- Su esquema de salida exige solo lo que toda versión de fox-framework
+  imprime en `format_version` 1 (`format_version`, `kind`, `fox_version`, y
+  `routes` con `method` y `path`) y deja abierto el resto, porque la app
+  puede estar compilada con otra versión de Fox que el `fox` que la sirve.
+  El contrato completo de esta versión sigue en
+  `docs/contracts/app-description-v1.schema.json`. Una descripción sin ese
+  núcleo es un error `invalid_description`.
 
 ### `fox_docs_search {query, lang?, limit?}`
 
@@ -180,6 +187,7 @@ cambiar. Un nombre de herramienta desconocido es un error JSON-RPC
 | `not_a_project`, `no_describe_target` | No hay `Cargo.toml`, o no hay ejemplo ni binario `fox-describe` |
 | `build_failed`, `build_timeout` | `cargo build` falló o superó `build_timeout_seconds` |
 | `describe_failed`, `describe_timeout`, `no_description` | El target describe falló, superó `timeout_seconds` o no imprimió una descripción |
+| `invalid_description` | A la descripción le falta el núcleo que toda descripción `format_version` 1 tiene |
 | `cancelled`, `interrupted` | La llamada se canceló, o el servidor se está cerrando |
 | `ambiguous_target`, `cargo_metadata_failed`, `terminal_input`, `unsupported_format_version`, `io` | Los demás fallos de `fox inspect`; el mensaje dice qué hacer |
 
