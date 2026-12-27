@@ -207,9 +207,12 @@ impl ToolError {
 type ToolResult = Result<CallToolResult, ToolError>;
 
 /// A result with `value` as structured content and `text` as its summary.
+/// The first text block is `value` serialized, as the MCP specification
+/// recommends for clients that read only `content`, so they get the whole
+/// result too; the second is the summary.
 fn structured(value: Value, text: String) -> CallToolResult {
     let mut result = CallToolResult::structured(value);
-    result.content = vec![ContentBlock::text(text)];
+    result.content.push(ContentBlock::text(text));
     result
 }
 
@@ -788,7 +791,7 @@ impl FoxServer {
         }
         if report.diagnostics.len() > SUMMARY_DIAGNOSTICS {
             text += &format!(
-                "... and {} more in the structured result.\n",
+                "... and {} more in the JSON above.\n",
                 report.diagnostics.len() - SUMMARY_DIAGNOSTICS
             );
         }

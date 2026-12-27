@@ -188,9 +188,15 @@ fn assert_jsonrpc_only(lines: &[String]) {
     }
 }
 
-/// The text of a tool result's first content block.
+/// The text of a tool result's first content block: the error message of
+/// a failed call, the structured content as JSON of a successful one.
 fn text(result: &Value) -> &str {
     result["content"][0]["text"].as_str().unwrap_or_default()
+}
+
+/// The summary of a successful call: its second content block.
+fn summary(result: &Value) -> &str {
+    result["content"][1]["text"].as_str().unwrap_or_default()
 }
 
 /// Assert a tool error with `code` (shown as `error[code]: ...`).
@@ -220,7 +226,13 @@ fn assert_valid_output(tools: &Value, tool: &str, result: &Value) {
         .map(|error| error.to_string())
         .collect();
     assert!(errors.is_empty(), "{tool}: {errors:#?}");
-    assert!(!text(result).is_empty());
+    // Clients that read only `content` get the same result: the full JSON
+    // first, then a non-empty summary.
+    let content = result["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{tool}: {result}");
+    let json: Value = serde_json::from_str(text(result)).unwrap();
+    assert_eq!(json, result["structuredContent"], "{tool}");
+    assert!(!summary(result).is_empty());
 }
 
 fn list_tools(client: &mut Client) -> Value {
@@ -305,7 +317,7 @@ fn fox_check_returns_the_report_of_fox_check_json() {
             .unwrap();
     // The same report as `fox check --json` (paths relative to the checked path).
     assert_eq!(broken["structuredContent"], golden);
-    let summary = text(&broken);
+    let summary = summary(&broken);
     assert!(
         summary.starts_with("fox check broken: 4 errors, 0 warnings, 2 infos."),
         "{summary}"
@@ -399,7 +411,7 @@ fn the_guides_are_searched_and_read_in_both_languages() {
     assert!(read["text"].as_str().unwrap().starts_with("# "), "{read}");
     assert_eq!(read["section"], Value::Null);
     assert_eq!(read["truncated"], false);
-    assert_eq!(text(&guide), read["text"]);
+    assert_eq!(summary(&guide), read["text"]);
     let anchor = read["sections"][1]["anchor"].as_str().unwrap().to_owned();
     let heading = read["sections"][1]["heading"].as_str().unwrap().to_owned();
 
@@ -429,9 +441,9 @@ fn the_guides_are_searched_and_read_in_both_languages() {
     assert_eq!(long["structuredContent"]["truncated"], true);
     assert!(long["structuredContent"]["text"].as_str().unwrap().len() <= 24_000);
     assert!(
-        text(&long).contains("[Truncated: showed"),
+        summary(&long).contains("[Truncated: showed"),
         "{}",
-        text(&long)
+        summary(&long)
     );
 
     let unknown = client.call("fox_docs_read", json!({"guide": "nope"}));
@@ -631,10 +643,14 @@ fn fox_inspect_describes_a_generated_project() {
         .collect();
     assert_eq!(routes, ["GET /", "GET /health", "GET /hello/:name"]);
     assert!(
-        text(&described).contains("Routes (3):"),
+        summary(&described).contains("Routes (3):"),
         "{}",
-        text(&described)
+        summary(&described)
     );
+    // The text content holds the full description: routes, config schema...
+    let in_text: Value = serde_json::from_str(text(&described)).unwrap();
+    assert_eq!(&in_text, description);
+    assert!(in_text["config"].is_array(), "{in_text}");
     // The server never runs another binary.
     let plain = client.call("fox_inspect", json!({"path": "plain"}));
     assert_tool_error(&plain, "no_describe_target");
@@ -962,5 +978,31 @@ fn fox_inspect_output_is_valid_for_descriptions_of_other_versions() {
     let result = client.call_within("fox_inspect", json!({}), Duration::from_secs(300));
     assert_tool_error(&result, "invalid_description");
     assert!(text(&result).contains("routes[0].path"), "{result}");
+    client.finish();
+}
+
+/// A client that reads only `content` gets the whole result: the first
+/// text block is the structured content as JSON (every diagnostic, not
+/// only those the summary lists), the second the summary.
+#[test]
+fn the_text_content_carries_the_full_json() {
+    let temp = Temp::new();
+    for index in 0..25 {
+        fs::write(temp.0.join(format!("page{index:02}.fox")), "<p>hi</p>\n").unwrap();
+    }
+    let mut client = Client::start(&temp.0);
+    let result = client.call("fox_check", json!({}));
+    assert_eq!(result["isError"], false, "{result}");
+    let content = result["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{result}");
+    let json: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(json, result["structuredContent"]);
+    assert_eq!(json["diagnostics"].as_array().unwrap().len(), 25);
+    let summary = content[1]["text"].as_str().unwrap();
+    assert!(
+        summary.contains("... and 5 more in the JSON above"),
+        "{summary}"
+    );
+    assert!(!summary.contains("structured result"), "{summary}");
     client.finish();
 }

@@ -80,8 +80,10 @@ negocia `rmcp`; las pruebas usan el saludo `2025-11-25`. Las
 
 Cada herramienta tiene un esquema de entrada con límites que rechaza campos
 desconocidos (`additionalProperties: false`), y un esquema de salida para
-su resultado estructurado. Cada resultado trae además un breve resumen en
-texto.
+su resultado estructurado. Un resultado exitoso tiene dos bloques de
+texto, para los clientes que leen solo `content`: el resultado estructurado
+como JSON, completo, y luego un breve resumen. Donde un resultado se corta
+(`fox_docs_read`), ambas formas lo dicen.
 
 ### `fox_check {path?}`
 

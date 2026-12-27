@@ -79,7 +79,9 @@ the arguments `mcp --root <dir>`. The protocol version is negotiated by
 
 Every tool has an input schema with bounds that refuses unknown fields
 (`additionalProperties: false`), and an output schema for its structured
-result. Each result also has a short text summary.
+result. A successful result has two text blocks, for clients that read
+only `content`: the structured result as JSON, complete, and then a short
+summary. Where a result is cut (`fox_docs_read`), both forms say so.
 
 ### `fox_check {path?}`
 
