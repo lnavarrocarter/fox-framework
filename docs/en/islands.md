@@ -135,8 +135,10 @@ Slot::body: flow;
   would add the `url` crate to the runtime; see measurements).
 - The existing category and `nested_interactive_content` checks treat an
   island like a component.
-- Bundles with island directives report `fox-composition-0.2`; bundles
-  without them behave exactly as `fox-composition-0.1`.
+- A bundle that uses any new directive of this ADR (`Island::`, `State::`,
+  `Action::`, `fox:island`, `fox:on-*`, `fox:bind`, `<fox:islands>` or
+  `fox:each index`) reports `fox-composition-0.2`. Bundles that use no new
+  directive behave exactly as `fox-composition-0.1`.
 
 ## 2. Events
 
@@ -173,8 +175,8 @@ loader reads is reserved: `data-fox-island`, `data-fox-load`,
 `data-fox-island-state`, `data-fox-h`, `data-fox-state`, `data-fox-wasm` and
 `data-fox-plans`. So markup cannot forge an island root or a runtime URL. Everywhere else,
 author `data-fox-*` attributes stay allowed; an existing
-`<div data-fox-theme="dark">` is unaffected, and bundles without islands
-behave exactly as `fox-composition-0.1`.
+`<div data-fox-theme="dark">` is unaffected, and bundles that use no new
+directive behave exactly as `fox-composition-0.1`.
 
 ## 3. Actions
 
@@ -225,7 +227,8 @@ Input::text: string;
 ```
 
 `index="i"` is a new attribute of `fox:each`, in every bundle and not only in
-islands: a non-shadowing `number` local with the zero-based position.
+islands: a non-shadowing `number` local with the zero-based position. Like
+any new directive, using it makes the bundle `fox-composition-0.2`.
 
 **Semantics.** Every value in an action is evaluated against the state
 *before* the action (a snapshot), then all writes apply at once, then the
@@ -435,7 +438,7 @@ the loader, raw and compressed. *Estimate, not a measurement:* about
 **CSP.** The recommended policy for pages with islands is:
 
 ```text
-default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types fox
+default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types fox
 ```
 
 There is no `unsafe-inline` and no `unsafe-eval`. `wasm-unsafe-eval` **is
@@ -443,9 +446,25 @@ required**. Measured in Chromium 159: with `script-src 'self'` alone,
 `WebAssembly.compile` and `compileStreaming` fail with `CompileError` and a
 `script-src` violation for `wasm-eval`. Adding `'wasm-unsafe-eval'` makes
 both succeed. The generated glue contains no `eval` or `new Function`. Fox
-does not set a CSP header today. Stage I4 adds an opt-in CSP header helper
-that sends this policy (the application turns it on explicitly), and
-`fox site preview` uses it for sites with islands.
+does not set a CSP header today.
+
+Every directive is explicit, because the engine accepts static author markup
+that this policy blocks. `style-src 'self'` blocks static inline `style`
+attributes: move those rules to a stylesheet. `img-src`, `style-src`,
+`font-src`, `media-src` and `connect-src` allow only the page's own origin:
+for a cross-origin asset, such as an image CDN, add that origin to the
+matching directive.
+
+Stage I4 adds an **opt-in CSP header helper**. It takes explicit allow-lists
+of origins per directive (`img`, `style`, `font`, `media`, `connect`), starts
+from the policy above, and refuses wildcards and `unsafe-*` keywords
+(`invalid content security policy`). The application turns it on in its
+code. A site turns it on in the `islands` block of `fox.site.json`, with the
+same allow-lists, and `fox site preview` sends the header only when the site
+opts in. For sites that opt in, `fox check` warns about static `style`
+attributes and URLs to origins missing from the allow-lists. An app's
+allow-lists live in its code, which `fox check` does not build, so for apps
+`fox inspect` reports the helper's policy in the `islands` field instead.
 
 **No untrusted `innerHTML`.** The only HTML string the loader parses is the
 runtime's output: the engine's escaped render of a checked plan. It goes into
@@ -534,6 +553,8 @@ from `FOX-R0001` in the new area), with catalogue entries and tests as usual:
 | `islands_without_config` | K | Pages render islands but the manifest has no `islands` block |
 | `inline_handler_with_islands` | T, warning | `fox check`: a page that renders islands also has a static `on*` attribute, which the CSP blocks |
 | `javascript_url_with_islands` | T, warning | `fox check`: a page that renders islands also has a static `javascript:` URL, which the CSP blocks |
+| `inline_style_with_csp` | T, warning | A page with islands, on a site that opts into the CSP helper, has a static `style` attribute, which `style-src 'self'` blocks |
+| `cross_origin_url_with_csp` | T, warning | A page with islands, on a site that opts into the CSP helper, has a static URL to an origin missing from the matching allow-list |
 | `invalid islands base path` | C | The host's island base path is not an absolute, normalized URL path |
 | `invalid content security policy` | C | The opt-in CSP helper was given an invalid or unsafe directive |
 

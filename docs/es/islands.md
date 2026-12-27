@@ -147,8 +147,11 @@ incluidas:
   dinámicos (validar URL añadiría el crate `url` al runtime; ver mediciones).
 - Las comprobaciones existentes de categoría y de
   `nested_interactive_content` tratan una isla como un componente.
-- Los bundles con directivas de isla informan `fox-composition-0.2`; los que
-  no las usan se comportan exactamente como `fox-composition-0.1`.
+- Un bundle que usa cualquier directiva nueva de este ADR (`Island::`,
+  `State::`, `Action::`, `fox:island`, `fox:on-*`, `fox:bind`,
+  `<fox:islands>` o `fox:each index`) informa `fox-composition-0.2`. Los
+  bundles que no usan ninguna directiva nueva se comportan exactamente como
+  `fox-composition-0.1`.
 
 ## 2. Eventos
 
@@ -186,7 +189,8 @@ el motor emite o el cargador lee: `data-fox-island`, `data-fox-load`,
 `data-fox-plans`. Así el marcado no puede falsificar la raíz de una isla ni
 una URL del runtime. En el resto, los atributos `data-fox-*` del autor siguen
 permitidos; un `<div data-fox-theme="dark">` existente no se ve afectado, y
-los bundles sin islas se comportan exactamente como `fox-composition-0.1`.
+los bundles que no usan ninguna directiva nueva se comportan exactamente como
+`fox-composition-0.1`.
 
 ## 3. Acciones
 
@@ -238,7 +242,8 @@ Input::text: string;
 
 `index="i"` es un atributo nuevo de `fox:each`, en cualquier bundle y no solo
 en islas: un local `number` que no oculta otros nombres, con la posición
-contada desde cero.
+contada desde cero. Como cualquier directiva nueva, usarlo hace que el bundle
+sea `fox-composition-0.2`.
 
 **Semántica.** Cada valor de una acción se evalúa contra el estado *anterior*
 a la acción (una instantánea); después se aplican todas las escrituras a la
@@ -465,7 +470,7 @@ aproximada (mediciones abajo).
 **CSP.** La política recomendada para páginas con islas es:
 
 ```text
-default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types fox
+default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src 'self'; object-src 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types fox
 ```
 
 No hay `unsafe-inline` ni `unsafe-eval`. `wasm-unsafe-eval` **es necesario**.
@@ -473,9 +478,26 @@ Medido en Chromium 159: solo con `script-src 'self'`, `WebAssembly.compile` y
 `compileStreaming` fallan con `CompileError` y una violación de `script-src`
 por `wasm-eval`. Al añadir `'wasm-unsafe-eval'` ambos funcionan. El código de
 enlace generado no contiene `eval` ni `new Function`. Fox no envía hoy ninguna
-cabecera CSP. La etapa I4 añade un helper opcional de cabecera CSP que envía
-esta política (la aplicación lo activa explícitamente), y `fox site preview`
-lo usa en sitios con islas.
+cabecera CSP.
+
+Cada directiva es explícita, porque el motor acepta marcado estático del autor
+que esta política bloquea. `style-src 'self'` bloquea los atributos `style`
+estáticos en línea: lleva esas reglas a una hoja de estilos. `img-src`,
+`style-src`, `font-src`, `media-src` y `connect-src` solo permiten el origen
+de la propia página: para un asset de otro origen, como un CDN de imágenes,
+añade ese origen a la directiva correspondiente.
+
+La etapa I4 añade un **helper opcional de cabecera CSP**. Recibe listas
+explícitas de orígenes permitidos por directiva (`img`, `style`, `font`,
+`media`, `connect`), parte de la política de arriba y rechaza comodines y
+palabras clave `unsafe-*` (`invalid content security policy`). La aplicación
+lo activa en su código. Un sitio lo activa en el bloque `islands` de
+`fox.site.json`, con las mismas listas, y `fox site preview` solo envía la
+cabecera cuando el sitio lo activa. En los sitios que lo activan, `fox check`
+avisa de atributos `style` estáticos y de URL a orígenes que faltan en las
+listas. Las listas de una app viven en su código, que `fox check` no compila,
+así que para las apps `fox inspect` informa la política del helper en el
+campo `islands`.
 
 **Sin `innerHTML` no confiable.** La única cadena HTML que analiza el cargador
 es la salida del runtime: el render escapado del motor a partir de un plan
@@ -571,6 +593,8 @@ catálogo y tests como siempre:
 | `islands_without_config` | K | Hay páginas que generan islas pero el manifiesto no tiene bloque `islands` |
 | `inline_handler_with_islands` | T, aviso | `fox check`: una página que genera islas también tiene un atributo `on*` estático, que la CSP bloquea |
 | `javascript_url_with_islands` | T, aviso | `fox check`: una página que genera islas también tiene una URL `javascript:` estática, que la CSP bloquea |
+| `inline_style_with_csp` | T, aviso | Una página con islas, en un sitio que activa el helper CSP, tiene un atributo `style` estático, que `style-src 'self'` bloquea |
+| `cross_origin_url_with_csp` | T, aviso | Una página con islas, en un sitio que activa el helper CSP, tiene una URL estática a un origen que falta en la lista correspondiente |
 | `invalid islands base path` | C | La ruta base de islas del host no es una ruta URL absoluta y normalizada |
 | `invalid content security policy` | C | El helper CSP opcional recibió una directiva inválida o insegura |
 
