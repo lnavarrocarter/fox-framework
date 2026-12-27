@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Dependencies: `argon2` 0.6, `sha2` 0.11, `cap-std` and `cap-fs-ext` 4,
+  `tokio` 1.54.2, `base64` 0.23. Password hashes keep the same Argon2id
+  defaults (`m=19456,t=2,p=1`, 16-byte random salt) and hashes written by
+  earlier versions still verify; site inventory digests are unchanged.
 - New `fox inspect [--json]` ([#144](https://github.com/lnavarrocarter/fox-framework/issues/144),
   experimental): describes an app as versioned JSON (`format_version: 1`, `kind: "fox.app"`,
   schema in `docs/contracts/app-description-v1.schema.json`): routes (sorted,
