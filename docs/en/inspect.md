@@ -86,7 +86,9 @@ because examples are never installed or deployed.
   workspace (`-p name`, `-pname`, `--package=name`, `name@version` and
   globs such as `-p 'svc-*'` all work; a `-p` that matches no package is an
   error that lists the packages). When you give no `-p`, `fox inspect`
-  adds `-p <package>` for the package it found, also for a target named
+  adds `-p` with the package id `cargo metadata` gives for the package it
+  found (so a dependency with the same name is never meant), also for a
+  target named
   with `--example` or `--bin`, so a package outside a virtual workspace's
   `default-members` is built; when several packages have a target of that
   name it asks for `-p`. Two exceptions:
@@ -95,9 +97,13 @@ because examples are never installed or deployed.
   `fox inspect <directory>` instead.
 - `-- --example <name>` runs another example instead of `fox-describe`.
 - `--assume-opt-in -- --bin <name>` runs a binary that prints the
-  description when started without arguments. The risk: if it serves
-  instead, it runs until `--timeout` passes; then it is stopped with every
-  process it started. `--bin` without `--assume-opt-in` is refused before
+  description when started without arguments. Once it has printed a
+  description line, it gets 1 second to exit; if it is still running
+  then (it went on to serve), it is stopped with every process it started
+  and the description is used. The risk: if it serves without printing a
+  description, it runs until `--timeout` passes; then it is stopped with
+  every process it started. The same applies to an example that keeps
+  running after printing its description. `--bin` without `--assume-opt-in` is refused before
   anything is built.
 - `cargo` is taken from the `CARGO` variable that cargo sets for its
   subprocesses, else from `PATH`.

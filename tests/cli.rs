@@ -534,6 +534,71 @@ fn inspect_finds_an_explicit_example_or_bin_outside_default_members() {
     );
 }
 
+#[test]
+fn inspect_describes_a_member_whose_name_a_dependency_shares() {
+    let temp = Temp::new();
+    // The member `config` and the path dependency `config` (outside the
+    // workspace) are both in the graph; fox inspect selects the member by
+    // its package id, so the name alone never has to tell them apart.
+    fs::write(
+        temp.0.join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\nmembers = [\"app\", \"config\"]\nexclude = [\"vendor\"]\n",
+    )
+    .unwrap();
+    // `(directory, name@version, dependencies, files)`; the two `config`
+    // packages need different versions, or the lockfile cannot tell them
+    // apart.
+    let package = |directory: &str, id: &str, dependencies: &str, files: &[(&str, &str)]| {
+        let (name, version) = id.split_once('@').unwrap();
+        let directory = temp.0.join(directory);
+        for (path, text) in files {
+            let path = directory.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        fs::write(
+            directory.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"{version}\"\nedition = \"2024\"\n\n[dependencies]\n{dependencies}"),
+        )
+        .unwrap();
+    };
+    package(
+        "vendor/config",
+        "config@0.2.0",
+        "",
+        &[("src/lib.rs", "pub fn value() -> u32 { 1 }\n")],
+    );
+    package(
+        "app",
+        "app@0.1.0",
+        "config = { path = \"../vendor/config\" }\n",
+        &[("src/main.rs", SERVER_MAIN)],
+    );
+    package(
+        "config",
+        "config@0.1.0",
+        "",
+        &[
+            ("src/lib.rs", "pub fn value() -> u32 { 2 }\n"),
+            ("examples/fox-describe.rs", DESCRIBER),
+            ("examples/other.rs", DESCRIBER),
+        ],
+    );
+    for args in [
+        &["--json", "--", "--offline"][..],
+        &["--json", "--", "--offline", "--example", "other"],
+    ] {
+        let output = inspect_crate(&temp, args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(description["kind"], "fox.app");
+    }
+}
+
 /// A crate whose `fox-describe` example serves instead of describing: it
 /// starts `sleep 300` inheriting stdout, records both process ids, then
 /// blocks. Built already.
@@ -600,6 +665,61 @@ fn assert_app_stopped(temp: &Temp) {
         });
         assert!(stopped, "{file} {pid} is still running");
     }
+}
+
+/// An opt-in binary that prints its description and then serves (here:
+/// starts a child and blocks) is stopped, with what it started, soon after
+/// the description, which is printed with exit 0 instead of a timeout.
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_stops_an_opt_in_binary_once_it_describes_itself() {
+    let temp = Temp::new();
+    plain_crate(
+        &temp,
+        "serves",
+        &[(
+            "src/main.rs",
+            r#"fn main() {
+    println!("{{\"format_version\":1,\"kind\":\"fox.app\",\"fox_version\":\"0.0.0\",\"routes\":[]}}");
+    let child = std::process::Command::new("sleep").arg("300").spawn().unwrap();
+    std::fs::write("grandchild.pid", child.id().to_string()).unwrap();
+    std::fs::write("app.pid", std::process::id().to_string()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(300));
+}
+"#,
+        )],
+    );
+    let build = Command::new(env!("CARGO"))
+        .args(["build", "--offline", "--bin", "serves", "--manifest-path"])
+        .arg(temp.0.join("Cargo.toml"))
+        .output()
+        .unwrap();
+    assert!(build.status.success());
+    let started = std::time::Instant::now();
+    let output = inspect_crate(
+        &temp,
+        &[
+            "--json",
+            "--timeout",
+            "60",
+            "--assume-opt-in",
+            "--",
+            "--offline",
+            "--bin",
+            "serves",
+        ],
+    );
+    let elapsed = started.elapsed();
+    let _reap = Reap(fs::read_to_string(temp.0.join("grandchild.pid")).ok());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(description["kind"], "fox.app");
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+    assert_app_stopped(&temp);
 }
 
 #[cfg(target_os = "linux")]

@@ -14,7 +14,7 @@
   example (or binary), which builds the app with the same function as
   `main` and prints the description, and fails before building, with the
   five-line file to add, when there is none. `-- --example <name>` or
-  `--assume-opt-in -- --bin <name>` choose another target; cargo arguments
+  `--assume-opt-in -- --bin <name>` choose another target; a target still running 1 s after printing its description is stopped and the description is used; cargo arguments
   pass through unchanged (except `--manifest-path` and `--message-format`,
   which `fox inspect` sets and refuses; `-p` globs are matched); `--timeout` and `--build-timeout` bound the run
   and the build. On Unix the target runs in its own process group, stopped

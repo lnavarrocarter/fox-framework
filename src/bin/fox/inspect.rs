@@ -34,7 +34,11 @@ const STOPPED_CHECK: Duration = Duration::from_millis(200);
 const READ_GRACE: Duration = Duration::from_secs(5);
 const MAX_TIMEOUT_SECONDS: u64 = 3600;
 const GUIDE: &str = "https://lnavarrocarter.github.io/fox-framework/en/inspect.html";
-const RISK: &str = "Risk: that binary runs (and may start serving) until it prints a description or --timeout passes; then it is stopped with every process it started.";
+const RISK: &str = "Risk: that binary runs, and may start serving, until it prints a description or --timeout passes; if it is still running 1 s after printing one, or at the timeout, it is stopped with every process it started.";
+/// How long a describe target may keep running after printing a complete
+/// description line before it is stopped, so a target that exits on its own
+/// right after printing is not killed (and what it started is left alone).
+const DESCRIBED_GRACE: Duration = Duration::from_secs(1);
 
 /// Cargo options `fox inspect` passes itself, refused after `--`.
 const OWN_CARGO_OPTIONS: [&str; 2] = ["--manifest-path", "--message-format"];
@@ -161,7 +165,8 @@ fn describe(options: &Options, session: &mut Session) -> Result<Value, Box<dyn E
         )
         .into());
     };
-    if !output.status.success() {
+    // A target stopped after describing itself was killed on purpose.
+    if !output.status.success() && !output.described {
         return Err(format!(
             "{what} failed ({}):\n{}",
             output.status,
@@ -458,6 +463,16 @@ fn choose_target(
         packages.iter().collect()
     };
     let has_kind = |target: &Value, kind: &str| list(&target["kind"]).iter().any(|k| k == kind);
+    // `-p` for a package, by its package id (a pkgid spec such as
+    // `path+file:///w/core#0.1.0`): a bare name is ambiguous, and refused
+    // by cargo, when a dependency has the same name as a member.
+    let select = |package: &Value| {
+        let spec = package["id"]
+            .as_str()
+            .or_else(|| package["name"].as_str())
+            .unwrap_or_default();
+        vec!["-p".to_owned(), spec.to_owned()]
+    };
     if let Some((kind, name)) = explicit {
         let target = |added| Target {
             kind,
@@ -467,22 +482,25 @@ fn choose_target(
         if !specs.is_empty() {
             return Ok(target(Vec::new()));
         }
-        let owners: Vec<&str> = candidates
+        let owners: Vec<&Value> = candidates
             .iter()
+            .copied()
             .filter(|package| {
                 list(&package["targets"])
                     .iter()
                     .any(|target| target["name"] == name && has_kind(target, kind))
             })
-            .filter_map(|package| package["name"].as_str())
             .collect();
         return match owners.as_slice() {
-            [package] => Ok(target(vec!["-p".to_owned(), (*package).to_owned()])),
+            [package] => Ok(target(select(package))),
             // No package has it: cargo reports the missing target.
             [] => Ok(target(Vec::new())),
             many => Err(format!(
                 "several packages have a `{name}` {kind} ({}); choose one with `-- -p <package>`",
-                many.join(", ")
+                many.iter()
+                    .map(|package| package["name"].as_str().unwrap_or("?"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
             .into()),
         };
@@ -497,7 +515,7 @@ fn choose_target(
         };
         // Examples are preferred: they are never installed or deployed.
         if let Some(kind) = ["example", "bin"].into_iter().find(|kind| describe(kind)) {
-            found.push((package["name"].as_str().unwrap_or_default(), kind));
+            found.push((*package, kind));
         }
     }
     match found.as_slice() {
@@ -506,7 +524,7 @@ fn choose_target(
             // `--example`/`--bin` alone only search a virtual workspace's
             // default-members, so name the package unless the user did.
             if specs.is_empty() {
-                added.extend(["-p".to_owned(), (*package).to_owned()]);
+                added.extend(select(package));
             }
             added.extend([format!("--{kind}"), DESCRIBE_TARGET.to_owned()]);
             Ok(Target {
@@ -539,7 +557,7 @@ fn choose_target(
         many => Err(format!(
             "several packages have a `{DESCRIBE_TARGET}` target ({}); choose one with `-- -p <package>`",
             many.iter()
-                .map(|(package, _)| *package)
+                .map(|(package, _)| package["name"].as_str().unwrap_or("?"))
                 .collect::<Vec<_>>()
                 .join(", ")
         )
@@ -618,6 +636,32 @@ struct Output {
     /// stdout or stderr open after `READ_GRACE`; only what was read by then
     /// is here.
     cut_short: bool,
+    /// The describe target printed a description and was still running
+    /// `DESCRIBED_GRACE` later, so it was stopped; `status` is that stop.
+    described: bool,
+}
+
+/// How a run ended, before its group is stopped.
+enum Waited {
+    /// It exited (not reaped yet); `true` when with status 0.
+    Exited(bool),
+    TimedOut,
+    /// The describe target printed a description and kept running.
+    Described,
+}
+
+/// Whether the complete lines read into `pipe` since `scanned` hold an app
+/// description. Moves `scanned` past them; a partial last line is left for
+/// the next call.
+fn printed_description(pipe: &std::sync::Mutex<Pipe>, scanned: &mut usize) -> bool {
+    let pipe = pipe.lock().expect("pipe buffer poisoned");
+    let new = &pipe.bytes[*scanned..];
+    let Some(end) = new.iter().rposition(|&byte| byte == b'\n') else {
+        return false;
+    };
+    let complete = String::from_utf8_lossy(&new[..=end]);
+    *scanned += end + 1;
+    description_in(&complete).is_some()
 }
 
 /// Bytes read from a pipe so far, and whether it reached end of file.
@@ -959,8 +1003,10 @@ enum Scope {
     /// sccache server) keep running; on timeout or interrupt they are
     /// stopped too (sccache starts again on demand).
     Cargo,
-    /// The describe target. Its group is killed on timeout, interrupt or a
-    /// failed exit; after a successful exit what it started is left alone.
+    /// The describe target. Its group is killed on timeout, interrupt, a
+    /// failed exit, or `DESCRIBED_GRACE` after it printed a description
+    /// while it is still running (it may serve after describing itself);
+    /// after a successful exit what it started is left alone.
     Target,
 }
 
@@ -1004,14 +1050,23 @@ fn run_bounded(
         ),
     };
     let mut checked = Instant::now();
-    // `Ok(Some(success))`: exited (not reaped yet); `Ok(None)`: timed out.
-    let waited: Result<Option<bool>, String> = runtime.block_on(async {
+    let mut scanned = 0;
+    let mut described_at: Option<Instant> = None;
+    let waited: Result<Waited, String> = runtime.block_on(async {
         loop {
             match group::exited(&mut child) {
-                Ok(Some(success)) => return Ok(Some(success)),
-                Ok(None) if Instant::now() >= deadline => return Ok(None),
+                Ok(Some(success)) => return Ok(Waited::Exited(success)),
+                Ok(None) if Instant::now() >= deadline => return Ok(Waited::TimedOut),
                 Ok(None) => {}
                 Err(error) => return Err(error.to_string()),
+            }
+            if scope == Scope::Target {
+                if described_at.is_none() && printed_description(&stdout, &mut scanned) {
+                    described_at = Some(Instant::now());
+                }
+                if described_at.is_some_and(|at| at.elapsed() >= DESCRIBED_GRACE) {
+                    return Ok(Waited::Described);
+                }
             }
             if checked.elapsed() >= STOPPED_CHECK {
                 checked = Instant::now();
@@ -1027,13 +1082,13 @@ fn run_bounded(
     });
     let (warning, signal) = match (scope, &waited) {
         // A successful exit, or cargo exiting by itself: nothing to stop.
-        (_, Ok(Some(true))) | (Scope::Cargo, Ok(Some(_))) => (None, None),
+        (_, Ok(Waited::Exited(true))) | (Scope::Cargo, Ok(Waited::Exited(_))) => (None, None),
         // Cargo timed out, stopped for input or was interrupted: SIGTERM the
         // group, then SIGKILL it once it is done, the grace period ends or
         // `fox inspect` gets a signal.
         (Scope::Cargo, _) => group::terminate(&mut child, runtime, interrupts),
         // The describe target timed out, stopped for input, was
-        // interrupted or failed.
+        // interrupted, failed, or described itself and kept running.
         (Scope::Target, _) => (group::stop(&mut child), None),
     };
     if let Some(warning) = warning {
@@ -1070,7 +1125,11 @@ fn run_bounded(
     }
     let cut_short = !finished();
     let status = child.wait()?;
-    let status = waited?.map(|_| status);
+    let (status, described) = match waited? {
+        Waited::TimedOut => (None, false),
+        Waited::Exited(_) => (Some(status), false),
+        Waited::Described => (Some(status), true),
+    };
     let take = |pipe: &std::sync::Mutex<Pipe>| {
         std::mem::take(&mut pipe.lock().expect("pipe buffer poisoned").bytes)
     };
@@ -1080,6 +1139,7 @@ fn run_bounded(
         stdout,
         stderr,
         cut_short,
+        described,
     }))
 }
 
@@ -1371,6 +1431,28 @@ mod tests {
         ] {
             assert_eq!(description_in(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_description_counts_only_once_its_line_is_complete() {
+        let pipe = std::sync::Mutex::new(Pipe::default());
+        let mut scanned = 0;
+        let push = |bytes: &str| {
+            pipe.lock()
+                .unwrap()
+                .bytes
+                .extend_from_slice(bytes.as_bytes())
+        };
+        push("INFO start\n{\"format_version\":1,\"kind\":\"fox.app\",");
+        assert!(!printed_description(&pipe, &mut scanned));
+        assert_eq!(scanned, "INFO start\n".len());
+        push("\"fox_version\":\"2.0.0\",\"routes\":[]}");
+        assert!(!printed_description(&pipe, &mut scanned));
+        push("\n");
+        assert!(printed_description(&pipe, &mut scanned));
+        // A plugin snapshot is not a description.
+        push("{\"format_version\":1,\"plugins\":[]}\n");
+        assert!(!printed_description(&pipe, &mut scanned));
     }
 
     #[test]
