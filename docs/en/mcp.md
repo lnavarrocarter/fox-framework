@@ -133,13 +133,21 @@ section is an error that lists the valid names.
 - Every path argument is resolved against the root and canonicalized. A
   path with `..`, an absolute path outside the root, and a symbolic link
   that leads out of it are refused with `path_outside_root`.
-- The tools read nothing outside the root, except the guides compiled into
-  the binary.
-- `fox_inspect` runs cargo, and cargo works as it always does: it reads its
-  own configuration and registry (`CARGO_HOME`) and writes the target
-  directory (`target/`, or `CARGO_TARGET_DIR`). The describe target is the
-  project's own code, run with stdin closed and its output captured, and
-  stopped as described above.
+- A path is checked as given, links not followed, as `fox check` does;
+  only its fully resolved form decides whether it is inside the root.
+- `fox_check`, `fox_docs_search` and `fox_docs_read` read nothing outside
+  the root, apart from the guides compiled into the binary.
+- `fox_inspect` is not confined to the root. Only its `path` is. It runs
+  cargo, and cargo works as it always does: it reads `Cargo.toml` and
+  `.cargo/config.toml` in the directories above the project (a workspace
+  root or a config there can set a `rustc-wrapper`, the target directory or
+  environment variables), its own configuration and registry
+  (`CARGO_HOME`), and writes the target directory (`target/`, or
+  `CARGO_TARGET_DIR`). Build scripts, procedural macros and
+  `examples/fox-describe.rs` are the project's own code and run with the
+  server's environment and your permissions; the describe target runs with
+  stdin closed and its output captured, and is stopped as described above.
+  Run `fox mcp` only on projects whose code you would build yourself.
 - No tool writes or edits files. A `--allow-write` switch is planned with
   the generators ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147));
   until then the server has no write tools.

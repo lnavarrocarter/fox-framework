@@ -266,6 +266,12 @@ fn tools_are_listed_with_schemas_annotations_and_instructions() {
         description.contains("examples/fox-describe.rs"),
         "{description}"
     );
+    // It says what it reads and runs beyond the root.
+    assert!(description.contains(".cargo/config.toml"), "{description}");
+    assert!(
+        description.contains("server's environment"),
+        "{description}"
+    );
     assert_eq!(
         inspect["inputSchema"]["properties"]["timeout_seconds"]["maximum"],
         3600
@@ -781,4 +787,84 @@ fn a_signal_to_the_server_stops_a_running_inspect() {
         client.seen.push(line);
     }
     assert_jsonrpc_only(&client.seen);
+}
+
+/// The codes `fox check --json <path>` reports, run in `root`.
+#[cfg(unix)]
+fn cli_codes(root: &Path, path: &str) -> Vec<String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_fox"))
+        .args(["check", "--json", path])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    codes(&report)
+}
+
+fn codes(report: &Value) -> Vec<String> {
+    report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `fox_check` checks a path as given, as `fox check` does, not the file a
+/// link inside the root points to: a linked template is checked through the
+/// manifest beside the link, and a linked `fox.site.json` is reported as a
+/// link (as `fox site build` refuses it) instead of passing through its
+/// real file.
+#[cfg(unix)]
+#[test]
+fn fox_check_agrees_with_fox_check_on_links_inside_the_root() {
+    let temp = Temp::new();
+    let root = &temp.0;
+    fs::create_dir(root.join(".git")).unwrap();
+    let clean = Path::new(FIXTURES).join("clean");
+    for site in ["site", "shared-site"] {
+        fs::create_dir_all(root.join(site).join("pages")).unwrap();
+        for name in [
+            "fox.site.json",
+            "page.json",
+            "site.css",
+            "page.fox",
+            "feature.fox",
+        ] {
+            fs::copy(clean.join(name), root.join(site).join(name)).unwrap();
+        }
+    }
+    // site/pages/card.fox links to shared/card.fox; the manifest references it.
+    fs::create_dir(root.join("shared")).unwrap();
+    fs::write(root.join("shared/card.fox"), "<main><p>$nope</p></main>").unwrap();
+    std::os::unix::fs::symlink(
+        root.join("shared/card.fox"),
+        root.join("site/pages/card.fox"),
+    )
+    .unwrap();
+    let manifest = root.join("site/fox.site.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    config["templates"]["pages/card.fox"] = json!("pages/card.fox");
+    fs::write(&manifest, serde_json::to_vec(&config).unwrap()).unwrap();
+    // linked/fox.site.json links to a clean manifest elsewhere in the root.
+    fs::create_dir(root.join("linked")).unwrap();
+    std::os::unix::fs::symlink(
+        root.join("shared-site/fox.site.json"),
+        root.join("linked/fox.site.json"),
+    )
+    .unwrap();
+    let mut client = Client::start(root);
+    for path in ["site/pages/card.fox", "linked", "linked/fox.site.json"] {
+        let result = client.call("fox_check", json!({"path": path}));
+        assert_eq!(result["isError"], false, "{path}: {result}");
+        assert_eq!(
+            codes(&result["structuredContent"]),
+            cli_codes(root, path),
+            "{path}: {result}"
+        );
+    }
+    // Checked through site/fox.site.json, not left unchecked.
+    let card = client.call("fox_check", json!({"path": "site/pages/card.fox"}));
+    assert_ne!(codes(&card["structuredContent"]), ["FOX-P0001"], "{card}");
+    client.finish();
 }

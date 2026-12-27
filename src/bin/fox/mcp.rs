@@ -66,10 +66,10 @@ const SUMMARY_DIAGNOSTICS: usize = 20;
 /// the server shuts down.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
-const INSTRUCTIONS: &str = "Fox tools for one project: the directory this server was started with (its root). Paths are relative to that root, and nothing outside it is read.
+const INSTRUCTIONS: &str = "Fox tools for one project: the directory this server was started with (its root). Every path argument must stay inside that root. fox_check and the docs tools read nothing outside it (the guides are built into fox); fox_inspect runs cargo and project code, which can read more (see its description).
 - Before using a Fox API or feature you have not checked in this session, call fox_docs_search, then fox_docs_read on the best section: the guides are the documentation of this fox version (lang \"es\" for Spanish).
 - After editing .fox templates, fox.site.json or page data, call fox_check and fix every error; each diagnostic has a stable code (FOX-T0063...) and a hint.
-- Before and after changing routes, middleware, plugins, health checks or configuration, call fox_inspect to see the app as built. It builds the project (writes target/) and runs the project's examples/fox-describe.rs, so it is not read-only.
+- Before and after changing routes, middleware, plugins, health checks or configuration, call fox_inspect to see the app as built. It builds the project (writes target/) and runs the project's examples/fox-describe.rs, so it is not read-only, and it runs with this server's environment.
 No tool writes or edits files.";
 
 pub(crate) fn main(args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -251,14 +251,20 @@ fn shown(root: &Path, path: &Path) -> String {
 
 /// Resolve a path argument inside `root` (canonical): relative paths are
 /// joined to it, absolute ones must name something inside it. `..` is
-/// refused outright; the canonical result, with every link resolved, must
+/// refused outright; the canonical form, with every link resolved, must
 /// still be inside the root. `None`, `""` and `"."` are the root.
+///
+/// Returns the path as given (joined to the root, with `.` removed, links
+/// not followed), which is what the tools use, so they see links as
+/// `fox check` and `fox site build` do: a linked template is checked
+/// through the manifest beside the link, and a linked `fox.site.json` is
+/// reported as a link. The canonical form only decides confinement.
 fn resolve(root: &Path, path: Option<&str>) -> Result<PathBuf, ToolError> {
     let outside = |what: String| {
         ToolError::new(
             "path_outside_root",
             format!(
-                "{what}; tools only read inside the project root {}. Pass a path relative to it, such as \"site\" or \"site/pages/index.fox\".",
+                "{what}; every path must stay inside the project root {}. Pass a path relative to it, such as \"site\" or \"site/pages/index.fox\".",
                 root.display()
             ),
         )
@@ -279,12 +285,20 @@ fn resolve(root: &Path, path: Option<&str>) -> Result<PathBuf, ToolError> {
     {
         return Err(outside(format!("path {path:?} contains `..`")));
     }
+    // Without `..` (refused above), dropping `.` normalizes it lexically.
+    let normal: PathBuf = given
+        .components()
+        .filter(|part| !matches!(part, Component::CurDir))
+        .collect();
     let joined = if given.is_absolute() {
-        given.to_path_buf()
+        normal
     } else {
-        root.join(given)
+        root.join(normal)
     };
     match joined.canonicalize() {
+        // An absolute path that reaches the root through another name (a
+        // link to it) is used in its canonical form.
+        Ok(real) if real.starts_with(root) && joined.starts_with(root) => Ok(joined),
         Ok(real) if real.starts_with(root) => Ok(real),
         Ok(real) => Err(outside(format!(
             "path {path:?} resolves to {}, through a symbolic link that leaves the project root",
@@ -457,7 +471,7 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "fox_inspect",
-            "Describe the Fox app as built: its routes, middleware in order, plugins, health checks, OpenAPI path, enabled features and config schema (never configuration values), the same JSON as `fox inspect --json`. NOT read-only: it builds the project with cargo (writes target/, may download dependencies) and runs the project's own examples/fox-describe.rs, which must print fox_framework::inspect::describe_json(&app) and exit without serving. That process is stopped, with everything it started, when it times out, when this call is cancelled, or 1 s after it prints the description. Only the fox-describe target is ever run. Use it before and after changing routes, middleware, plugins, health checks or configuration. Calls run one at a time.",
+            "Describe the Fox app as built: its routes, middleware in order, plugins, health checks, OpenAPI path, enabled features and config schema (never configuration values), the same JSON as `fox inspect --json`. NOT read-only: it builds the project with cargo (writes target/, may download dependencies) and runs the project's own examples/fox-describe.rs, which must print fox_framework::inspect::describe_json(&app) and exit without serving. That process is stopped, with everything it started, when it times out, when this call is cancelled, or 1 s after it prints the description. Only the fox-describe target is ever run. Its path must be inside the root, but cargo and the project code are not confined to it: cargo also reads a workspace Cargo.toml and .cargo/config.toml in the directories above the project (which can set a rustc wrapper or the target directory) and CARGO_HOME, and the build scripts, proc macros and fox-describe run with this server's environment and the user's permissions. Use it before and after changing routes, middleware, plugins, health checks or configuration. Calls run one at a time.",
             object(json!({
                 "type": "object",
                 "properties": {

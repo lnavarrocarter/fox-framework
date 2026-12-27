@@ -49,7 +49,8 @@ checks to an MCP client on stdio: `claude mcp add fox -- fox mcp --root .`.
 Its tools are `fox_check` and `fox_inspect` (the same JSON as above;
 `fox_inspect` builds the project and runs `examples/fox-describe.rs`), and
 `fox_docs_search` and `fox_docs_read` over the guides of this Fox version.
-Every path stays inside the root, and no tool writes files.
+Every path argument must stay inside the root, and no tool writes files;
+`fox_inspect` still runs cargo and this project's code, which are not confined.
 
 ## Where things live
 

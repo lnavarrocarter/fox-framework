@@ -141,13 +141,23 @@ válidos.
 - Cada argumento de ruta se resuelve contra la raíz y se canoniza. Una ruta
   con `..`, una ruta absoluta fuera de la raíz y un enlace simbólico que
   sale de ella se rechazan con `path_outside_root`.
-- Las herramientas no leen nada fuera de la raíz, salvo las guías
-  compiladas en el binario.
-- `fox_inspect` ejecuta cargo, y cargo trabaja como siempre: lee su propia
-  configuración y registro (`CARGO_HOME`) y escribe el directorio de
-  targets (`target/`, o `CARGO_TARGET_DIR`). El target describe es código
-  del propio proyecto, ejecutado con stdin cerrado y su salida capturada, y
-  detenido como se explicó arriba.
+- Una ruta se revisa tal como se da, sin seguir enlaces, como hace
+  `fox check`; solo su forma totalmente resuelta decide si está dentro de
+  la raíz.
+- `fox_check`, `fox_docs_search` y `fox_docs_read` no leen nada fuera de la
+  raíz, aparte de las guías compiladas en el binario.
+- `fox_inspect` no está confinado a la raíz. Solo su `path` lo está.
+  Ejecuta cargo, y cargo trabaja como siempre: lee `Cargo.toml` y
+  `.cargo/config.toml` en los directorios por encima del proyecto (la raíz
+  de un workspace o una configuración ahí pueden fijar un `rustc-wrapper`,
+  el directorio de targets o variables de entorno), su propia configuración
+  y registro (`CARGO_HOME`), y escribe el directorio de targets (`target/`,
+  o `CARGO_TARGET_DIR`). Los build scripts, las macros procedurales y
+  `examples/fox-describe.rs` son código del propio proyecto y se ejecutan
+  con el entorno del servidor y tus permisos; el target describe se ejecuta
+  con stdin cerrado y su salida capturada, y se detiene como se explicó
+  arriba. Ejecuta `fox mcp` solo en proyectos cuyo código compilarías tú
+  mismo.
 - Ninguna herramienta escribe ni edita archivos. Un interruptor
   `--allow-write` está planeado junto con los generadores
   ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147));
