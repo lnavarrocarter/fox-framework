@@ -67,7 +67,7 @@ const SUMMARY_DIAGNOSTICS: usize = 20;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 const INSTRUCTIONS: &str = "Fox tools for one project: the directory this server was started with (its root). Every path argument must stay inside that root. fox_check and the docs tools read nothing outside it (the guides are built into fox); fox_inspect runs cargo and project code, which can read more (see its description).
-- Before using a Fox API or feature you have not checked in this session, call fox_docs_search, then fox_docs_read on the best section: the guides are the documentation of this fox version (lang \"es\" for Spanish). Every hit and read carries the guide's status; only implemented guides describe this version: one with implemented false and the notice \"Design, not implemented in this fox version\" is an accepted design, so do not write code from it.
+- Before using a Fox API or feature you have not checked in this session, call fox_docs_search, then fox_docs_read on the best section: the guides are the documentation of this fox version (lang \"es\" for Spanish). Every hit and read carries the guide's status, which says what kind of document it is (available, experimental, design, planned, reference or unlisted), and a notice. A non-null notice means the guide may describe things this version does not have: \"Design, not implemented in this fox version\" for an accepted design not built yet, a softer notice for a design document that may be only partly built. Do not trust a guide alone: verify the code you write from it with fox_check and the compiler (cargo build), and fox_inspect for the app as built.
 - After editing .fox templates, fox.site.json or page data, call fox_check and fix every error; each diagnostic has a stable code (FOX-T0063...) and a hint.
 - Before and after changing routes, middleware, plugins, health checks or configuration, call fox_inspect to see the app as built. It builds the project (writes target/) and runs the project's examples/fox-describe.rs, so it is not read-only, and it runs with this server's environment.
 No tool writes or edits files.";
@@ -414,17 +414,10 @@ fn status_schema() -> Value {
     })
 }
 
-fn implemented_schema() -> Value {
-    json!({
-        "type": "boolean",
-        "description": "False for a design that this fox version does not implement: do not write code from it."
-    })
-}
-
 fn notice_schema() -> Value {
     json!({
-        "enum": [docs::NOT_IMPLEMENTED, null],
-        "description": "The marker of a guide that is not implemented, or null."
+        "enum": [docs::NOT_IMPLEMENTED, docs::DESIGN_DOCUMENT, null],
+        "description": "Null, or a warning that the guide may describe things this fox version does not have: the first for a design not implemented yet, the second for a design or planned guide that may be only partly built."
     })
 }
 
@@ -642,7 +635,7 @@ fn tools() -> Vec<Tool> {
         ),
         Tool::new(
             "fox_docs_search",
-            "Search the Fox guides embedded in this fox binary (the documentation of this exact version, offline) and return the best sections: guide name, its status, section heading and anchor, a short snippet and a score. A guide with implemented false is a design that this fox version does not implement; its hits carry the notice \"Design, not implemented in this fox version\". Matching is by whole words and word prefixes, case-insensitive; sections with more query words rank first, then headings over text. Follow up with fox_docs_read {guide, section} to read one. Read-only.",
+            "Search the Fox guides embedded in this fox binary (the documentation of this exact version, offline) and return the best sections: guide name, its status and notice, section heading and anchor, a short snippet and a score. The status says what kind of document the guide is; a non-null notice means it may describe things this version does not have, so verify code written from it with fox_check and the compiler. Matching is by whole words and word prefixes, case-insensitive; sections with more query words rank first, then headings over text. Follow up with fox_docs_read {guide, section} to read one. Read-only.",
             object(json!({
                 "type": "object",
                 "required": ["query"],
@@ -677,11 +670,10 @@ fn tools() -> Vec<Tool> {
                     "maxItems": MAX_LIMIT,
                     "items": {
                         "type": "object",
-                        "required": ["guide", "status", "implemented", "notice", "section", "anchor", "snippet", "score", "matched_terms"],
+                        "required": ["guide", "status", "notice", "section", "anchor", "snippet", "score", "matched_terms"],
                         "properties": {
                             "guide": {"type": "string"},
                             "status": status_schema(),
-                            "implemented": implemented_schema(),
                             "notice": notice_schema(),
                             "section": {"type": "string", "description": "The section heading; empty for text before a guide's first heading."},
                             "anchor": {"type": "string"},
@@ -703,7 +695,7 @@ fn tools() -> Vec<Tool> {
         Tool::new(
             "fox_docs_read",
             format!(
-                "Read a Fox guide embedded in this fox binary, or one section of it with its subsections, as Markdown, with the guide's status. A guide with implemented false is a design that this fox version does not implement: the result carries the notice \"{}\" and its text starts with it. Text over {MAX_READ_BYTES} bytes is cut at a line end, with truncated: true; then read a section from the sections list. An unknown guide or section is an error that lists the valid ones. Read-only.",
+                "Read a Fox guide embedded in this fox binary, or one section of it with its subsections, as Markdown, with the guide's status and notice. A non-null notice (such as \"{}\") means the guide may describe things this version does not have; text then starts with a line quoting it, for a whole guide and a section alike. Verify code written from it with fox_check and the compiler. Text over {MAX_READ_BYTES} bytes is cut at a line end, with truncated: true; then read a section from the sections list. An unknown guide or section is an error that lists the valid ones. Read-only.",
                 docs::NOT_IMPLEMENTED
             ),
             object(json!({
@@ -729,15 +721,14 @@ fn tools() -> Vec<Tool> {
         .with_title("Read a Fox guide")
         .with_raw_output_schema(object(json!({
             "type": "object",
-            "required": ["guide", "status", "implemented", "notice", "lang", "section", "text", "bytes", "truncated", "sections"],
+            "required": ["guide", "status", "notice", "lang", "section", "text", "bytes", "truncated", "sections"],
             "properties": {
                 "guide": {"type": "string"},
                 "status": status_schema(),
-                "implemented": implemented_schema(),
                 "notice": notice_schema(),
                 "lang": {"enum": ["en", "es"]},
                 "section": {"type": ["string", "null"], "description": "The heading read, or null for the whole guide."},
-                "text": {"type": "string", "description": "Markdown, at most the first bytes of the guide or section."},
+                "text": {"type": "string", "description": "Markdown: for a guide with a notice, a \"> notice\" line and a blank line, then at most the first bytes of the guide or section."},
                 "bytes": {"type": "integer", "minimum": 0, "description": "The full size of the guide or section, in bytes."},
                 "truncated": {"type": "boolean"},
                 "sections": {
@@ -978,18 +969,15 @@ impl FoxServer {
             }
         };
         let full = &text[start..end];
-        let (body, truncated) = cut(full, MAX_READ_BYTES);
-        let mut shown_text = match guide.notice() {
-            Some(notice) => format!(
-                "[{notice}: the {:?} guide (status {}) is an accepted design. Do not write code from it; read the implemented guides for what this version does.]\n\n{body}",
-                guide.name, guide.status
-            ),
-            None => body.to_owned(),
-        };
+        // The notice line starts the text, within the same byte limit.
+        let notice = guide.notice_line().unwrap_or_default();
+        let (body, truncated) = cut(full, MAX_READ_BYTES - notice.len());
+        let body = format!("{notice}{body}");
+        let mut shown_text = body.clone();
         if truncated {
             shown_text += &format!(
                 "\n\n[Truncated: showed {} of {} bytes. Read a section with fox_docs_read {{\"guide\": {:?}, \"section\": \"<heading>\"}}; the headings are in sections.]\n",
-                body.len(),
+                body.len() - notice.len(),
                 full.len(),
                 guide.name
             );
@@ -1003,7 +991,6 @@ impl FoxServer {
         let value = json!({
             "guide": guide.name,
             "status": guide.status,
-            "implemented": guide.implemented,
             "notice": guide.notice(),
             "lang": lang.code(),
             "section": section,

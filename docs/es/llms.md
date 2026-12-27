@@ -67,8 +67,9 @@ enlace marcado "not in llms-full.txt", pero su texto no entra en
 `llms-full.txt`. La marca significa "un diseño que esta versión de fox no
 implementa", así que solo se permite en una guía `design`, como el
 [ADR de islas](islands.md): un agente no lo necesita para escribir código
-Fox hoy, y `fox mcp` marca cada resultado y lectura suya "Design, not
-implemented in this fox version" (ver [el servidor MCP](mcp.md#estado-de-las-guías)). Las páginas internas quedan fuera: el kit de prensa, la política
+Fox hoy, y `fox mcp` da a cada resultado y lectura suya el aviso "Design, not
+implemented in this fox version" (las demás guías de diseño reciben un aviso
+más suave; ver [el servidor MCP](mcp.md#estado-de-las-guías)). Las páginas internas quedan fuera: el kit de prensa, la política
 de preparación de releases, los procedimientos de aceptación móvil y las
 revisiones históricas. La portada y el índice de guías también, porque
 `llms.txt` los sustituye.

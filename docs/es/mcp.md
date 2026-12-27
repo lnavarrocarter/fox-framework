@@ -139,24 +139,33 @@ resultado.
 ### Estado de las guías
 
 Cada resultado de la búsqueda y cada resultado de `fox_docs_read` lleva el
-`status`, `implemented` y `notice` de la guía. El estado viene del catálogo
-revisado `website/llms.json`, la fuente de `llms.txt`: `available`,
-`experimental`, `design`, `planned` o `reference` para una guía listada,
-`unlisted` para una guía interna que el catálogo deja fuera. Una prueba
-falla si la tabla incluida en `fox` y el catálogo difieren.
+`status` y el `notice` de la guía. El estado viene del catálogo revisado
+`website/llms.json`, la fuente de `llms.txt`: `available`, `experimental`,
+`design`, `planned` o `reference` para una guía listada, `unlisted` para una
+guía interna que el catálogo deja fuera. Una prueba falla si la tabla incluida
+en `fox` y el catálogo difieren.
 
-La regla de "no implementada" es la marca `"full": false` del catálogo, que
-solo se permite en una guía `design` (ver [llms.txt](llms.md)). Esa guía,
-hoy el [ADR de islas](islands.md), es un diseño aceptado que esta versión
-de fox no implementa: sus resultados y lecturas tienen `implemented: false`
-y `notice: "Design, not implemented in this fox version"`, el resumen de la
-búsqueda muestra el aviso junto a la guía y el texto de una lectura empieza
-con él. El código escrito a partir de ella no compilaría, así que un agente
-debe leer las guías implementadas para saber qué hace esta versión. Todas
-las demás guías tienen `implemented: true` y `notice: null`.
+El estado dice qué tipo de documento es una guía, no que todo lo que describe
+esté construido. Un `notice` no nulo significa que la guía puede describir
+cosas que esta versión de fox no tiene:
+
+| Guía | `notice` |
+| --- | --- |
+| Marcada `"full": false` en el catálogo (solo se permite en una guía `design`; hoy el [ADR de islas](islands.md)) | `Design, not implemented in this fox version` |
+| Cualquier otra guía `design` o `planned`, como el [ADR de plugins](plugins.md) | `Design document: parts may not be built yet; check with fox check or fox inspect before relying on it` |
+| `available`, `experimental`, `reference` o `unlisted` | `null` |
+
+El resumen de la búsqueda muestra el aviso junto a la guía. Una lectura de una
+guía con aviso, entera o de una sección, empieza su `text` (y el resumen) con
+una línea `> <notice>. (Guide "<name>", status <status>.)` y una línea en
+blanco, dentro del mismo límite de 24 000 bytes. Ninguna guía es una garantía:
+verifica el código escrito a partir de cualquiera de ellas con `fox_check` y
+el compilador, y con `fox_inspect` para la app tal como se construye.
 
 ```json
-{"guide": "islands", "status": "design", "implemented": false, "notice": "Design, not implemented in this fox version", "section": "5. Hydration and DOM updates"}
+{"guide": "islands", "status": "design", "notice": "Design, not implemented in this fox version", "section": "5. Hydration and DOM updates"}
+{"guide": "plugins", "status": "design", "notice": "Design document: parts may not be built yet; check with fox check or fox inspect before relying on it", "section": "Implementation plan"}
+{"guide": "inspect", "status": "experimental", "notice": null, "section": "How it works"}
 ```
 
 ### `fox_docs_read {guide, lang?, section?}`

@@ -131,25 +131,34 @@ ties keep the guides' order, so the same query always gives the same result.
 
 ### Guide status
 
-Every hit and every `fox_docs_read` result carries the guide's `status`,
-`implemented` and `notice`. The status comes from the reviewed catalog
-`website/llms.json`, the source of `llms.txt`: `available`, `experimental`,
-`design`, `planned` or `reference` for a listed guide, `unlisted` for an
-internal guide the catalog leaves out. A test fails when the table built into
-`fox` and the catalog differ.
+Every hit and every `fox_docs_read` result carries the guide's `status` and
+`notice`. The status comes from the reviewed catalog `website/llms.json`, the
+source of `llms.txt`: `available`, `experimental`, `design`, `planned` or
+`reference` for a listed guide, `unlisted` for an internal guide the catalog
+leaves out. A test fails when the table built into `fox` and the catalog
+differ.
 
-The rule for "not implemented" is the catalog's `"full": false` flag, which
-is only allowed on a `design` guide (see [llms.txt](llms.md)). Such a guide,
-today the [islands ADR](islands.md), is an accepted design that this fox
-version does not implement: its hits and reads have `implemented: false`
-and `notice: "Design, not implemented in this fox version"`, the search
-summary shows the notice next to the guide, and the text of a read starts
-with it. Code written from it would not compile, so an agent should read
-the implemented guides for what this version does. Every other guide has
-`implemented: true` and `notice: null`.
+The status says what kind of document a guide is, not that everything in it
+is built. A non-null `notice` means the guide may describe things this fox
+version does not have:
+
+| Guide | `notice` |
+| --- | --- |
+| Marked `"full": false` in the catalog (only allowed on a `design` guide; today the [islands ADR](islands.md)) | `Design, not implemented in this fox version` |
+| Any other `design` or `planned` guide, such as the [plugins ADR](plugins.md) | `Design document: parts may not be built yet; check with fox check or fox inspect before relying on it` |
+| `available`, `experimental`, `reference` or `unlisted` | `null` |
+
+The search summary shows the notice next to the guide. A read of a guide with
+a notice, whole or one section, starts its `text` (and the summary) with a
+`> <notice>. (Guide "<name>", status <status>.)` line and a blank line, within
+the same 24 000-byte limit. No guide is a guarantee: verify code written from
+any of them with `fox_check` and the compiler, and `fox_inspect` for the app
+as built.
 
 ```json
-{"guide": "islands", "status": "design", "implemented": false, "notice": "Design, not implemented in this fox version", "section": "5. Hydration and DOM updates"}
+{"guide": "islands", "status": "design", "notice": "Design, not implemented in this fox version", "section": "5. Hydration and DOM updates"}
+{"guide": "plugins", "status": "design", "notice": "Design document: parts may not be built yet; check with fox check or fox inspect before relying on it", "section": "Implementation plan"}
+{"guide": "inspect", "status": "experimental", "notice": null, "section": "How it works"}
 ```
 
 ### `fox_docs_read {guide, lang?, section?}`

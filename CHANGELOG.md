@@ -20,13 +20,17 @@
   `design` guide. Documented in `docs/{en,es}/llms.md` and tested in
   `scripts/test_llms.py`.
 - `fox mcp`: every `fox_docs_search` hit and `fox_docs_read` result carries
-  the guide's `status`, `implemented` and `notice`, from a table a test checks
-  against `website/llms.json` (`unlisted` for an excluded guide). A guide
-  marked `"full": false` (today the islands ADR) has `implemented: false` and
-  the notice "Design, not implemented in this fox version" in the result, the
-  search summary and at the start of the text read; the server instructions
-  say only implemented guides describe this version. The output schemas pin
-  the new fields. Documented in `docs/{en,es}/mcp.md`.
+  the guide's `status` and `notice`, from a table a test checks against
+  `website/llms.json` (`unlisted` for an excluded guide). A guide marked
+  `"full": false` (today the islands ADR) has the notice "Design, not
+  implemented in this fox version"; any other `design` or `planned` guide has
+  "Design document: parts may not be built yet; check with fox check or fox
+  inspect before relying on it"; the rest have `null`. The notice is shown in
+  the search summary and starts the text of every read, whole or one section.
+  The server instructions say a status is the kind of document, a notice means
+  the guide may describe what this version lacks, and generated code must be
+  verified with `fox_check` and the compiler. The output schemas pin the new
+  fields. Documented in `docs/{en,es}/mcp.md`.
 - README: status badges, a "beta, not for production" notice, the problem
   Fox solves, what 2.0.0-beta.1 does, what comes in beta.2 and before 2.0.0
   stable, and a short summary in Spanish.
