@@ -110,6 +110,11 @@ pub(crate) fn command(args: impl Iterator<Item = OsString>) -> Result<(), Box<dy
     // command runs, so a signal between two runs is never lost.
     let mut session = Session::new()?;
     let description = describe(&options, &mut session)?;
+    // Every run has ended; a signal received since the last one (while its
+    // output was parsed, for example) still stops the command.
+    if let Some(name) = session.pending() {
+        return Err(format!("interrupted by {name}; the description was not printed").into());
+    }
     if options.json {
         println!("{}", serde_json::to_string_pretty(&description)?);
     } else {
@@ -639,25 +644,33 @@ mod group {
     /// it), wait up to `TERMINATE_GRACE` until only zombies are left, then
     /// SIGKILL the group (see `stop`). On Linux the wait ends as soon as
     /// every member has exited; elsewhere it lasts the whole grace period.
-    /// Call it before the child is reaped. Returns a warning if the group
-    /// could not be signalled.
+    /// A signal to `fox inspect` during the grace period ends it at once:
+    /// the group is killed and the signal's name returned. Call it before
+    /// the child is reaped. Returns a warning if the group could not be
+    /// signalled.
     pub(super) fn terminate(
         child: &mut Child,
         runtime: &tokio::runtime::Runtime,
-    ) -> Option<String> {
+        interrupts: &mut super::Interrupts,
+    ) -> (Option<String>, Option<&'static str>) {
         /// How long the group has after SIGTERM before it is killed.
         const TERMINATE_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
         let group = Pid::from_child(child);
+        let mut interrupted = None;
         if kill_process_group(group, Signal::TERM).is_ok() {
             let _ = kill_process_group(group, Signal::CONT);
             let deadline = std::time::Instant::now() + TERMINATE_GRACE;
-            runtime.block_on(async {
+            interrupted = runtime.block_on(async {
                 while busy(child) && std::time::Instant::now() < deadline {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    tokio::select! {
+                        name = interrupts.next() => return Some(name),
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {}
+                    }
                 }
+                None
             });
         }
-        stop(child)
+        (stop(child), interrupted)
     }
 
     /// SIGKILL the whole group, then the child itself. Call it before the
@@ -692,8 +705,12 @@ mod group {
     }
 
     /// Without signals to ask with: kill `child` (Windows has no SIGTERM).
-    pub(super) fn terminate(child: &mut Child, _: &tokio::runtime::Runtime) -> Option<String> {
-        stop(child)
+    pub(super) fn terminate(
+        child: &mut Child,
+        _: &tokio::runtime::Runtime,
+        _: &mut super::Interrupts,
+    ) -> (Option<String>, Option<&'static str>) {
+        (stop(child), None)
     }
 
     pub(super) fn stop(child: &mut Child) -> Option<String> {
@@ -824,6 +841,29 @@ impl Session {
             interrupts,
         })
     }
+
+    /// The name of a signal received since the listeners last reported one,
+    /// if any. It waits one short tick, so the runtime sees a signal that
+    /// has arrived but not been read yet.
+    fn pending(&mut self) -> Option<&'static str> {
+        let Self {
+            runtime,
+            interrupts,
+        } = self;
+        runtime.block_on(async {
+            tokio::select! {
+                biased;
+                name = interrupts.next() => Some(name),
+                _ = tokio::time::sleep(Duration::from_millis(20)) => None,
+            }
+        })
+    }
+}
+
+/// The error for a signal received during a run: the run's group was
+/// stopped.
+fn interrupted(name: &str, program: &std::ffi::OsStr) -> String {
+    format!("interrupted by {name}; stopped {program:?} and every process it started")
 }
 
 /// When `run_bounded` stops a run's process group. Either way the command
@@ -899,39 +939,57 @@ fn run_bounded(
                 }
             }
             tokio::select! {
-                name = interrupts.next() => return Err(format!(
-                    "interrupted by {name}; stopped {:?} and every process it started",
-                    command.get_program()
-                )),
+                name = interrupts.next() => return Err(interrupted(name, command.get_program())),
                 _ = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
         }
     });
-    let warning = match (scope, &waited) {
+    let (warning, signal) = match (scope, &waited) {
         // A successful exit, or cargo exiting by itself: nothing to stop.
-        (_, Ok(Some(true))) | (Scope::Cargo, Ok(Some(_))) => None,
+        (_, Ok(Some(true))) | (Scope::Cargo, Ok(Some(_))) => (None, None),
         // Cargo timed out, stopped for input or was interrupted: SIGTERM the
-        // group, then SIGKILL it once it is done or the grace period ends.
-        (Scope::Cargo, _) => group::terminate(&mut child, runtime),
+        // group, then SIGKILL it once it is done, the grace period ends or
+        // `fox inspect` gets a signal.
+        (Scope::Cargo, _) => group::terminate(&mut child, runtime, interrupts),
         // The describe target timed out, stopped for input, was
         // interrupted or failed.
-        (Scope::Target, _) => group::stop(&mut child),
+        (Scope::Target, _) => (group::stop(&mut child), None),
     };
     if let Some(warning) = warning {
         eprintln!("fox: warning: {warning}");
     }
-    let status = child.wait()?;
-    let status = waited?.map(|_| status);
+    let mut waited = match signal {
+        Some(name) if waited.is_ok() => Err(interrupted(name, command.get_program())),
+        _ => waited,
+    };
+    // Read what is left of the output while the leader is still unreaped,
+    // so a signal during this grace period can stop the group too.
     let grace = Instant::now() + READ_GRACE;
     let finished = || {
         [&stdout, &stderr]
             .iter()
             .all(|pipe| pipe.lock().expect("pipe buffer poisoned").done)
     };
-    while !finished() && Instant::now() < grace {
-        thread::sleep(Duration::from_millis(10));
+    let signal = runtime.block_on(async {
+        while !finished() && Instant::now() < grace {
+            tokio::select! {
+                name = interrupts.next() => return Some(name),
+                _ = tokio::time::sleep(Duration::from_millis(10)) => {}
+            }
+        }
+        None
+    });
+    if let Some(name) = signal {
+        if let Some(warning) = group::stop(&mut child) {
+            eprintln!("fox: warning: {warning}");
+        }
+        if waited.is_ok() {
+            waited = Err(interrupted(name, command.get_program()));
+        }
     }
     let cut_short = !finished();
+    let status = child.wait()?;
+    let status = waited?.map(|_| status);
     let take = |pipe: &std::sync::Mutex<Pipe>| {
         std::mem::take(&mut pipe.lock().expect("pipe buffer poisoned").bytes)
     };
@@ -1225,15 +1283,29 @@ mod tests {
 
     /// A signal that arrives before a run starts (for example between the
     /// build and the run) stops that run instead of being lost.
+    /// Signals go to the whole test process, so the tests that send them
+    /// run one at a time.
     #[cfg(unix)]
-    #[test]
-    fn a_signal_between_runs_is_not_lost() {
-        let mut session = Session::new().unwrap();
+    static SIGNALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Send `signal` (such as `-HUP`) to this test process.
+    #[cfg(unix)]
+    fn signal_self(signal: &str) {
         let sent = Command::new("kill")
-            .args(["-HUP", &std::process::id().to_string()])
+            .args([signal, &std::process::id().to_string()])
             .status()
             .unwrap();
         assert!(sent.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_between_runs_is_not_lost() {
+        let _serial = SIGNALS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut session = Session::new().unwrap();
+        signal_self("-HUP");
         let started = Instant::now();
         let error = run_bounded(
             &mut session,
@@ -1248,6 +1320,85 @@ mod tests {
             "{error}"
         );
         assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    /// The describe target exits 0 but a process it started keeps stdout
+    /// open: a signal while `fox inspect` waits out `READ_GRACE` for the
+    /// rest of its output stops the run instead of being ignored.
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_during_the_read_grace_stops_the_run() {
+        let _serial = SIGNALS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut session = Session::new().unwrap();
+        let sender = thread::spawn(|| {
+            thread::sleep(Duration::from_millis(1500));
+            signal_self("-INT");
+        });
+        let started = Instant::now();
+        let result = run_bounded(
+            &mut session,
+            Command::new("sh").args(["-c", "sleep 20 & echo started"]),
+            Duration::from_secs(60),
+            Scope::Target,
+        );
+        sender.join().unwrap();
+        let error = result.err().expect("the run was interrupted");
+        assert!(
+            error.to_string().contains("interrupted by SIGINT"),
+            "{error}"
+        );
+        assert!(started.elapsed() < READ_GRACE, "{:?}", started.elapsed());
+    }
+
+    /// Cargo that ignores SIGTERM gets `TERMINATE_GRACE` after a timeout; a
+    /// signal during it kills the group at once and fails as interrupted,
+    /// instead of reporting the timeout after the full grace period.
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_during_the_terminate_grace_stops_the_run() {
+        let _serial = SIGNALS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut session = Session::new().unwrap();
+        let sender = thread::spawn(|| {
+            thread::sleep(Duration::from_millis(1500));
+            signal_self("-TERM");
+        });
+        let started = Instant::now();
+        let result = run_bounded(
+            &mut session,
+            Command::new("sh").args(["-c", "trap '' TERM; sleep 20"]),
+            Duration::from_secs(1),
+            Scope::Cargo,
+        );
+        sender.join().unwrap();
+        let error = result.err().expect("the run was interrupted");
+        assert!(
+            error.to_string().contains("interrupted by SIGTERM"),
+            "{error}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(3500),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// A signal after the last run is still seen before the result is
+    /// printed.
+    #[cfg(unix)]
+    #[test]
+    fn a_signal_after_the_last_run_is_pending() {
+        let _serial = SIGNALS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut session = Session::new().unwrap();
+        assert_eq!(session.pending(), None);
+        signal_self("-QUIT");
+        assert_eq!(session.pending(), Some("SIGQUIT"));
+        assert_eq!(session.pending(), None);
     }
 
     /// The group is signalled before its leader is reaped: `exited` leaves

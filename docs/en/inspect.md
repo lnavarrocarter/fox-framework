@@ -108,7 +108,10 @@ Every failure exits with status 1 and explains what to do:
   including any process it started that still holds its output; after a
   successful exit, what it started is left alone. SIGINT (Ctrl-C),
   SIGTERM, SIGHUP (terminal closed) or SIGQUIT on `fox inspect` stops that
-  group too, whenever it arrives during the command (Ctrl-C on Windows).
+  group too, whenever it arrives during the command (Ctrl-C on Windows),
+  including while it waits for the rest of a finished target's output or
+  for cargo to exit after SIGTERM; a signal after the last run makes
+  `fox inspect` fail without printing the description.
   `cargo metadata` and `cargo build` also run in their own process group,
   but it is stopped only on timeout or on one of those signals: SIGTERM to
   the whole group (cargo does not pass SIGTERM on to rustc or build

@@ -111,7 +111,10 @@ Todo fallo sale con estado 1 y explica qué hacer:
   salida; tras una salida correcta, lo que haya lanzado se deja en paz.
   SIGINT (Ctrl-C), SIGTERM, SIGHUP (se cerró la terminal) o SIGQUIT sobre
   `fox inspect` también detienen ese grupo, lleguen cuando lleguen durante
-  el comando (Ctrl-C en Windows). `cargo metadata` y `cargo build` también
+  el comando (Ctrl-C en Windows), también mientras espera el resto de la
+  salida de un target que ya terminó o a que cargo salga tras SIGTERM; una
+  señal después de la última ejecución hace que `fox inspect` falle sin
+  imprimir la descripción. `cargo metadata` y `cargo build` también
   corren en su propio grupo de procesos, pero solo se detiene ante un
   timeout o una de esas señales: SIGTERM a todo el grupo (cargo no reenvía
   SIGTERM a rustc ni a los build scripts) y SIGKILL cuando solo quedan
