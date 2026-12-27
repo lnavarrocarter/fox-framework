@@ -177,6 +177,9 @@ impl PluginRegistrar<'_> {
         self.app
             .add_route(method.clone(), path, handler)
             .map_err(|error| PluginError::for_plugin(self.plugin, PluginErrorKind::Route(error)))?;
+        if let Some(route) = self.app.routes.last_mut() {
+            route.plugin = Some(self.plugin);
+        }
         self.registered.routes.push(RouteInfo {
             method: method.as_str().to_owned(),
             path: path.to_owned(),
@@ -193,6 +196,9 @@ impl PluginRegistrar<'_> {
         Fut: Future<Output = Result<Response, HttpError>> + Send + 'static,
     {
         self.app.add_middleware(middleware);
+        if let Some(info) = self.app.middleware_info.last_mut() {
+            info.plugin = Some(self.plugin.to_owned());
+        }
         self.registered.middleware += 1;
         self
     }
@@ -242,6 +248,7 @@ impl PluginRegistrar<'_> {
             );
         } else {
             self.app.telemetry = Arc::new(telemetry);
+            self.app.custom_telemetry = true;
             self.registered.telemetry = true;
         }
         Ok(self)

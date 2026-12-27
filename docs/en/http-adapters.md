@@ -70,7 +70,10 @@ bodyless or non-JSON semantics.
 
 `JsonApi::document(title, version)` is deterministic and does not publish a URL.
 `JsonApi::mount(app)` mounts the registered operations, rejecting route conflicts.
-Publish the document with an explicit ordinary route, as the example does.
+Publish the document with an explicit ordinary route, as the example does, or
+with `JsonApi::mount_with_openapi(app, path, title, version)`, which mounts the
+operations and serves the document at `GET path`; [`fox inspect`](inspect.md)
+then reports that path.
 Unregistered routes are not advertised.
 
 Registration rejects duplicate operation IDs, unsupported methods/statuses,

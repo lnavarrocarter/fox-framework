@@ -75,7 +75,10 @@ impl FoxFactory {
             config,
             routes: Vec::new(),
             middleware: Vec::new(),
+            middleware_info: Vec::new(),
             observability: None,
+            custom_telemetry: false,
+            openapi_path: None,
             #[cfg(feature = "health")]
             health: None,
             telemetry: Arc::new(crate::telemetry::Conventions),
@@ -90,7 +93,13 @@ pub struct App {
     pub(crate) config: ServerConfig,
     pub(crate) routes: Vec<Route>,
     pub(crate) middleware: Vec<Middleware>,
+    /// Parallel to `middleware`: what `App::describe` reports for each one.
+    pub(crate) middleware_info: Vec<crate::inspect::MiddlewareDescription>,
     pub(crate) observability: Option<crate::observe::Observability>,
+    /// Whether `App::telemetry` (or a plugin) replaced the default hook.
+    pub(crate) custom_telemetry: bool,
+    /// Where `JsonApi::mount_with_openapi` serves the OpenAPI document.
+    pub(crate) openapi_path: Option<String>,
     #[cfg(feature = "health")]
     pub(crate) health: Option<Arc<crate::health::HealthState>>,
     pub(crate) telemetry: Arc<dyn crate::telemetry::Telemetry>,
@@ -151,11 +160,22 @@ impl App {
         self = self
             .route(Method::GET, &live, |_| async { crate::health::liveness() })
             .map_err(|_| PATH_ERROR)?;
-        self.route(Method::GET, &ready, move |_| {
-            let state = state.clone();
-            async move { crate::health::readiness(&state).await }
-        })
-        .map_err(|_| PATH_ERROR)
+        self.name_last_route("fox.health.liveness");
+        self = self
+            .route(Method::GET, &ready, move |_| {
+                let state = state.clone();
+                async move { crate::health::readiness(&state).await }
+            })
+            .map_err(|_| PATH_ERROR)?;
+        self.name_last_route("fox.health.readiness");
+        Ok(self)
+    }
+
+    /// Name the route registered last (`router::register` appends).
+    pub(crate) fn name_last_route(&mut self, name: &str) {
+        if let Some(route) = self.routes.last_mut() {
+            route.name = Some(name.to_owned());
+        }
     }
 
     /// Install a request telemetry hook such as `fox_otel`'s; replaces the
@@ -164,6 +184,7 @@ impl App {
     /// Handlers always run inside the conventional `http.request` span.
     pub fn telemetry(mut self, telemetry: impl crate::telemetry::Telemetry) -> Self {
         self.telemetry = Arc::new(telemetry);
+        self.custom_telemetry = true;
         #[cfg(feature = "plugins")]
         {
             self.plugins.app_telemetry = true;
@@ -222,6 +243,11 @@ impl App {
         self.middleware.push(Arc::new(move |request, next| {
             Box::pin(middleware(request, next))
         }));
+        self.middleware_info
+            .push(crate::inspect::MiddlewareDescription {
+                name: std::any::type_name::<F>().to_owned(),
+                plugin: None,
+            });
     }
 
     /// Bind the configured address before returning. Binding errors propagate.

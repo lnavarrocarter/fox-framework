@@ -38,9 +38,9 @@ pub const DEFAULT_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
 const MAX_NAME_BYTES: usize = 64;
 const MAX_CHECKS: usize = 64;
-const MAX_CACHE_TTL: Duration = Duration::from_secs(60);
-const MAX_TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
-const MAX_SHUTDOWN_GRACE: Duration = Duration::from_secs(300);
+pub(crate) const MAX_CACHE_TTL: Duration = Duration::from_secs(60);
+pub(crate) const MAX_TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const MAX_SHUTDOWN_GRACE: Duration = Duration::from_secs(300);
 
 /// A dependency probe used by the readiness endpoint.
 ///
@@ -216,6 +216,10 @@ struct Report {
     checks: BTreeMap<String, CheckStatus>,
 }
 
+/// `(name, required, timeout)` of each check and the `(liveness, readiness)`
+/// paths, if mounted.
+pub(crate) type CheckOverview = (Vec<(String, bool, Duration)>, Option<(String, String)>);
+
 /// Shared state behind the readiness endpoint and the server's shutdown.
 #[derive(Default)]
 pub(crate) struct HealthState {
@@ -252,6 +256,23 @@ impl HealthState {
         }
         checks.push(check);
         Ok(())
+    }
+
+    /// Name, required flag and timeout of every check, and the mounted
+    /// endpoint paths, for `App::describe`. Never runs a check.
+    pub(crate) fn describe(&self) -> CheckOverview {
+        let checks = self
+            .checks
+            .lock()
+            .expect("health registry poisoned")
+            .iter()
+            .map(|check| (check.name().to_owned(), check.required(), check.timeout()))
+            .collect();
+        let endpoints = self
+            .config
+            .get()
+            .map(|config| (config.liveness_path.clone(), config.readiness_path.clone()));
+        (checks, endpoints)
     }
 
     pub(crate) fn configure(&self, config: HealthConfig) -> Result<(), ConfigError> {

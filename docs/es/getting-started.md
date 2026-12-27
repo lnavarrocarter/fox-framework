@@ -38,7 +38,9 @@ cd ../my-app
 cargo run
 ```
 
-Se genera una aplicación HTTP Rust, **no un sitio `.fox`**. La dependencia local
+Se genera una aplicación HTTP Rust, **no un sitio `.fox`**: `src/lib.rs`
+construye la app (`pub fn app`), `src/main.rs` la sirve y
+`examples/fox-describe.rs` la describe para [`fox inspect`](inspect.md). La dependencia local
 es necesaria hasta publicar esta versión del crate. No se sobrescriben
 directorios existentes. Para sitios `.fox` usar los comandos explícitos
 [`fox site new/build/preview`](sites.md), no `fox build` de primer nivel.
