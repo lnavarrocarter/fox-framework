@@ -41,6 +41,16 @@ same `app()` as `src/main.rs` and prints its description without binding or
 serving. The output never contains config values or secrets. Read it before
 changing routes, and check it again after.
 
+## Fox over MCP
+
+A `fox` installed with the `mcp` feature
+(`cargo install --path <fox-framework> --locked --features mcp`) serves these
+checks to an MCP client on stdio: `claude mcp add fox -- fox mcp --root .`.
+Its tools are `fox_check` and `fox_inspect` (the same JSON as above;
+`fox_inspect` builds the project and runs `examples/fox-describe.rs`), and
+`fox_docs_search` and `fox_docs_read` over the guides of this Fox version.
+Every path stays inside the root, and no tool writes files.
+
 ## Where things live
 
 - `src/lib.rs`: `pub fn app(config: ServerConfig)` builds the app:

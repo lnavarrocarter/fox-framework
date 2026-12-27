@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- New `fox mcp [--root <dir>]` ([#146](https://github.com/lnavarrocarter/fox-framework/issues/146),
+  experimental): a Model Context Protocol server on stdio for coding
+  agents, behind the new non-default `mcp` cargo feature (which includes
+  `site`; install with `cargo install --path . --locked --features mcp`).
+  It uses `rmcp` 3 (the official SDK) with its stdio server only: no HTTP
+  transport, no TLS, no client. Tools: `fox_check` (the `fox check --json`
+  report), `fox_inspect` (the `fox inspect --json` description; annotated
+  as not read-only because it builds the project and runs its
+  `examples/fox-describe.rs`, bounded by `timeout_seconds` and
+  `build_timeout_seconds`, and stopped with everything it started when the
+  client cancels or the server shuts down), and `fox_docs_search` and
+  `fox_docs_read` over the EN/ES guides embedded in the binary. Every input
+  schema refuses unknown fields; every tool has an output schema; failures
+  are tool results with `isError` and `error[<code>]: <message>`. Every path
+  argument is canonicalized and must stay inside the root (`..`, absolute
+  paths outside it and links that leave it are refused). No tool writes
+  files; a `--allow-write` gate comes with generators (#147). Without the
+  feature `fox mcp` says how to install it and exits 2. New
+  `diagnostics::check_project_within`, which never reads a `fox.site.json`
+  above a given root. The crate package now includes `docs/en` and
+  `docs/es`. Guide: `docs/en/mcp.md`.
 - Dependencies: `argon2` 0.6, `sha2` 0.11, `cap-std` and `cap-fs-ext` 4,
   `tokio` 1.54.2, `base64` 0.23. Password hashes keep the same Argon2id
   defaults (`m=19456,t=2,p=1`, 16-byte random salt) and hashes written by
