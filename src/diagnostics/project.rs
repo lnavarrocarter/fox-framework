@@ -24,6 +24,9 @@ pub struct Project {
     manifests: Vec<String>,
     templates: Vec<String>,
     diagnostics: Vec<Diagnostic>,
+    /// Paths of reported entries known not to be directories (nor links to
+    /// one), so nothing can be hidden under them.
+    leaves: BTreeSet<String>,
     /// Discovered from one `.fox` file: check it through the nearest
     /// enclosing `fox.site.json` that references it.
     single: bool,
@@ -41,6 +44,7 @@ impl Project {
             manifests: Vec::new(),
             templates: Vec::new(),
             diagnostics: Vec::new(),
+            leaves: BTreeSet::new(),
             single: false,
         };
         if metadata.is_file() {
@@ -78,11 +82,13 @@ impl Project {
         Ok(project)
     }
 
-    /// Once every manifest is known, an unreadable path (`FOX-P0003`) or a
-    /// non-UTF-8 name (`FOX-P0008`) stays an error only where it can hide
-    /// something a site needs: inside a site's directory tree, or named like
-    /// a `.fox` file or a `fox.site.json` (or the project root itself).
-    /// Elsewhere it becomes a warning (`FOX-P0010`, `FOX-P0011`).
+    /// Once every manifest is known, a non-UTF-8 name (`FOX-P0008`) stays an
+    /// error where it can hide something a site needs: a directory (or an
+    /// entry that may be one), anything inside a site's directory tree, or
+    /// a name like a `.fox` file or a `fox.site.json`. Only a file outside
+    /// every site becomes a warning (`FOX-P0011`). An unreadable path
+    /// (`FOX-P0003`) is always a directory or an entry of unknown kind, so
+    /// it stays an error: whatever is under it was not checked.
     fn classify(&mut self) {
         let sites: Vec<String> = self
             .manifests
@@ -107,19 +113,14 @@ impl Project {
         };
         for diagnostic in &mut self.diagnostics {
             let path = diagnostic.file.clone().unwrap_or_default();
-            let keep = path == "." || in_site(&path) || named(&path);
-            let code = match diagnostic.code.as_str() {
-                "FOX-P0003" if !keep => "FOX-P0010",
-                "FOX-P0008" if !keep => "FOX-P0011",
-                _ => continue,
-            };
-            let mut message = diagnostic.message.clone();
-            if code == "FOX-P0010" {
-                message.push_str(
-                    "; it is outside every site found, but any site under it was not checked",
-                );
+            if diagnostic.code != "FOX-P0008"
+                || !self.leaves.contains(&path)
+                || in_site(&path)
+                || named(&path)
+            {
+                continue;
             }
-            *diagnostic = Diagnostic::new(code, message).in_file(path);
+            *diagnostic = Diagnostic::new("FOX-P0011", diagnostic.message.clone()).in_file(path);
         }
     }
 
@@ -151,6 +152,18 @@ impl Project {
                 // checked or built; report it with a lossy name.
                 let shown = display(&relative.join(entry.file_name()));
                 if !shown.rsplit('/').next().is_some_and(|n| n.starts_with('.')) {
+                    // A broken link hides nothing; an entry of unknown kind
+                    // may be a directory.
+                    let leaf = match entry.file_type() {
+                        Ok(kind) if kind.is_symlink() => {
+                            fs::metadata(entry.path()).map_or(true, |m| !m.is_dir())
+                        }
+                        Ok(kind) => !kind.is_dir(),
+                        Err(_) => false,
+                    };
+                    if leaf {
+                        self.leaves.insert(shown.clone());
+                    }
                     self.diagnostics.push(
                         Diagnostic::new(
                             "FOX-P0008",

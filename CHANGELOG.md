@@ -31,7 +31,11 @@
   name, non-literal defaults at the expression, and HTML rejections such as
   `unsupported_html_element` at the line and column where the offending tag
   starts (LF, CRLF and lone CR all count as line breaks) instead of the
-  whole body.
+  whole body. An unreadable directory or a non-UTF-8 directory name is an
+  error anywhere in the project (`FOX-P0003`, `FOX-P0008`); only a
+  non-UTF-8 file name outside every site is a warning (`FOX-P0011`).
+  Data-mismatch pointers write keys taken from the data as `*`, so no page
+  data reaches a diagnostic.
   Guide: `docs/en/diagnostics.md`.
 - New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
   phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,

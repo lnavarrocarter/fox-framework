@@ -47,7 +47,7 @@
     {
       "code": "FOX-T0024",
       "severity": "error",
-      "message": "Unknown record field at `/subtitle` (page data does not match data type `Page`)",
+      "message": "Unknown record field at `/*` (page data does not match data type `Page`)",
       "hint": "Fix the field name, or add the field to the record type.",
       "file": "site/about.json",
       "span": null,

@@ -209,6 +209,10 @@ impl Diagnostic {
     ) -> Self {
         let info = error.catalogue_entry();
         let mut message = info.title.to_owned();
+        if info.kind == "unclassified" {
+            // The fallback's hint asks for the engine kind: name it.
+            message.push_str(&format!(" (engine kind `{}`)", error.code));
+        }
         if let Some(resource) = error.resource {
             message.push_str(&format!(" (resource `{resource}`)"));
         }
@@ -365,5 +369,22 @@ mod tests {
         // CRLF is one break and a lone CR is a break.
         let span = Span::from_bytes("a\r\nb\rc", 5, 6);
         assert_eq!((span.line, span.column), (3, 1));
+    }
+
+    /// A kind without a catalogue entry is `FOX-T0001`, whose hint asks for
+    /// the engine kind: the message names it.
+    #[test]
+    fn an_unclassified_kind_names_the_engine_kind() {
+        let error = crate::template::Diagnostic::new("kind_from_the_future", None);
+        let diagnostic = Diagnostic::from_template(&error, None, None);
+        assert_eq!(diagnostic.code, "FOX-T0001");
+        assert_eq!(
+            diagnostic.message,
+            "Unclassified template failure (engine kind `kind_from_the_future`)"
+        );
+        let known = crate::template::Diagnostic::new("unknown_data_type", None);
+        let known = Diagnostic::from_template(&known, None, None);
+        assert_ne!(known.code, "FOX-T0001");
+        assert!(!known.message.contains("engine kind"), "{}", known.message);
     }
 }

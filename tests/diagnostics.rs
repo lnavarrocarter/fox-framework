@@ -805,18 +805,14 @@ fn project_cases() -> Vec<Case> {
     let deep = Temp::new();
     deep.write(&format!("{}x.txt", "d/".repeat(34)), "");
     let unreadable = Temp::new();
-    // Inside a site, an unreadable directory is an error; outside, a warning.
     unreadable
         .write("site/fox.site.json", "{")
-        .write("site/locked/x.fox", "<p>x</p>")
-        .write("other/x.fox", "<p>x</p>");
+        .write("site/locked/x.fox", "<p>x</p>");
     let locked = unreadable.0.join("site/locked");
-    let other = unreadable.0.join("other");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
     }
     let first = |temp: &Temp, code: &str| {
         check_project(&temp.0)
@@ -868,19 +864,17 @@ fn project_cases() -> Vec<Case> {
         }
     }
     // Root can read a mode-000 directory; the case only applies otherwise.
-    for code in ["FOX-P0003", "FOX-P0010"] {
-        if fs::read_dir(&locked).is_err() {
-            cases.push((code, None, first(&unreadable, code)));
-        } else {
-            let skipped = "skipped: running with permission to read mode-000 directories";
-            cases.push((code, None, Some(Diagnostic::new(code, skipped))));
-        }
+    let code = "FOX-P0003";
+    if fs::read_dir(&locked).is_err() {
+        cases.push((code, None, first(&unreadable, code)));
+    } else {
+        let skipped = "skipped: running with permission to read mode-000 directories";
+        cases.push((code, None, Some(Diagnostic::new(code, skipped))));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-        fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
     }
     cases
 }
@@ -1688,6 +1682,101 @@ fn a_template_shows_errors_in_the_modules_it_imports() {
     assert_eq!(errors_in(&report), [("FOX-T0063", Some("card.fox"))]);
 }
 
+/// A module a template imports that cannot be read stays in the template's
+/// import closure: checking the template reports that read error, not only
+/// "not compiled" with nothing to fix.
+#[test]
+fn a_template_shows_read_errors_of_the_modules_it_imports() {
+    let page = r#"Use::card = "card";
+<!DOCTYPE html><html><head><title>x</title></head><body><fox:component name="card" props='{"text":"x"}'></fox:component></body></html>"#;
+    let temp = single_site(
+        json!({"page.fox": "page.fox", "card": "parts/card.fox"}),
+        &[("page.fox", page)],
+    );
+    let report = check_project(temp.0.join("site/page.fox")).unwrap();
+    assert_eq!(
+        errors_in(&report),
+        [("FOX-K0011", Some("parts/card.fox"))],
+        "{:?}",
+        report.diagnostics
+    );
+    assert!(report.has_errors());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.message.contains("parts/card.fox")),
+        "{:?}",
+        report.diagnostics
+    );
+}
+
+/// The same holds for a shared template in a manifest without pages, where
+/// only the standalone check of unreached templates reads its imports.
+#[test]
+fn a_shared_template_without_pages_shows_read_errors_of_its_imports() {
+    let layout = r#"Use::card = "card";
+Fragment::flow;<section><fox:component name="card" props='{"text":"x"}'></fox:component></section>"#;
+    let temp = Temp::new();
+    temp.write(".git/HEAD", "")
+        .write("site/layout.fox", layout)
+        .write("site/site.css", "body{}")
+        .write(
+            "site/fox.site.json",
+            serde_json::to_vec(&json!({
+                "format_version": 1, "data_type": "Page",
+                "records": {"Page": {"title": {"type": "string"}}},
+                "templates": {"layout.fox": "layout.fox", "card": "parts/card.fox"},
+                "pages": [],
+                "assets": [{"route": "/site.css", "source": "site.css"}],
+                "output": "dist"
+            }))
+            .unwrap(),
+        );
+    let report = check_project(temp.0.join("site/layout.fox")).unwrap();
+    assert_eq!(
+        errors_in(&report),
+        [("FOX-K0011", Some("parts/card.fox"))],
+        "{:?}",
+        report.diagnostics
+    );
+}
+
+/// A data-mismatch pointer names record fields and array indexes, but a
+/// `map<…>` key or an unknown field comes from the data and is written `*`:
+/// page data never reaches a diagnostic.
+#[test]
+fn data_mismatch_pointers_never_repeat_keys_from_the_data() {
+    let found = site_all(|manifest, temp| {
+        manifest["records"]["Page"]["emails"] = json!({"type": "map<boolean>"});
+        temp.write(
+            "page.json",
+            r#"{"title":"Fox","emails":{"alice@corp.com":"yes"}}"#,
+        );
+    });
+    let mismatch = found
+        .iter()
+        .find(|d| d.file.as_deref() == Some("page.json"))
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert!(
+        mismatch.message.contains("at `/emails/*`"),
+        "{}",
+        mismatch.message
+    );
+    let unknown = site_all(|_, temp| {
+        temp.write("page.json", r#"{"title":"Fox","bob@corp.com":true}"#);
+    });
+    let unknown = unknown
+        .iter()
+        .find(|d| d.file.as_deref() == Some("page.json"))
+        .unwrap_or_else(|| panic!("{unknown:?}"));
+    assert!(unknown.message.contains("at `/*`"), "{}", unknown.message);
+    for diagnostic in found.iter().chain([unknown]) {
+        let json = serde_json::to_string(diagnostic).unwrap();
+        assert!(!json.contains("corp.com"), "{json}");
+    }
+}
+
 /// A copy of the clean fixture site under `dir` in `temp`.
 fn clean_site(temp: &Temp, dir: &str) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check/clean");
@@ -1698,10 +1787,11 @@ fn clean_site(temp: &Temp, dir: &str) {
     }
 }
 
-/// Unreadable paths and non-UTF-8 names are errors inside a site or when
-/// named like a `.fox` file or a manifest, and warnings elsewhere, so an
-/// unrelated locked directory or Latin-1 file name does not fail a clean
-/// project.
+/// A non-UTF-8 file name outside every site, not named like a `.fox` file
+/// or a manifest, is only a warning, so an unrelated Latin-1 file name does
+/// not fail a clean project. A non-UTF-8 directory name and an unreadable
+/// directory are errors anywhere: a site under them was never checked, and
+/// unchecked is never a pass.
 #[cfg(unix)]
 #[test]
 fn unreadable_and_non_utf8_paths_fail_only_where_a_site_can_use_them() {
@@ -1727,39 +1817,60 @@ fn unreadable_and_non_utf8_paths_fail_only_where_a_site_can_use_them() {
     );
     assert!(report.diagnostics.iter().any(|d| d.code == "FOX-P0011"));
 
-    // Locked directories outside and inside the site.
+    // A non-UTF-8 directory outside the site, a non-UTF-8 file inside it
+    // and a `.fox` name outside it are errors.
+    fs::create_dir_all(temp.0.join(latin1(b"sit\xe9")).join("inner")).unwrap();
+    fs::write(temp.0.join("site").join(latin1(b"caf\xe9.png")), "").unwrap();
+    fs::write(outside.join(latin1(b"p\xe1gina.fox")), "").unwrap();
+    let report = check_project(&temp.0).unwrap();
+    let errors: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .map(|d| (d.code.as_str(), d.file.clone().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        errors,
+        [
+            ("FOX-P0008", "assets/p\u{fffd}gina.fox".to_owned()),
+            ("FOX-P0008", "site/caf\u{fffd}.png".to_owned()),
+            ("FOX-P0008", "sit\u{fffd}".to_owned()),
+        ],
+        "{:?}",
+        report.diagnostics
+    );
+    fs::remove_dir_all(temp.0.join(latin1(b"sit\xe9"))).unwrap();
+
+    // Locked directories outside and inside the site are both errors.
     let lock = |path: &str, mode| {
         fs::set_permissions(temp.0.join(path), fs::Permissions::from_mode(mode)).unwrap();
     };
     lock("pgdata", 0o000);
     lock("site/locked", 0o000);
     let readable = fs::read_dir(temp.0.join("pgdata")).is_ok();
-    fs::write(temp.0.join("site").join(latin1(b"caf\xe9.png")), "").unwrap();
-    fs::write(outside.join(latin1(b"p\xe1gina.fox")), "").unwrap();
     let report = check_project(&temp.0).unwrap();
     lock("pgdata", 0o755);
     lock("site/locked", 0o755);
-    let found: Vec<_> = report
+    if readable {
+        return; // Root reads mode-000 directories.
+    }
+    let unreadable: Vec<_> = report
         .diagnostics
         .iter()
-        .map(|d| (d.code.as_str(), d.severity))
+        .filter(|d| d.code == "FOX-P0003")
+        .map(|d| (d.severity, d.file.as_deref()))
         .collect();
-    let expected_errors = ["FOX-P0008", "FOX-P0008"];
-    let errors: Vec<_> = found
-        .iter()
-        .filter(|(_, s)| *s == Severity::Error)
-        .map(|(c, _)| *c)
-        .filter(|c| *c != "FOX-P0003")
-        .collect();
-    assert_eq!(errors, expected_errors, "{found:?}");
-    if !readable {
-        // Root reads mode-000 directories; otherwise both are reported.
-        assert!(found.contains(&("FOX-P0003", Severity::Error)), "{found:?}");
-        assert!(
-            found.contains(&("FOX-P0010", Severity::Warning)),
-            "{found:?}"
-        );
-    }
+    assert_eq!(
+        unreadable,
+        [
+            (Severity::Error, Some("pgdata")),
+            (Severity::Error, Some("site/locked")),
+        ],
+        "{:?}",
+        report.diagnostics
+    );
+    assert!(report.has_errors());
+    assert!(!report.diagnostics.iter().any(|d| d.code == "FOX-P0010"));
 }
 
 /// A shared template that imports a module pages supply in `modules` is

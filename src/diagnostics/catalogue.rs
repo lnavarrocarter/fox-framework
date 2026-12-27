@@ -64,7 +64,6 @@ const fn entry(
 
 /// Mark an entry that is no longer emitted. It keeps its place and number
 /// forever: wrap the existing entry, never delete it.
-#[allow(dead_code)]
 const fn reserved(mut info: CodeInfo) -> CodeInfo {
     info.status = Status::Reserved;
     info
@@ -1610,7 +1609,7 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Error,
         [
             "Project path cannot be read",
-            "`fox check` could not read a file or directory inside a site, named like a `.fox` file or `fox.site.json`, or the project root itself.",
+            "`fox check` could not read a directory, or an entry whose kind it could not tell, anywhere in the project. Nothing under it was checked, so the run is an error, never a pass, even outside every site found.",
             "Check the path's permissions, or remove the broken entry.",
         ],
     ),
@@ -1665,7 +1664,7 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Error,
         [
             "Path name is not UTF-8",
-            "A file or directory name inside a site, or named like a `.fox` file or `fox.site.json`, is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built.",
+            "A directory name anywhere in the project, or a file name inside a site or named like a `.fox` file or `fox.site.json`, is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built.",
             "Rename the file or directory with a UTF-8 name.",
         ],
     ),
@@ -1680,17 +1679,17 @@ static CATALOGUE: &[CodeInfo] = &[
             "Fix the errors reported with it, then run `fox check` on the template again.",
         ],
     ),
-    entry(
+    reserved(entry(
         "FOX-P0010",
         Source::Project,
         "unreadable_path_outside_sites",
         Severity::Warning,
         [
             "Path outside every site cannot be read",
-            "`fox check` could not read a file or directory that is outside every site it found and is not named like a `.fox` file or a `fox.site.json`. Any site under it was not checked.",
+            "No longer emitted. It was a warning for an unreadable path outside every site found; such a path is a directory (or of unknown kind) that may hold a site, so it is now `FOX-P0003`, an error.",
             "Check the path's permissions if it holds a site, or run `fox check` on the site's directory.",
         ],
-    ),
+    )),
     entry(
         "FOX-P0011",
         Source::Project,
@@ -1698,7 +1697,7 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Warning,
         [
             "Name outside every site is not UTF-8",
-            "A file or directory name outside every site `fox check` found is not valid UTF-8. It is not named like a `.fox` file or a `fox.site.json`, so no site uses it; anything under a directory with that name was not checked.",
+            "A file name outside every site `fox check` found is not valid UTF-8. It is not named like a `.fox` file or a `fox.site.json`, so no site uses it. A directory with such a name is `FOX-P0008`, an error, because nothing under it was checked.",
             "Rename it with a UTF-8 name if a site should use it.",
         ],
     ),

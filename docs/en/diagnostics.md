@@ -127,7 +127,9 @@ What it checks today:
   column of the problem; its records and data type; every page's templates,
   compiled with the manifest's types, with spans in the right file; each
   page's data and bindings against the data type, with the JSON Pointer of
-  the first mismatch; an in-memory render of each page; and the publication
+  the first mismatch (record field names and array indexes as they are; a
+  key taken from the data, a `map<…>` key or an unknown field, is written
+  `*`, so `/emails/*` and never the key itself); an in-memory render of each page; and the publication
   rules `fox site build` applies (routes, assets and limits). Nothing is
   written. Templates and page modules the manifest names but no page
   imports are compiled on their own, with the manifest's types.
@@ -152,14 +154,13 @@ What it checks today:
   directory link that leaves the project (`FOX-P0007`) and a walk cut short
   by the size limits (`FOX-P0004`). A broken file link, or one that leaves
   the project, is a warning (`FOX-P0006`). Unchecked files never pass.
-- Unreadable paths and names that are not UTF-8 are classified once the
-  walk has found every manifest. They are errors where a site can use them:
-  inside a site's directory tree, named like a `.fox` file or a
-  `fox.site.json`, or the project root (`FOX-P0003`, `FOX-P0008`).
-  Elsewhere they are warnings (`FOX-P0010`, `FOX-P0011`), so an unrelated
-  locked directory or Latin-1 file name does not fail a project; the
-  warning says that any site under an unreadable directory was not
-  checked.
+- An unreadable directory (`FOX-P0003`) is an error anywhere in the
+  project: a site under it was not checked, and unchecked is never a pass.
+  Run `fox check` on the site's directory to leave it out. A name that is
+  not UTF-8 (`FOX-P0008`) is an error for a directory, inside a site's
+  directory tree, or when named like a `.fox` file or a `fox.site.json`;
+  only a file elsewhere is a warning (`FOX-P0011`), so an unrelated Latin-1
+  file name does not fail a project. `FOX-P0010` is reserved.
 
 What it does not check yet:
 
@@ -381,13 +382,13 @@ checker's identifier the code replaces.
 | --- | --- | --- | --- | --- | --- |
 | `FOX-P0001` | `template_not_checked` | info | Template not checked | This `.fox` file is not referenced by any `fox.site.json`. Its data type and helpers are registered in Rust, which `fox check` cannot see yet, so it was not compiled. | Compile it in a Rust test with the same `EngineBuilder` your app uses, or list it in a `fox.site.json`. |
 | `FOX-P0002` | `site_feature_missing` | error | Site manifest not checked | This `fox` (or library) build has no `site` feature, so `fox.site.json` and its templates were not checked. An unchecked manifest is an error, never a pass. | Install the CLI with the `site` feature, `cargo install --path . --locked --features site` from a Fox checkout, then run `fox check` again. |
-| `FOX-P0003` | `unreadable_path` | error | Project path cannot be read | `fox check` could not read a file or directory inside a site, named like a `.fox` file or `fox.site.json`, or the project root itself. | Check the path's permissions, or remove the broken entry. |
+| `FOX-P0003` | `unreadable_path` | error | Project path cannot be read | `fox check` could not read a directory, or an entry whose kind it could not tell, anywhere in the project. Nothing under it was checked, so the run is an error, never a pass, even outside every site found. | Check the path's permissions, or remove the broken entry. |
 | `FOX-P0004` | `walk_limit` | error | Project too large to check completely | `fox check` stops after 10,000 entries or 32 directory levels; files beyond that were not checked, so the run is an error, never a pass. | Run `fox check` on a subdirectory. |
 | `FOX-P0005` | `manifest_link_not_followed` | error | Linked site manifest not checked | A `fox.site.json` in the project is a symbolic link. `fox site build` opens manifests without following links and refuses it, so `fox check` does not check it through the link either. | Replace the link with the manifest file, or run `fox check` on the directory that holds the real manifest. |
 | `FOX-P0006` | `link_not_followed` | warning | Linked file not followed | A symbolic link to a file in the project is broken, points outside the project directory, or points into a directory `fox check` skips (hidden, `target`, `node_modules`), so `fox check` did not follow it. | Point the link inside the project, remove it, or run `fox check` on its target. |
 | `FOX-P0007` | `directory_link_not_followed` | error | Linked directory not checked | A symbolic link to a directory points outside the project directory or into a directory `fox check` skips (hidden, `target`, `node_modules`), so nothing behind it was checked; an unchecked directory is an error, never a pass. | Run `fox check` on the link's target, or replace the link with the directory. |
-| `FOX-P0008` | `non_utf8_name` | error | Path name is not UTF-8 | A file or directory name inside a site, or named like a `.fox` file or `fox.site.json`, is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built. | Rename the file or directory with a UTF-8 name. |
+| `FOX-P0008` | `non_utf8_name` | error | Path name is not UTF-8 | A directory name anywhere in the project, or a file name inside a site or named like a `.fox` file or `fox.site.json`, is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built. | Rename the file or directory with a UTF-8 name. |
 | `FOX-P0009` | `template_not_compiled` | error | Template not compiled | The `.fox` file passed to `fox check` is referenced by its `fox.site.json`, but other errors reported with it (in the manifest's schema, records or data) stopped the check before the template was compiled. | Fix the errors reported with it, then run `fox check` on the template again. |
-| `FOX-P0010` | `unreadable_path_outside_sites` | warning | Path outside every site cannot be read | `fox check` could not read a file or directory that is outside every site it found and is not named like a `.fox` file or a `fox.site.json`. Any site under it was not checked. | Check the path's permissions if it holds a site, or run `fox check` on the site's directory. |
-| `FOX-P0011` | `non_utf8_name_outside_sites` | warning | Name outside every site is not UTF-8 | A file or directory name outside every site `fox check` found is not valid UTF-8. It is not named like a `.fox` file or a `fox.site.json`, so no site uses it; anything under a directory with that name was not checked. | Rename it with a UTF-8 name if a site should use it. |
+| `FOX-P0010` | `unreadable_path_outside_sites` | warning | (reserved) Path outside every site cannot be read | No longer emitted. It was a warning for an unreadable path outside every site found; such a path is a directory (or of unknown kind) that may hold a site, so it is now `FOX-P0003`, an error. | Check the path's permissions if it holds a site, or run `fox check` on the site's directory. |
+| `FOX-P0011` | `non_utf8_name_outside_sites` | warning | Name outside every site is not UTF-8 | A file name outside every site `fox check` found is not valid UTF-8. It is not named like a `.fox` file or a `fox.site.json`, so no site uses it. A directory with such a name is `FOX-P0008`, an error, because nothing under it was checked. | Rename it with a UTF-8 name if a site should use it. |
 <!-- fox:diagnostic-catalogue:end -->

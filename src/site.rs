@@ -1372,10 +1372,12 @@ impl Checker {
         let mut files = BTreeMap::new();
         let mut complete = true;
         for (id, module) in config.templates.iter().chain(&page.modules) {
+            // Every declared module has a path, read or not, so an import of
+            // an unreadable one still points at it (and its read error).
+            files.insert(id.clone(), module_path(module));
             match self.module(root, module) {
                 Some(source) => {
                     sources.insert(id.clone(), source);
-                    files.insert(id.clone(), module_path(module));
                 }
                 None => complete = false,
             }
@@ -1402,18 +1404,7 @@ impl Checker {
                 false
             }
         });
-        for (id, source) in &sources {
-            let (Some((path, _)), Some(targets)) = (files.get(id), engine.module_imports(source))
-            else {
-                continue;
-            };
-            let imported = self.out.imports.entry(path.clone()).or_default();
-            imported.extend(
-                targets
-                    .iter()
-                    .filter_map(|t| files.get(t).map(|f| f.0.clone())),
-            );
-        }
+        self.record_imports(engine, &sources, &files);
         let locate = |error: &crate::template::BundleDiagnostic| {
             let id = error.module.as_deref().unwrap_or_default();
             match files.get(id) {
@@ -1505,6 +1496,19 @@ impl Checker {
                 None => complete = false,
             }
         }
+        // A shared template's imports resolve to shared modules, or to the
+        // modules pages supply; record them even when no page uses it.
+        let mut declared = files.clone();
+        for (id, module) in config
+            .templates
+            .iter()
+            .chain(config.pages.iter().flat_map(|page| &page.modules))
+        {
+            declared
+                .entry(id.clone())
+                .or_insert_with(|| module_path(module));
+        }
+        self.record_imports(engine, &sources, &declared);
         let unreached: Vec<&String> = config
             .templates
             .keys()
@@ -1546,6 +1550,30 @@ impl Checker {
 }
 
 impl Checker {
+    /// Record, for each read module in `sources`, the paths of the modules
+    /// it imports, resolved through `files` (module id to declared path).
+    /// An import of a module that could not be read is recorded too, so a
+    /// single-file check keeps that module's read error.
+    fn record_imports(
+        &mut self,
+        engine: &crate::template::Engine,
+        sources: &BTreeMap<String, String>,
+        files: &BTreeMap<String, (String, bool)>,
+    ) {
+        for (id, source) in sources {
+            let (Some((path, _)), Some(targets)) = (files.get(id), engine.module_imports(source))
+            else {
+                continue;
+            };
+            let imported = self.out.imports.entry(path.clone()).or_default();
+            imported.extend(
+                targets
+                    .iter()
+                    .filter_map(|t| files.get(t).map(|f| f.0.clone())),
+            );
+        }
+    }
+
     /// Compile unreached shared template `id`: `None` if it compiles, else
     /// the error with the module set it was found in. A shared template may
     /// import a module that pages supply in their `modules`, so when the
@@ -1632,11 +1660,20 @@ fn module_path(module: &Module) -> (String, bool) {
     }
 }
 
+/// Stands for a key that comes from the data (a `map<…>` key or an unknown
+/// field) in a [`first_mismatch`] pointer, so the pointer never repeats it.
+const DATA_KEY: &str = "*";
+
 /// JSON Pointer to the first value in `value` that does not fit the
 /// engine-exported data schema `node`, or `None` if it fits. It follows the
 /// engine's order: unknown fields, then missing fields, then field values.
+///
+/// Diagnostics never contain render data, so only names from the schema
+/// (record fields) and array indexes appear as they are; a key taken from
+/// the data is written as [`DATA_KEY`].
 fn first_mismatch(root: &Value, node: &Value, value: &Value, at: String) -> Option<String> {
     let child = |key: &str| format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
+    let data_key = || format!("{at}/{DATA_KEY}");
     if let Some(name) = node
         .get("$ref")
         .and_then(Value::as_str)
@@ -1671,11 +1708,11 @@ fn first_mismatch(root: &Value, node: &Value, value: &Value, at: String) -> Opti
             let Some(properties) = node.get("properties").and_then(Value::as_object) else {
                 let inner = node.get("additionalProperties")?;
                 return map
-                    .iter()
-                    .find_map(|(k, v)| first_mismatch(root, inner, v, child(k)));
+                    .values()
+                    .find_map(|v| first_mismatch(root, inner, v, data_key()));
             };
-            if let Some(unknown) = map.keys().find(|k| !properties.contains_key(*k)) {
-                return Some(child(unknown));
+            if map.keys().any(|k| !properties.contains_key(k)) {
+                return Some(data_key());
             }
             let required = node.get("required").and_then(Value::as_array);
             if let Some(missing) = required
