@@ -2,13 +2,13 @@
 
 [Guide](index.md) | [Español](../es/islands.md)
 
-**Status:** design, proposed for owner review
-([#166](https://github.com/lnavarrocarter/fox-framework/issues/166), milestone H14).
-The owner chose the model on 2026-12-27: islands hydrated with the Fox engine
-compiled to WebAssembly. This page proposes how; **nothing here is
-implemented**. Syntax, codes and numbers below are proposals until the owner
-accepts them, and implementation starts after
-[#147](https://github.com/lnavarrocarter/fox-framework/issues/147).
+**Status:** accepted by the owner on 2026-12-27
+([#166](https://github.com/lnavarrocarter/fox-framework/issues/166), milestone H14,
+reviewed in [#167](https://github.com/lnavarrocarter/fox-framework/pull/167)),
+with the answers recorded in [Owner decisions](#owner-decisions).
+**Nothing here is implemented.** Stage I1 starts after
+[#147](https://github.com/lnavarrocarter/fox-framework/issues/147); each stage
+becomes its own issue. Diagnostic numbers are assigned when each code lands.
 
 ## Context
 
@@ -28,10 +28,10 @@ to `fox check`, `fox inspect` and `fox mcp`, with one obvious way to write it.
 
 | Option | How it works | Fit |
 | --- | --- | --- |
-| **A. Islands hydrated with WASM** | The page stays server HTML; regions marked as islands are rendered again by the Fox engine in WASM and updated after typed actions. | Chosen. One language and one engine on both sides; state, events and actions are declarations that tools can check. |
-| B. Full-page hydration | The whole document is owned by a client runtime. | Rejected: ships every page's plan and data, makes static content depend on JavaScript, and widens the surface for no gain on mostly static pages. |
-| C. Server fragments (htmx-style) | Attributes trigger requests whose HTML replaces parts of the page. | Rejected as the base model: every interaction is a network round trip, needs per-fragment routes, CSRF and error handling, and does not work for static sites. A later network stage may still return typed data to an island. |
-| D. Shipping JavaScript components | Authors write JS (or a framework) next to the templates. | Rejected: free-form JavaScript is what Fox keeps out; it cannot be type-checked against `.fox` records or described by `fox inspect`. |
+| **A. Islands hydrated with WASM** | The page stays server HTML; marked regions are rendered again by the Fox engine in WASM after typed actions. | Chosen: one language and engine on both sides; state, events and actions are checkable declarations. |
+| B. Full-page hydration | A client runtime owns the whole document. | Rejected: ships every plan and all data, and makes static content depend on JavaScript. |
+| C. Server fragments (htmx-style) | Attributes trigger requests whose HTML replaces parts of the page. | Rejected as the base: a round trip per interaction, per-fragment routes and CSRF, and no static sites. |
+| D. JavaScript components | Authors write JS next to the templates. | Rejected: free-form JavaScript cannot be checked against `.fox` records or described by `fox inspect`. |
 
 ## Decision
 
@@ -147,7 +147,7 @@ island module:
 | `fox:on-submit` | `form` | Prevents the native submit, runs the action |
 | `fox:on-input` | `input` (text-like types), `textarea` | Runs the action after any `fox:bind` update |
 | `fox:on-change` | `input`, `select`, `textarea` | Runs the action after any `fox:bind` update |
-| `fox:bind` | `input` of type text, search, email, url or tel, `textarea`, `select` (a `string` field); `input type="checkbox"` (a `boolean` field) | Writes the control's value to the field, then re-renders |
+| `fox:bind` | `input` of type text, search, email, url or tel, `textarea`, `select` (a `string` field); `input type="checkbox"` (a `boolean` field); `input type="number"` (a `number \| null` field: an empty or invalid entry is `null`) | Writes the control's value to the field, then re-renders |
 
 The value is an action name, optionally with arguments:
 `fox:on-click="remove(locals.i)"`. Arguments are ordinary expressions,
@@ -163,8 +163,15 @@ gets one engine-generated `data-fox-h="<n>"` attribute, a handler number in
 render order. So the output never contains an `on*` attribute or author
 text in an event context. The existing rejections are unchanged and two
 are added: a static `on*` attribute inside an island is an error (it would
-bypass the model and break the CSP below), and author-written `data-fox-*`
-attributes are reserved everywhere, so markup cannot forge an island root.
+bypass the model and break the CSP below), and some author-written
+`data-fox-*` attributes are reserved. Inside an island module, and the
+fragments it uses, every `data-fox-*` attribute is reserved. In other modules
+of a bundle that uses islands, only the engine's own names are reserved:
+`data-fox-island`, `data-fox-load`, `data-fox-island-state`, `data-fox-h` and
+`data-fox-state`. So markup cannot forge an island root. Everywhere else,
+author `data-fox-*` attributes stay allowed; an existing
+`<div data-fox-theme="dark">` is unaffected, and bundles without islands
+behave exactly as `fox-composition-0.1`.
 
 ## 3. Actions
 
@@ -214,8 +221,8 @@ Input::text: string;
 <span>$text</span>
 ```
 
-`index="i"` is a proposed addition to `fox:each`: a non-shadowing `number`
-local with the zero-based position.
+`index="i"` is a new attribute of `fox:each`, in every bundle and not only in
+islands: a non-shadowing `number` local with the zero-based position.
 
 **Semantics.** Every value in an action is evaluated against the state
 *before* the action (a snapshot), then all writes apply at once, then the
@@ -227,8 +234,8 @@ unchanged and the runtime reports the code. Actions cannot read the DOM, the
 event object, the clock, randomness or the network.
 
 **Deferred**, each to its own stage and design addendum: nested targets
-(`state.todos[i].done`), conditional steps (they need comparison operators
-the expression grammar does not have), network calls to typed `JsonApi`
+(`state.todos[i].done`), conditional steps (they need comparison operators;
+v1 has no conditional actions and no `==`/`!=`), network calls to typed `JsonApi`
 endpoints, timers, communication between islands, and pure helpers in WASM.
 Raw DOM access and user JavaScript are not planned.
 
@@ -243,7 +250,7 @@ to its root and writes one data block right after it:
   <button type="button" data-fox-h="0">Add one</button>
   <button type="button" data-fox-h="1">Reset</button>
 </div>
-<script type="application/json" data-fox-island-state="0">{"format":"fox-island-state-1","module":"islands/counter.fox","plan":"5f0c2e91a7d4b3e8","inputs":{"label":"Clicks","start":0}}</script>
+<script type="application/json" data-fox-island-state="0">{"format":"fox-island-state-1","module":"islands/counter.fox","plan":"5f0c2e91a7d4b3e8","load":"visible","inputs":{"label":"Clicks","start":0}}</script>
 ```
 
 - `format` is the versioned contract (`fox-island-state-1`). A JSON Schema for
@@ -253,11 +260,16 @@ to its root and writes one data block right after it:
 - `inputs` holds the resolved **external** Inputs and nothing else. Computed
   Inputs and state are recalculated on the client from them.
 - Instance numbers follow render order; the output is deterministic.
+- **Engine root attributes** are a fixed, named set: `data-fox-island` (the
+  instance number) and `data-fox-load` (copied from `load`, which the block
+  also carries). One shared engine function writes them, on the server and in
+  the runtime, so the runtime render of a root carries exactly the attributes
+  the server wrote. The loader adds only `data-fox-state`.
 - The serializer escapes `<`, `>`, `&`, U+2028 and U+2029 as `\u` escapes, so
   the block cannot close its element. It is the only `<script>` Fox emits,
   and it is inert data: author templates still cannot write `<script>`.
 
-**Limits** (proposed, enforced at render as `resource_limit` codes): 64 KiB
+**Limits** (enforced at render as `resource_limit` codes): 64 KiB
 per block, 64 islands and 256 KiB of blocks per page. At run time the same
 64 KiB bounds the island's props plus state, so appends cannot grow without
 limit.
@@ -265,7 +277,7 @@ limit.
 **Never serialized:** anything that is not an external Input of the island.
 Islands cannot read `data`, so request data, sessions, configuration or
 other users' records reach the page only if the call site passes them
-explicitly in `props`, where a reviewer sees them and `fox islands` lists
+explicitly in `props`, where a reviewer sees them and `fox inspect` lists
 them. Props are public, like the HTML around them: never pass secrets,
 tokens or session identifiers.
 
@@ -277,11 +289,26 @@ On its trigger, the loader:
 2. reads the block, checks `format`, checks that `plan` matches the loaded
    plan, and validates `inputs` against the props schema;
 3. computes the initial state and renders the island to an HTML string in
-   WASM;
+   WASM, with the same engine root attributes as the server;
 4. parses that string into a `<template>` and compares its root with the live
-   root using `Node.isEqualNode` (deep: names, attributes, children, text);
-5. if equal, attaches one delegated listener per event type the island uses
-   and sets `data-fox-state="ready"` on the root.
+   root using `Node.isEqualNode` (deep: names, attributes, children, text).
+   Both sides describe the server render: the HTML `value`, `checked` and
+   `selected` attributes keep what the server wrote, even after the user
+   types;
+5. **reads live control values**: for every control with `fox:bind`, in
+   document order, it reads the live `value`, `checked` or selected option
+   property and applies it to the state as that binding would. With
+   `load="interaction"` (or a slow load), text typed before hydration
+   becomes state, and is never lost or reset. A value that does not fit the
+   field follows the binding's rules (a number field gets `null`);
+6. if the state changed in step 5, renders again and morphs the root, which
+   leaves the typed values in place because properties are set only when
+   they differ;
+7. attaches one delegated listener per event type the island uses and sets
+   `data-fox-state="ready"` on the root.
+
+No `fox:on-*` action runs during these steps: only bindings read live
+values, and other events before hydration are not replayed.
 
 **Mismatch.** Any failed check leaves the server HTML untouched and inert. The
 root gets `data-fox-state="mismatch"` (or `"failed"` when the runtime could
@@ -297,14 +324,14 @@ bound control, its value (string or boolean) to the runtime. The runtime
 applies the action and returns the island's new HTML. The loader applies it
 with a **positional morph**: same node type and tag, patch attributes and
 recurse; otherwise replace the node. Text changes in place, and form
-`value`/`checked` properties are set only when they differ. Only the loader's
-`data-fox-state` attribute is left alone.
+`value`/`checked` properties are set only when they differ. The morph never
+adds, changes or removes the preserved root set: the engine root attributes
+`data-fox-island` and `data-fox-load`, and the loader's `data-fox-state`.
 
 Why this strategy:
 
 - Replacing the subtree is the smallest code, but `fox:bind` re-renders on
-  every keystroke. A replace would drop focus, caret and IME composition each
-  time, so the first useful island would not work.
+  every keystroke, and a replace would drop focus, caret and IME composition.
 - A keyed virtual DOM in WASM would need DOM bindings (`web-sys`), one FFI
   call per node, and more code in the size-critical binary.
 - The morph runs in the fixed loader, estimated under 1.5 KB gzip, and WASM
@@ -323,6 +350,13 @@ implicit prefix):
 | `islands.js` | The reviewed loader plus the `wasm-bindgen` glue, produced with the version pinned in `Cargo.lock` | Per Fox version |
 | `islands.wasm` | Evaluator, renderer, plan validator and action interpreter; no compiler, no HTML parser | Per Fox version |
 | `islands-plans.json` | `fox-island-plan-1`: the precompiled plans of every island module of the site or app, and the fragments they use | Per build |
+
+`islands.js` and `islands.wasm` are built in release CI and embedded in the
+`fox` binary; they are not committed. `fox site build` and an `App` copy them
+from the binary, so neither needs a WASM toolchain. Every published file also
+gets precompressed `.br` and `.gz` copies produced at build time, and Fox
+serves the one the request's `Accept-Encoding` allows, with
+`Content-Encoding` and `Vary: Accept-Encoding`.
 
 `<fox:islands>` emits
 `<script type="module" src="<base>islands.js?plans=<hash>"></script>`. The
@@ -347,17 +381,18 @@ rendering many times.
 - `interaction`: the first `pointerover`, `focusin` or `touchstart` on the
   root.
 
-Nothing loads before the first trigger. An event that happens before
-hydration finishes behaves as without JavaScript: it is not replayed.
+Nothing loads before the first trigger. In v1 an event that happens before
+hydration finishes is not replayed: it behaves as without JavaScript. Values
+typed into bound controls are the exception: hydration reads them (section 5).
 
-**Size budget** (proposed, gated in CI from stage I3): `islands.wasm` at most
-**120 KB gzip -9** and 400 KB uncompressed, and `islands.js` at most **8 KB
-gzip -9**. Fox's static serving does not compress, so the uncompressed number
-is also a real transfer size. This is an estimate, not a measurement. The
-measured demo is 359 KB gzip at its smallest. The HTML parser and URL
-validation, which the islands runtime leaves out together with the compiler,
-measured up to 123 KB and 78 KB gzip on their own (measurements below). Stage I2 measures the real runtime, and the owner
-confirms or lowers the budget before I3.
+**Size budget.** There is no fixed number yet. Stage I3 starts by measuring a
+real runtime-only build (no compiler, no `html5ever`, no `url`); the budget is
+then fixed from that measurement and enforced as a CI gate on the `.wasm` and
+the loader, raw and compressed. *Estimate, not a measurement:* about
+**160 KB gzip** for `islands.wasm`. It is the measured size-optimized demo
+(359 KB gzip) minus the standalone `html5ever` tokenizer (123 KB) and `url`
+(78 KB); those standalone builds are upper bounds, so the estimate is rough
+(measurements below).
 
 ## 7. Security
 
@@ -372,8 +407,9 @@ required**. Measured in Chromium 159: with `script-src 'self'` alone,
 `WebAssembly.compile` and `compileStreaming` fail with `CompileError` and a
 `script-src` violation for `wasm-eval`. Adding `'wasm-unsafe-eval'` makes
 both succeed. The generated glue contains no `eval` or `new Function`. Fox
-does not set a CSP header today; the guide documents the policy and the
-examples set it.
+does not set a CSP header today. Stage I4 adds an opt-in CSP header helper
+that sends this policy (the application turns it on explicitly), and
+`fox site preview` uses it for sites with islands.
 
 **No untrusted `innerHTML`.** The only HTML string the loader parses is the
 runtime's output: the engine's escaped render of a checked plan. It goes into
@@ -396,9 +432,9 @@ user input, never authority:
   does not make the client trusted.
 - Injected values still pass through the encoder, so a server bug that puts
   user text in props cannot become markup.
-- The loader reads only `data-fox-*` attributes, which author markup cannot
-  write, and no global or named DOM properties, so dynamic `id` values cannot
-  clobber it.
+- The loader reads only the engine's reserved `data-fox-*` attributes, which
+  author markup in a bundle with islands cannot write, and no global or named
+  DOM properties, so dynamic `id` values cannot clobber it.
 - When a network stage exists, the server must validate anything an island
   sends as untrusted request data (typed validation, 422), with CSRF
   protection, as for any form.
@@ -420,9 +456,9 @@ The page must stay correct as plain server HTML:
 
 ## 9. Tooling
 
-**Diagnostics.** Proposed kinds. Numbers are assigned in table order when
-each code lands (after `FOX-T0098`, `FOX-K0023` and `FOX-C0037` today), with
-catalogue entries and tests as usual:
+**Diagnostics.** Accepted kinds. Numbers are assigned in table order when
+each code lands (after `FOX-T0098`, `FOX-K0023` and `FOX-C0037` today, and
+from `FOX-R0001` in the new area), with catalogue entries and tests as usual:
 
 | Kind | Area | Meaning |
 | --- | --- | --- |
@@ -440,7 +476,7 @@ catalogue entries and tests as usual:
 | `invalid_bind_target` | T | `fox:bind` on a wrong element, a non-state path or a wrong field type, or with its own `value`/`checked` |
 | `island_directive_outside_island` | T | `fox:on-*` or `fox:bind` in a module that is not an island |
 | `static_event_handler_in_island` | T | A static `on*` attribute inside an island |
-| `reserved_fox_attribute` | T | Author markup writes a `data-fox-*` attribute |
+| `reserved_fox_attribute` | T | An island module writes a `data-fox-*` attribute, or another module of a bundle with islands writes one of the engine's names |
 | `island_data_reference` | T | An island module, or a fragment it uses, reads `data` |
 | `island_helper_call` | T | An island calls a helper |
 | `island_dynamic_url` | T | An island interpolates `href` or `src` |
@@ -450,17 +486,23 @@ catalogue entries and tests as usual:
 | `island_root` | T | The island markup is not exactly one element |
 | `island_runtime_missing` | T | A page can render islands, but its document has no `<fox:islands>`, or has it twice or outside `body` |
 | `resource_limit.island_state_bytes`, `resource_limit.islands`, `resource_limit.island_plans` | T | Block, per-page or plans-file limit exceeded |
-| `island_plan_mismatch` | T, runtime | The block's `plan` is not the loaded plan |
-| `island_state_invalid` | T, runtime | The block is malformed or its props fail their schema |
-| `island_hydration_mismatch` | T, runtime | The WASM render differs from the server DOM |
-| `island_runtime_failed` | T, runtime | The runtime or plans could not load or validate |
-| `island_action_failed` | T, runtime | An action failed; the state is unchanged |
+| `island_plan_mismatch` | R | The block's `plan` is not the loaded plan |
+| `island_state_invalid` | R | The block is malformed or its props fail their schema |
+| `island_hydration_mismatch` | R | The WASM render differs from the server DOM |
+| `island_runtime_failed` | R | The runtime or plans could not load or validate |
+| `island_action_failed` | R | An action failed; the state is unchanged |
 | `invalid_islands_config` | K | The `islands` block of `fox.site.json` is invalid |
 | `islands_without_config` | K | Pages render islands but the manifest has no `islands` block |
+| `inline_handler_with_islands` | T, warning | `fox check`: a page that renders islands also has a static `on*` attribute, which the CSP blocks |
+| `javascript_url_with_islands` | T, warning | `fox check`: a page that renders islands also has a static `javascript:` URL, which the CSP blocks |
 | `invalid islands base path` | C | The host's island base path is not an absolute, normalized URL path |
+| `invalid content security policy` | C | The opt-in CSP helper was given an invalid or unsafe directive |
 
-Runtime codes appear in the console with the same code and hint, and in the
-browser tests. Collisions between the island files and pages or assets use
+`FOX-R` is a new area for errors raised in the browser by the loader and the
+runtime. The catalogue (`src/diagnostics/catalogue.rs`), the
+`diagnostic-codes.tsv` lock and the area table in [Diagnostics](diagnostics.md)
+gain it when stages I2 and I3 land. Runtime codes appear in the console with
+the same code and hint, and in the browser tests. Collisions between the island files and pages or assets use
 the existing route-collision code.
 
 **`fox inspect`.** An additive, optional `islands` field in
@@ -471,13 +513,16 @@ serialized), state schema, actions (name, parameters, fields written) and
 event bindings (element, event, action). It holds structure only, never
 values.
 
-**`fox check` and `fox mcp`.** `fox_check` reports the new codes unchanged. A
-new read-only command, `fox islands [path] --json`, and a matching MCP tool,
-`fox_islands` (read-only, idempotent, closed world, confined to the root),
-compile the island modules of a `fox.site.json` or a `.fox` file without
-building or running anything, and return the same per-module contract as
-`fox inspect`. An agent then learns what an island serializes, which state
-it owns and which events change what, before reading its markup.
+**`fox check` and `fox mcp`.** `fox_check` reports the new codes unchanged,
+warnings included. There is no separate islands command or tool: islands are
+part of `fox inspect`, so there is one way. The MCP tool `fox_inspect`
+already returns the whole description, whose output schema leaves additive
+fields open, so it covers the `islands` field without a new tool. For a
+static site, stage I4 lets `fox inspect` (and `fox_inspect`) take a
+`fox.site.json` path and describe that site's islands by compiling its
+modules, without building or running any Rust code. Either way, an agent
+learns what an island serializes, which state it owns and which events
+change what, before reading its markup.
 
 **Scaffolds.** `fox site new` stays JavaScript-free by default.
 `fox site new <dir> --with-island` adds `islands/counter.fox`, `<fox:islands>`
@@ -499,18 +544,18 @@ renderer serves them (stage I4), and the #147 generators may add
 - **Headless browser**: a `scripts/test_islands.mjs` on the existing Chromium
   helper (`scripts/wasm_browser.mjs`), served with the CSP above. It checks
   hydration, every event and operation, focus and caret kept while typing in
-  a bound input, each load mode, a tampered DOM giving
+  a bound input, text typed before hydration kept as state, each load mode, a tampered DOM giving
   `island_hydration_mismatch`, a stale block giving `island_plan_mismatch`,
   and zero `securitypolicyviolation` events. Once the website has an island,
   `verify_website.py --browser` keeps its no-JavaScript comparison and adds a
   JavaScript-enabled pass that waits for `data-fox-state="ready"`.
 - **Size**: `scripts/islands.py size` builds the runtime with a size profile
-  (`opt-level = "z"`, LTO, one codegen unit, `panic = "abort"`) and fails CI
-  above the budget, printing raw and gzip sizes.
+  (`opt-level = "z"`, LTO, one codegen unit, `panic = "abort"`) and prints
+  raw, gzip and brotli sizes. Once I3 fixes the budget it fails CI above it.
 
 ## 11. Implementation plan
 
-Each stage is one PR, after #147 and owner approval of this ADR:
+Each stage is one PR, after #147:
 
 1. **I1: grammar, checks and server output** (native only). `Island::`,
    `State::`, `Action::`, `fox:island`, `fox:on-*`, `fox:bind`,
@@ -519,18 +564,24 @@ Each stage is one PR, after #147 and owner approval of this ADR:
    Exit: every compile-time and render code has a catalogue entry and a test;
    existing fixtures and outputs are unchanged.
 2. **I2: plan format and native runtime.** A `fox-island-plan-1` JSON Schema
-   in `docs/contracts/`, a runtime crate that hydrates and dispatches natively,
-   and a first measurement of its WASM size. Exit: native parity for every
-   fixture and action sequence; malformed plans rejected; the measured size is
-   reported to the owner.
-3. **I3: WASM, loader and browser proof.** `islands.js`, `islands.wasm`, the
-   positional morph, the three load modes and `scripts/test_islands.mjs`
-   under the strict CSP; the size gate in CI. Exit: the browser test passes
-   with zero CSP violations and the sizes are within budget.
+   in `docs/contracts/`, and a runtime crate that hydrates and dispatches
+   natively; the `FOX-R` area enters the catalogue and the TSV lock. Exit:
+   native parity for every fixture and action sequence; malformed plans
+   rejected with `FOX-R` codes.
+3. **I3: WASM, loader and browser proof.** It starts by measuring a real
+   runtime-only build and fixing the size budget from it. Then `islands.js`,
+   `islands.wasm`, the positional morph, the three load modes,
+   `scripts/test_islands.mjs` under the strict CSP, the browser-side `FOX-R`
+   codes and the size gate in CI. Exit: the browser test passes with zero CSP
+   violations, including text typed into a bound input of a
+   `load="interaction"` island before hydration, which must survive as state
+   and in the field; the CI gate enforces the fixed budget.
 4. **I4: delivery and inspection.** The `islands` block in `fox.site.json`,
-   publication and preview, `application/wasm`, serving from an `App`, the
-   `islands` field in the app description and its schema, `fox islands` and
-   `fox_islands`. Exit: end-to-end site build and preview tests; the golden
+   publication and preview, `application/wasm`, precompressed `.br`/`.gz`
+   files, the runtime embedded in `fox` from release CI, serving from an
+   `App`, the opt-in CSP helper, the `fox check` warnings, and the `islands`
+   field in the app description (and in `fox inspect` of a `fox.site.json`)
+   with its schema. Exit: end-to-end site build and preview tests; the golden
    description validates against the schema.
 5. **I5: scaffold, website and guide.** `fox site new --with-island`, the
    scaffold `AGENTS.md`, an island on the Fox website checked by
@@ -539,7 +590,7 @@ Each stage is one PR, after #147 and owner approval of this ADR:
    lists the guide as experimental.
 
 Later, each with its own design addendum: keyed lists and nested targets;
-conditional steps; network actions to typed endpoints; timers;
+conditional actions with comparison operators (`==`/`!=`); network actions to typed endpoints; timers;
 cross-island communication; pure helpers and dynamic URLs in WASM.
 
 ## Measurements
@@ -558,36 +609,33 @@ Chromium 159. These are single local runs, not transfer or device benchmarks.
 
 `wasm-opt` was not available, so its effect is not measured. Each standalone
 build includes its own copy of the standard library, so the component rows
-are upper bounds of their share. The demo was 1,371,373 bytes when
-[wasm.md](wasm.md) recorded it; the engine has grown since.
+are upper bounds of their share.
 
 ## Consequences
 
-- Interactivity is limited to what the four operations and the closed event
-  set express. That is the point: every behaviour is visible in the header
-  and listed by tools. Anything else waits for a reviewed stage.
+- Interactivity is limited to the four operations and the closed event set,
+  so every behaviour is visible in the header and listed by tools.
 - Pages with islands need `wasm-unsafe-eval` in their CSP and a browser with
   WebAssembly. Without them they degrade to server HTML.
-- Fox owns a small amount of hand-written JavaScript (the loader). It is
-  fixed per Fox version and reviewed with the engine, not authored by
-  applications.
+- Fox owns one small hand-written loader, fixed per Fox version; applications
+  write no JavaScript.
 
-## Open questions for the owner
+## Owner decisions
 
-1. Is the budget right: 120 KB gzip and 400 KB uncompressed for
-   `islands.wasm`, 8 KB gzip for `islands.js`?
-2. Should prebuilt runtime files be embedded in the `fox` binary, so that
-   `fox site build` needs no WASM toolchain? If so, are they committed or
-   built in release CI?
-3. Events before hydration are not replayed. Should the first click be
-   replayed instead?
-4. Should runtime codes stay in `FOX-T` or get their own area (`FOX-R`)?
-5. Is `fox islands` a separate command, or part of a future `fox site inspect`?
-6. Should Fox offer an opt-in CSP header, and should `fox check` warn about
-   static `on*` attributes or `javascript:` URLs on pages that use islands?
-7. Conditional steps need `==`/`!=` or a guard operation. Add them in the
-   expression grammar, or wait?
-8. `input type="number"`: bind to `number | null`, or leave it out?
-9. Fox's static serving does not compress. Should it serve precompressed
-   `.br`/`.gz` files from the manifest?
-10. Should `fox:each index` be available outside islands too?
+The owner's answers of 2026-12-27, applied in the sections above:
+
+1. **Size budget:** none fixed yet; the proposed 120 KB was optimistic (about
+   160 KB gzip is estimated). I3 measures a runtime-only build, fixes the
+   budget from it and enforces it in CI.
+2. **Prebuilt runtime:** embedded in `fox`, built in release CI, not committed.
+3. **Events before hydration:** not replayed in v1.
+4. **Diagnostic area:** a new `FOX-R` area for browser and runtime errors,
+   added to the catalogue and the TSV lock in I2 and I3.
+5. **Inspection:** no `fox islands` command or `fox_islands` tool; islands are
+   part of `fox inspect` and `fox_inspect`.
+6. **CSP:** an opt-in CSP header helper, and `fox check` warnings for inline
+   handlers or `javascript:` URLs on pages with islands.
+7. **Conditional actions:** none in v1, and no `==`/`!=`; a later stage.
+8. **Number inputs:** `input type="number"` binds to `number | null`.
+9. **Compression:** precompressed `.br` and `.gz`, produced at build time.
+10. **`fox:each index`:** available everywhere, not only in islands.

@@ -65,7 +65,7 @@ Use it before the historical design references below.
 - [Roadmap and GitHub milestones](roadmap.md)
 - [ADR: adapter crate layout (H8–H12)](adapters.md)
 - [ADR (accepted, phase 1 implemented): plugin system](plugins.md)
-- [ADR (design, proposed for H14): interactive islands hydrated with WASM](islands.md)
+- [ADR (accepted, not implemented): interactive islands hydrated with WASM](islands.md)
 
 ## Reading status
 

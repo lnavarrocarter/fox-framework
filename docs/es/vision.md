@@ -104,9 +104,9 @@ sigue la misma regla: los plugins son explícitos, ordenados e inspeccionables.
 Fox no promete un framework de frontend, aislamiento de plugins,
 compatibilidad con `.fox` históricos ni estar listo para producción. La
 interactividad en el navegador está diseñada, no entregada: las
-[islas](islands.md) hidratadas con el motor Fox en WASM se proponen para H14
-([#166](https://github.com/lnavarrocarter/fox-framework/issues/166)) y esperan
-la revisión del propietario. Hasta que lleguen, las páginas de Fox no tienen
+[islas](islands.md) hidratadas con el motor Fox en WASM se aceptaron para H14
+([#166](https://github.com/lnavarrocarter/fox-framework/issues/166)) y todavía
+no están implementadas. Hasta que lleguen, las páginas de Fox no tienen
 hidratación ni estado en el cliente. La beta no está publicada en crates.io. Las afirmaciones
 sobre velocidad, seguridad o productividad de los modelos necesitan antes
 evidencia medida (#148); hasta entonces son objetivos, no resultados.

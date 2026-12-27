@@ -99,9 +99,9 @@ ordered and inspectable.
 Fox does not promise a frontend framework, plugin sandboxing, historical
 `.fox` compatibility or production readiness. Browser interactivity is
 designed, not delivered: [islands](islands.md) hydrated with the Fox engine
-in WASM are proposed for H14
-([#166](https://github.com/lnavarrocarter/fox-framework/issues/166)) and await
-owner review. Until they ship, Fox pages have no hydration or client-side
+in WASM were accepted for H14
+([#166](https://github.com/lnavarrocarter/fox-framework/issues/166)) and are
+not implemented yet. Until they ship, Fox pages have no hydration or client-side
 state. The beta
 is not published on crates.io. Claims about speed, safety or model
 productivity need measured evidence first (#148); until then they are goals,

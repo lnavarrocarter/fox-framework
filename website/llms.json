@@ -47,7 +47,7 @@
         {"guide": "composition.md", "status": "experimental", "description": "Compiling a registry of `.fox` modules that share one engine"},
         {"guide": "sites.md", "status": "available", "description": "Static sites compiled by Fox: `fox site new`, `build` and `preview`"},
         {"guide": "wasm.md", "status": "experimental", "description": "The engine in a browser Worker through WebAssembly, and its mobile limits"},
-        {"guide": "islands.md", "status": "design", "description": "ADR, proposed for H14: interactive islands hydrated with the Fox engine in WASM; not implemented"}
+        {"guide": "islands.md", "status": "design", "description": "ADR: the accepted design for interactive islands hydrated with the Fox engine in WASM (H14); not implemented"}
       ]
     },
     {
