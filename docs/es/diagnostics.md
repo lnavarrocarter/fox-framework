@@ -154,7 +154,11 @@ Qué comprueba hoy:
   directorio enlazado dentro del proyecto se recorre una vez, en su ruta real
   (la build abre el directorio de un manifiesto a través de enlaces), así que
   los bucles terminan; los enlaces a `node_modules`, `target` o un directorio
-  oculto se omiten como esos directorios. Dentro de un sitio la build abre
+  oculto se omiten en silencio como esos directorios
+  (`public -> node_modules/pkg/dist` aprueba), salvo un enlace a directorio
+  que apunta directamente a un directorio con un `fox.site.json`, cuyo sitio
+  quedaría sin comprobar (`FOX-P0007`). Un enlace a archivo en uno de ellos
+  es un aviso (`FOX-P0006`). Dentro de un sitio la build abre
   los archivos sin seguir enlaces, así que una plantilla o un archivo de
   datos enlazado es un error en ambos. Errores: un `fox.site.json` que es un
   enlace (`FOX-P0005`; la build lo rechaza), un enlace a directorio que sale
@@ -400,7 +404,7 @@ sustituye.
 | `FOX-P0004` | `walk_limit` | error | Project too large to check completely | `fox check` stops after 10,000 entries or 32 directory levels; files beyond that were not checked, so the run is an error, never a pass. | Run `fox check` on a subdirectory. |
 | `FOX-P0005` | `manifest_link_not_followed` | error | Linked site manifest not checked | A `fox.site.json` in the project is a symbolic link. `fox site build` opens manifests without following links and refuses it, so `fox check` does not check it through the link either. | Replace the link with the manifest file, or run `fox check` on the directory that holds the real manifest. |
 | `FOX-P0006` | `link_not_followed` | warning | Linked file not followed | A symbolic link to a file in the project is broken, points outside the project directory, or points into a directory `fox check` skips (hidden, `target`, `node_modules`), so `fox check` did not follow it. | Point the link inside the project, remove it, or run `fox check` on its target. |
-| `FOX-P0007` | `directory_link_not_followed` | error | Linked directory not checked | A symbolic link to a directory points outside the project directory or into a directory `fox check` skips (hidden, `target`, `node_modules`), so nothing behind it was checked; an unchecked directory is an error, never a pass. | Run `fox check` on the link's target, or replace the link with the directory. |
+| `FOX-P0007` | `directory_link_not_followed` | error | Linked directory not checked | A symbolic link to a directory points outside the project directory, or into a directory `fox check` skips (hidden, `target`, `node_modules`) and straight at a directory holding a `fox.site.json`, so nothing behind it was checked; an unchecked directory is an error, never a pass. Any other link into a skipped directory is skipped silently, like the directory itself. | Run `fox check` on the link's target, or replace the link with the directory. |
 | `FOX-P0008` | `non_utf8_name` | error | Path name is not UTF-8 | A directory name anywhere in the project, or a file name inside a site or named like a `.fox` file or `fox.site.json`, is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built. | Rename the file or directory with a UTF-8 name. |
 | `FOX-P0009` | `template_not_compiled` | error | Template not compiled | The `.fox` file passed to `fox check` is referenced by its `fox.site.json`, but other errors reported with it (in the manifest's schema, records or data) stopped the check before the template was compiled. | Fix the errors reported with it, then run `fox check` on the template again. |
 | `FOX-P0010` | `unreadable_path_outside_sites` | warning | (reserved) Path outside every site cannot be read | No longer emitted. It was a warning for an unreadable path outside every site found; such a path is a directory (or of unknown kind) that may hold a site, so it is now `FOX-P0003`, an error. | Check the path's permissions if it holds a site, or run `fox check` on the site's directory. |

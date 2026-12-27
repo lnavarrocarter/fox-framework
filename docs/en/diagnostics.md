@@ -147,8 +147,11 @@ What it checks today:
 - Links are followed exactly as `fox site build` follows them. A linked
   directory inside the project is walked once, at its real path (the build
   opens a manifest's directory through links), so link loops end; links into
-  `node_modules`, `target` or a hidden directory are skipped like those
-  directories. Inside a site the build opens files without following links,
+  `node_modules`, `target` or a hidden directory are skipped silently like
+  those directories (`public -> node_modules/pkg/dist` passes), except a
+  directory link straight to a directory holding a `fox.site.json`, whose
+  site would go unchecked (`FOX-P0007`). A file link into one is a warning
+  (`FOX-P0006`). Inside a site the build opens files without following links,
   so a linked template or data file is an error in both. Errors: a
   `fox.site.json` that is a link (`FOX-P0005`; the build refuses it), a
   directory link that leaves the project (`FOX-P0007`) and a walk cut short
@@ -386,7 +389,7 @@ checker's identifier the code replaces.
 | `FOX-P0004` | `walk_limit` | error | Project too large to check completely | `fox check` stops after 10,000 entries or 32 directory levels; files beyond that were not checked, so the run is an error, never a pass. | Run `fox check` on a subdirectory. |
 | `FOX-P0005` | `manifest_link_not_followed` | error | Linked site manifest not checked | A `fox.site.json` in the project is a symbolic link. `fox site build` opens manifests without following links and refuses it, so `fox check` does not check it through the link either. | Replace the link with the manifest file, or run `fox check` on the directory that holds the real manifest. |
 | `FOX-P0006` | `link_not_followed` | warning | Linked file not followed | A symbolic link to a file in the project is broken, points outside the project directory, or points into a directory `fox check` skips (hidden, `target`, `node_modules`), so `fox check` did not follow it. | Point the link inside the project, remove it, or run `fox check` on its target. |
-| `FOX-P0007` | `directory_link_not_followed` | error | Linked directory not checked | A symbolic link to a directory points outside the project directory or into a directory `fox check` skips (hidden, `target`, `node_modules`), so nothing behind it was checked; an unchecked directory is an error, never a pass. | Run `fox check` on the link's target, or replace the link with the directory. |
+| `FOX-P0007` | `directory_link_not_followed` | error | Linked directory not checked | A symbolic link to a directory points outside the project directory, or into a directory `fox check` skips (hidden, `target`, `node_modules`) and straight at a directory holding a `fox.site.json`, so nothing behind it was checked; an unchecked directory is an error, never a pass. Any other link into a skipped directory is skipped silently, like the directory itself. | Run `fox check` on the link's target, or replace the link with the directory. |
 | `FOX-P0008` | `non_utf8_name` | error | Path name is not UTF-8 | A directory name anywhere in the project, or a file name inside a site or named like a `.fox` file or `fox.site.json`, is not valid UTF-8. Manifests name files in UTF-8, so nothing under that name can be checked or built. | Rename the file or directory with a UTF-8 name. |
 | `FOX-P0009` | `template_not_compiled` | error | Template not compiled | The `.fox` file passed to `fox check` is referenced by its `fox.site.json`, but other errors reported with it (in the manifest's schema, records or data) stopped the check before the template was compiled. | Fix the errors reported with it, then run `fox check` on the template again. |
 | `FOX-P0010` | `unreadable_path_outside_sites` | warning | (reserved) Path outside every site cannot be read | No longer emitted. It was a warning for an unreadable path outside every site found; such a path is a directory (or of unknown kind) that may hold a site, so it is now `FOX-P0003`, an error. | Check the path's permissions if it holds a site, or run `fox check` on the site's directory. |

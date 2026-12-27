@@ -245,17 +245,23 @@ impl Project {
         match inside {
             // The walk's skip rules apply to where a link leads: a link into
             // `node_modules`, `target` or a hidden directory is not followed.
+            // A directory link is then skipped silently, as the directory
+            // itself is (`public -> node_modules/pkg/dist`), unless it leads
+            // straight to a site: that `fox.site.json` would go unchecked.
             Some((rest, metadata))
                 if rest
                     .components()
                     .any(|part| part.as_os_str().to_str().is_none_or(skipped)) =>
             {
+                let site = metadata.is_dir()
+                    && target
+                        .as_ref()
+                        .is_ok_and(|target| target.join(MANIFEST).exists());
+                if metadata.is_dir() && !site {
+                    return;
+                }
                 let shown = display(relative);
-                let code = if metadata.is_dir() {
-                    "FOX-P0007"
-                } else {
-                    "FOX-P0006"
-                };
+                let code = if site { "FOX-P0007" } else { "FOX-P0006" };
                 self.diagnostics.push(
                     Diagnostic::new(
                         code,

@@ -1401,8 +1401,9 @@ fn total_byte_limits_are_enforced() {
 }
 
 /// The walk's skip rules apply to link targets: links into `node_modules`,
-/// `target` or a hidden directory are not followed, so nothing behind them
-/// is walked or reported.
+/// `target` or a hidden directory are not followed. A directory link is
+/// skipped silently, as the directory itself is, unless it leads straight to
+/// a site, which would then go unchecked (an error).
 #[cfg(unix)]
 #[test]
 fn links_into_skipped_directories_are_not_followed() {
@@ -1426,10 +1427,9 @@ fn links_into_skipped_directories_are_not_followed() {
     )
     .unwrap();
     let report = check_project(root).unwrap();
-    // Nothing behind the links is walked; the linked manifest itself is an
-    // error because `fox site build` refuses it.
-    // Each link into a skipped directory is reported: a directory link is an
-    // error, as nothing behind it is checked.
+    // Nothing behind the links is walked. Each directory link leads straight
+    // to a `fox.site.json` that would go unchecked: an error. The linked
+    // manifest is an error because `fox site build` refuses it.
     let found: Vec<_> = report
         .diagnostics
         .iter()
@@ -1447,6 +1447,27 @@ fn links_into_skipped_directories_are_not_followed() {
     );
     let project = fox_framework::diagnostics::Project::discover(root).unwrap();
     assert!(project.manifests().is_empty() && project.templates().is_empty());
+}
+
+/// A directory link to build output or a package's files inside a skipped
+/// directory (`public -> node_modules/pkg/dist`, `out -> target/site`)
+/// is skipped silently, as the directory itself is: a clean site stays clean.
+#[cfg(unix)]
+#[test]
+fn links_to_build_output_in_skipped_directories_pass() {
+    use std::os::unix::fs::symlink;
+    let temp = Temp::new();
+    clean_site(&temp, "site");
+    temp.write("node_modules/pkg/dist/app.js", "")
+        .write("node_modules/pkg/dist/part.fox", "<p>x</p>")
+        .write("target/site/index.html", "");
+    let without = check_project(&temp.0).unwrap();
+    assert!(without.diagnostics.is_empty(), "{:?}", without.diagnostics);
+    symlink("node_modules/pkg/dist", temp.0.join("public")).unwrap();
+    symlink("target/site", temp.0.join("out")).unwrap();
+    let report = check_project(&temp.0).unwrap();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert!(!report.has_errors());
 }
 
 /// A `.fox` path is checked through the nearest enclosing manifest that

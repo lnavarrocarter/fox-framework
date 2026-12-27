@@ -1653,7 +1653,7 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Error,
         [
             "Linked directory not checked",
-            "A symbolic link to a directory points outside the project directory or into a directory `fox check` skips (hidden, `target`, `node_modules`), so nothing behind it was checked; an unchecked directory is an error, never a pass.",
+            "A symbolic link to a directory points outside the project directory, or into a directory `fox check` skips (hidden, `target`, `node_modules`) and straight at a directory holding a `fox.site.json`, so nothing behind it was checked; an unchecked directory is an error, never a pass. Any other link into a skipped directory is skipped silently, like the directory itself.",
             "Run `fox check` on the link's target, or replace the link with the directory.",
         ],
     ),

@@ -27,7 +27,7 @@
   total byte limits wait for a clean manifest (`FOX-K0023` note). Templates a manifest
   names but no page imports are compiled too. Symbolic links inside the
   project are followed (loops end); broken or outside links are reported
-  (`FOX-P0005` error for a manifest, `FOX-P0006` warning otherwise). Template spans are sharper: duplicate inputs point at the
+  (`FOX-P0005` error for a manifest, `FOX-P0006` warning otherwise). A directory link into `node_modules`, `target` or a hidden directory is skipped like that directory, unless it leads straight to a `fox.site.json` (`FOX-P0007` error). Template spans are sharper: duplicate inputs point at the
   name, non-literal defaults at the expression, and HTML rejections such as
   `unsupported_html_element` at the line and column where the offending tag
   starts (LF, CRLF and lone CR all count as line breaks) instead of the
