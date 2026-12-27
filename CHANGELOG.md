@@ -35,7 +35,10 @@
   error anywhere in the project (`FOX-P0003`, `FOX-P0008`); only a
   non-UTF-8 file name outside every site is a warning (`FOX-P0011`).
   Data-mismatch pointers write keys taken from the data as `*`, so no page
-  data reaches a diagnostic.
+  data reaches a diagnostic, and name the field the engine's validation
+  stops at. A directory inside a site without its own manifest
+  (`fox check site/pages`) is checked through the manifest above it, as a
+  single `.fox` path is.
   Guide: `docs/en/diagnostics.md`.
 - New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
   phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,

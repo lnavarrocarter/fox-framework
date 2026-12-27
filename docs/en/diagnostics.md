@@ -143,7 +143,10 @@ What it checks today:
   `fox site build`. It reports the manifest's whole report except
   diagnostics about templates the file does not import (directly or
   through other modules). If manifest errors stop the check before the
-  file is compiled, the file is an error (`FOX-P0009`).
+  file is compiled, the file is an error (`FOX-P0009`). A directory with
+  templates but no `fox.site.json` inside, such as `site/pages`, is checked
+  the same way through the manifests above it, so `fox check site/pages`
+  and `fox check site/pages/card.fox` report the same errors.
 - Links are followed exactly as `fox site build` follows them. A linked
   directory inside the project is walked once, at its real path (the build
   opens a manifest's directory through links), so link loops end; links into

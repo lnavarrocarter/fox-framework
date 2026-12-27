@@ -1666,7 +1666,8 @@ const DATA_KEY: &str = "*";
 
 /// JSON Pointer to the first value in `value` that does not fit the
 /// engine-exported data schema `node`, or `None` if it fits. It follows the
-/// engine's order: unknown fields, then missing fields, then field values.
+/// engine's order (`schema::validate`): unknown fields first, then each
+/// field in name order, missing or with a wrong value.
 ///
 /// Diagnostics never contain render data, so only names from the schema
 /// (record fields) and array indexes appear as they are; a key taken from
@@ -1714,18 +1715,22 @@ fn first_mismatch(root: &Value, node: &Value, value: &Value, at: String) -> Opti
             if map.keys().any(|k| !properties.contains_key(k)) {
                 return Some(data_key());
             }
-            let required = node.get("required").and_then(Value::as_array);
-            if let Some(missing) = required
+            let required: BTreeSet<&str> = node
+                .get("required")
+                .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .find(|name| !map.contains_key(*name))
-            {
-                return Some(child(missing));
-            }
-            return map
-                .iter()
-                .find_map(|(k, v)| first_mismatch(root, &properties[k], v, child(k)));
+                .collect();
+            // Fields in name order, stopping at the first missing or wrong
+            // one, as the engine validates a record.
+            let mut fields: Vec<&String> = properties.keys().collect();
+            fields.sort();
+            return fields.into_iter().find_map(|name| match map.get(name) {
+                Some(v) => first_mismatch(root, &properties[name], v, child(name)),
+                None if required.contains(name.as_str()) => Some(child(name)),
+                None => None,
+            });
         }
         _ => true,
     };

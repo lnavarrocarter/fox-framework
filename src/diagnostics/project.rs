@@ -393,11 +393,24 @@ pub fn check_project_with(path: impl AsRef<Path>, extra: &[&dyn Check]) -> io::R
     let project = Project::discover(path)?;
     let mut diagnostics = project.diagnostics.clone();
     let mut checks = Vec::new();
-    let covered = if project.single {
-        enclosing_manifest(&project, &mut diagnostics, &mut checks)
-    } else {
-        site_manifests(&project, &mut diagnostics, &mut checks)
-    };
+    let mut covered = BTreeSet::new();
+    let mut files = 0;
+    if !project.single {
+        (covered, files) = site_manifests(&project, &mut diagnostics);
+    }
+    // A `.fox` path, or a directory inside a site (`site/pages`), is checked
+    // through the manifest above it, so both forms give the same result.
+    if project.single || (project.manifests.is_empty() && !project.templates.is_empty()) {
+        let (enclosed, read) = enclosing_manifest(&project, &mut diagnostics);
+        covered.extend(enclosed);
+        files += read;
+    }
+    if cfg!(feature = "site") {
+        checks.push(CheckRun {
+            name: "site-manifests".into(),
+            files,
+        });
+    }
     let mut unchecked = 0;
     for template in &project.templates {
         if !covered.contains(template) {
@@ -427,40 +440,79 @@ pub fn check_project_with(path: impl AsRef<Path>, extra: &[&dyn Check]) -> io::R
     Ok(Report::new(checks, diagnostics))
 }
 
-/// `fox.site.json` files in the template's directory and its ancestors,
-/// nearest first, as (path, path relative to the project root, template
-/// path relative to the manifest's directory). The search stops at a
-/// repository root (a directory with `.git`) or the filesystem root.
-fn enclosing_manifests(project: &Project) -> Vec<(PathBuf, String, String)> {
-    let Some(template) = project.templates.first() else {
-        return Vec::new();
-    };
+/// A `fox.site.json` above the checked path: its path, its path relative to
+/// the project root (`../fox.site.json`), and the project root relative to
+/// the manifest's directory (`pages`, or empty for the same directory).
+#[cfg_attr(not(feature = "site"), allow(dead_code))]
+struct Enclosing {
+    manifest: PathBuf,
+    shown: String,
+    inner: String,
+}
+
+#[cfg_attr(not(feature = "site"), allow(dead_code))]
+impl Enclosing {
+    /// A path relative to the manifest's directory, as `fox check` shows
+    /// it: relative to the project root.
+    fn show(&self, path: &str) -> String {
+        if self.inner.is_empty() {
+            return path.to_owned();
+        }
+        if let Some(rest) = path
+            .strip_prefix(self.inner.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            return rest.to_owned();
+        }
+        let prefix = self.shown.strip_suffix(MANIFEST).unwrap_or_default();
+        format!("{prefix}{path}")
+    }
+
+    /// A template path relative to the project root, made relative to the
+    /// manifest's directory.
+    fn relative(&self, template: &str) -> String {
+        if self.inner.is_empty() {
+            template.to_owned()
+        } else {
+            format!("{}/{template}", self.inner)
+        }
+    }
+}
+
+/// `fox.site.json` files above the project root, nearest first: from the
+/// root itself for a `.fox` path, from its parent for a directory (which has
+/// no manifest inside). The search stops at a repository root (a directory
+/// with `.git`) or the filesystem root.
+fn enclosing_manifests(project: &Project) -> Vec<Enclosing> {
     // The path as given, made absolute lexically: links are not resolved,
     // so a linked template is found beside its manifest and read without
     // following the link, as `fox site build` reads it.
     let Ok(current) = std::env::current_dir() else {
         return Vec::new();
     };
-    let mut file = PathBuf::new();
-    for part in current.join(project.root.join(template)).components() {
+    let mut root = PathBuf::new();
+    for part in current.join(&project.root).components() {
         match part {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
-                file.pop();
+                root.pop();
             }
-            part => file.push(part),
+            part => root.push(part),
         }
     }
+    let skip = usize::from(!project.single);
     let mut found = Vec::new();
-    for (level, directory) in file.ancestors().skip(1).enumerate() {
+    for (level, directory) in root.ancestors().enumerate().skip(skip) {
         let manifest = directory.join(MANIFEST);
         if manifest.exists() {
-            let shown = format!("{}{MANIFEST}", "../".repeat(level));
-            let relative = file
-                .strip_prefix(directory)
-                .map(display)
-                .unwrap_or_default();
-            found.push((manifest, shown, relative));
+            found.push(Enclosing {
+                manifest,
+                shown: format!("{}{MANIFEST}", "../".repeat(level)),
+                inner: root
+                    .strip_prefix(directory)
+                    .map(display)
+                    .unwrap_or_default(),
+            });
         }
         if directory.join(".git").exists() {
             break;
@@ -469,20 +521,27 @@ fn enclosing_manifests(project: &Project) -> Vec<(PathBuf, String, String)> {
     found
 }
 
-/// Check a single `.fox` file through the nearest enclosing manifest that
-/// references it, reporting only that file's diagnostics. A manifest that
-/// cannot be read well enough to tell fails the run with its own errors.
+/// Check the project's templates (a `.fox` path, or a directory without a
+/// manifest inside, such as `site/pages`) through the nearest enclosing
+/// manifest that references them, reporting only their diagnostics: so
+/// `fox check site/pages` and `fox check site/pages/card.fox` agree. A
+/// manifest that cannot be read well enough to tell fails the run with its
+/// own errors. Returns the templates covered and the files read.
 #[cfg(feature = "site")]
 fn enclosing_manifest(
     project: &Project,
     diagnostics: &mut Vec<Diagnostic>,
-    checks: &mut Vec<CheckRun>,
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, usize) {
     let mut files = 0;
     let mut covered = BTreeSet::new();
-    for (manifest, shown, relative) in enclosing_manifests(project) {
-        let result = crate::site::check(&manifest);
+    let mut remaining: Vec<&String> = project.templates.iter().collect();
+    for enclosing in enclosing_manifests(project) {
+        if remaining.is_empty() {
+            break;
+        }
+        let result = crate::site::check(&enclosing.manifest);
         files += result.files;
+        let shown = enclosing.shown.clone();
         if !result.templates_known {
             diagnostics.extend(
                 result
@@ -490,15 +549,21 @@ fn enclosing_manifest(
                     .into_iter()
                     .map(|d| d.in_file(shown.clone())),
             );
-            covered.extend(project.templates.iter().cloned());
+            covered.extend(remaining.into_iter().cloned());
             break;
         }
-        if result.templates.contains(&relative) {
-            let template = project.templates[0].clone();
-            let prefix = shown.strip_suffix(MANIFEST).unwrap_or_default();
-            // The template and every module it imports, transitively.
-            let mut closure = BTreeSet::from([relative.clone()]);
-            let mut pending = vec![relative.clone()];
+        // (template, its path relative to the manifest) for those it names.
+        let (matched, rest): (Vec<_>, Vec<_>) = remaining
+            .into_iter()
+            .partition(|t| result.templates.contains(&enclosing.relative(t)));
+        remaining = rest;
+        if matched.is_empty() {
+            continue;
+        }
+        // Each template and every module it imports, transitively.
+        let closure_of = |relative: &str| {
+            let mut closure = BTreeSet::from([relative.to_owned()]);
+            let mut pending = vec![relative.to_owned()];
             while let Some(module) = pending.pop() {
                 for imported in result.imports.get(&module).into_iter().flatten() {
                     if closure.insert(imported.clone()) {
@@ -506,30 +571,46 @@ fn enclosing_manifest(
                     }
                 }
             }
-            let mut examined = result.compiled.contains(&relative);
-            let mut manifest_errors = false;
-            for diagnostic in result.diagnostics {
-                // Everything except diagnostics about templates outside the
-                // closure: the template's and its imports' own, and manifest,
-                // record, data and rule errors.
-                let file = match diagnostic.file.as_deref() {
-                    Some(file) if file == relative => template.clone(),
-                    Some(file) if result.templates.contains(file) && !closure.contains(file) => {
-                        continue;
+            closure
+        };
+        let closures: Vec<(&String, String, BTreeSet<String>)> = matched
+            .iter()
+            .map(|t| {
+                let relative = enclosing.relative(t);
+                let closure = closure_of(&relative);
+                (*t, relative, closure)
+            })
+            .collect();
+        let in_any = |file: &str| closures.iter().any(|(_, _, c)| c.contains(file));
+        let mut examined: Vec<bool> = closures
+            .iter()
+            .map(|(_, relative, _)| result.compiled.contains(relative))
+            .collect();
+        let mut manifest_errors = false;
+        for diagnostic in result.diagnostics {
+            // Everything except diagnostics about templates outside the
+            // closures: the templates' and their imports' own, and manifest,
+            // record, data and rule errors.
+            let file = match diagnostic.file.as_deref() {
+                Some(file) if result.templates.contains(file) && !in_any(file) => continue,
+                Some(file) => enclosing.show(file),
+                None => shown.clone(),
+            };
+            if diagnostic.severity == super::Severity::Error {
+                match diagnostic.file.as_deref() {
+                    Some(file) if in_any(file) => {
+                        for (seen, (_, _, closure)) in examined.iter_mut().zip(&closures) {
+                            *seen |= closure.contains(file);
+                        }
                     }
-                    Some(file) => format!("{prefix}{file}"),
-                    None => shown.clone(),
-                };
-                if diagnostic.severity == super::Severity::Error {
-                    match diagnostic.file.as_deref() {
-                        Some(file) if closure.contains(file) => examined = true,
-                        Some(MANIFEST) | None => manifest_errors = true,
-                        _ => {}
-                    }
+                    Some(MANIFEST) | None => manifest_errors = true,
+                    _ => {}
                 }
-                diagnostics.push(diagnostic.in_file(file));
             }
-            if !examined {
+            diagnostics.push(diagnostic.in_file(file));
+        }
+        for ((template, _, _), seen) in closures.iter().zip(examined) {
+            if !seen {
                 let cause = if manifest_errors {
                     format!("errors in `{shown}` stopped the check first")
                 } else {
@@ -540,18 +621,13 @@ fn enclosing_manifest(
                         "FOX-P0009",
                         format!("`{template}` was not compiled: {cause}"),
                     )
-                    .in_file(template.clone()),
+                    .in_file((*template).clone()),
                 );
             }
-            covered.insert(template);
-            break;
+            covered.insert((*template).clone());
         }
     }
-    checks.push(CheckRun {
-        name: "site-manifests".into(),
-        files,
-    });
-    covered
+    (covered, files)
 }
 
 /// Without the `site` feature an enclosing manifest cannot be checked: it
@@ -560,11 +636,11 @@ fn enclosing_manifest(
 fn enclosing_manifest(
     project: &Project,
     diagnostics: &mut Vec<Diagnostic>,
-    _checks: &mut Vec<CheckRun>,
-) -> BTreeSet<String> {
-    let Some((_, shown, _)) = enclosing_manifests(project).into_iter().next() else {
-        return BTreeSet::new();
+) -> (BTreeSet<String>, usize) {
+    let Some(enclosing) = enclosing_manifests(project).into_iter().next() else {
+        return (BTreeSet::new(), 0);
     };
+    let shown = enclosing.shown;
     diagnostics.push(
         Diagnostic::new(
             "FOX-P0002",
@@ -572,15 +648,14 @@ fn enclosing_manifest(
         )
         .in_file(shown),
     );
-    project.templates.iter().cloned().collect()
+    (project.templates.iter().cloned().collect(), 0)
 }
 
 #[cfg(feature = "site")]
 fn site_manifests(
     project: &Project,
     diagnostics: &mut Vec<Diagnostic>,
-    checks: &mut Vec<CheckRun>,
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, usize) {
     let mut covered = BTreeSet::new();
     let mut files = 0;
     for manifest in &project.manifests {
@@ -600,19 +675,14 @@ fn site_manifests(
             diagnostic
         }));
     }
-    checks.push(CheckRun {
-        name: "site-manifests".into(),
-        files,
-    });
-    covered
+    (covered, files)
 }
 
 #[cfg(not(feature = "site"))]
 fn site_manifests(
     project: &Project,
     diagnostics: &mut Vec<Diagnostic>,
-    _checks: &mut Vec<CheckRun>,
-) -> BTreeSet<String> {
+) -> (BTreeSet<String>, usize) {
     let mut covered = BTreeSet::new();
     for manifest in &project.manifests {
         diagnostics.push(
@@ -626,7 +696,7 @@ fn site_manifests(
         let directory = manifest.rsplit_once('/').map(|(dir, _)| dir);
         covered.extend(templates_under(project, directory));
     }
-    covered
+    (covered, 0)
 }
 
 /// Templates in `directory` (relative to the root, `None` for the root) or

@@ -1798,6 +1798,96 @@ fn data_mismatch_pointers_never_repeat_keys_from_the_data() {
     }
 }
 
+/// The data-mismatch pointer names the field the engine's own validation
+/// stops at: unknown keys first, then each record field in name order,
+/// missing or with a wrong value, so the pointer and the code agree.
+#[test]
+fn data_mismatch_pointers_follow_the_engine_order() {
+    let records = json!({
+        "Page": {
+            "a": {"type": "string"},
+            "b": {"type": "string"},
+            "c": {"type": "Item[]", "optional": true}
+        },
+        "Item": {"x": {"type": "number"}, "y": {"type": "string"}}
+    });
+    let cases: &[(&str, &str, &str)] = &[
+        // A wrong `a` comes before a missing `b`.
+        (r#"{"a": 1}"#, "FOX-T0077", "/a"),
+        (r#"{"b": "x"}"#, "FOX-T0078", "/a"),
+        (r#"{"a": "x", "b": true}"#, "FOX-T0077", "/b"),
+        // An unknown key wins over every field, and is not named.
+        (r#"{"a": 1, "zz": 1}"#, "FOX-T0024", "/*"),
+        // Inside records in arrays: the first item, then name order.
+        (
+            r#"{"a": "x", "b": "y", "c": [{"x": 1, "y": "z"}, {"y": 2}]}"#,
+            "FOX-T0078",
+            "/c/1/x",
+        ),
+        (
+            r#"{"a": "x", "b": "y", "c": [{"x": "1"}]}"#,
+            "FOX-T0077",
+            "/c/0/x",
+        ),
+    ];
+    for (data, code, pointer) in cases {
+        let found = site_all(|manifest, temp| {
+            manifest["records"] = records.clone();
+            temp.write("page.json", *data);
+        });
+        let mismatch = found
+            .iter()
+            .find(|d| d.file.as_deref() == Some("page.json"))
+            .unwrap_or_else(|| panic!("{data}: {found:?}"));
+        assert_eq!(mismatch.code, *code, "{data}: {}", mismatch.message);
+        assert!(
+            mismatch.message.contains(&format!("at `{pointer}` (")),
+            "{data}: expected `{pointer}`, got {}",
+            mismatch.message
+        );
+    }
+}
+
+/// A directory inside a site has no manifest of its own: its templates are
+/// checked through the manifest above it, exactly as a single `.fox` path
+/// in it is, instead of being listed as unreferenced.
+#[test]
+fn a_site_subdirectory_is_checked_through_its_manifest() {
+    let page = r#"Use::card = "card";
+<!DOCTYPE html><html><head><title>x</title></head><body><fox:component name="card" props='{"text":"x"}'></fox:component></body></html>"#;
+    let temp = single_site(
+        json!({"page.fox": "page.fox", "card": "pages/card.fox"}),
+        &[
+            ("page.fox", page),
+            (
+                "pages/card.fox",
+                "Fragment::flow;Input::text: string;<p>$nope</p>",
+            ),
+            ("pages/loose.fox", "<p>x</p>"),
+        ],
+    );
+    let directory = check_project(temp.0.join("site/pages")).unwrap();
+    let single = check_project(temp.0.join("site/pages/card.fox")).unwrap();
+    assert_eq!(errors_in(&single), [("FOX-T0063", Some("card.fox"))]);
+    assert_eq!(errors_in(&directory), errors_in(&single));
+    assert!(directory.has_errors());
+    // A template there the manifest does not name is still unreferenced.
+    let unreferenced: Vec<_> = directory
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "FOX-P0001")
+        .map(|d| d.file.as_deref())
+        .collect();
+    assert_eq!(unreferenced, [Some("loose.fox")]);
+    // Fixed, both forms pass.
+    temp.write(
+        "site/pages/card.fox",
+        "Fragment::flow;Input::text: string;<p>$text</p>",
+    );
+    let directory = check_project(temp.0.join("site/pages")).unwrap();
+    assert!(!directory.has_errors(), "{:?}", directory.diagnostics);
+}
+
 /// A copy of the clean fixture site under `dir` in `temp`.
 fn clean_site(temp: &Temp, dir: &str) {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/check/clean");
