@@ -722,6 +722,59 @@ fn inspect_stops_an_opt_in_binary_once_it_describes_itself() {
     assert_app_stopped(&temp);
 }
 
+/// A description printed less than `DESCRIBED_GRACE` before `--timeout`
+/// still counts: the timeout ends the grace early, and the description is
+/// used instead of "did not print a description".
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_uses_a_description_printed_just_before_the_timeout() {
+    let temp = Temp::new();
+    plain_crate(
+        &temp,
+        "late",
+        &[(
+            "src/main.rs",
+            r#"fn main() {
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    println!("{{\"format_version\":1,\"kind\":\"fox.app\",\"fox_version\":\"0.0.0\",\"routes\":[]}}");
+    let child = std::process::Command::new("sleep").arg("300").spawn().unwrap();
+    std::fs::write("grandchild.pid", child.id().to_string()).unwrap();
+    std::fs::write("app.pid", std::process::id().to_string()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(300));
+}
+"#,
+        )],
+    );
+    let build = Command::new(env!("CARGO"))
+        .args(["build", "--offline", "--bin", "late", "--manifest-path"])
+        .arg(temp.0.join("Cargo.toml"))
+        .output()
+        .unwrap();
+    assert!(build.status.success());
+    let output = inspect_crate(
+        &temp,
+        &[
+            "--json",
+            "--timeout",
+            "1",
+            "--assume-opt-in",
+            "--",
+            "--offline",
+            "--bin",
+            "late",
+        ],
+    );
+    let _reap = Reap(fs::read_to_string(temp.0.join("grandchild.pid")).ok());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(description["kind"], "fox.app");
+    assert_app_stopped(&temp);
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn inspect_timeout_stops_the_app_and_everything_it_started() {

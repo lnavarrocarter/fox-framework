@@ -1005,8 +1005,10 @@ enum Scope {
     Cargo,
     /// The describe target. Its group is killed on timeout, interrupt, a
     /// failed exit, or `DESCRIBED_GRACE` after it printed a description
-    /// while it is still running (it may serve after describing itself);
-    /// after a successful exit what it started is left alone.
+    /// while it is still running (it may serve after describing itself).
+    /// A timeout after a description only ends that grace early: the
+    /// description is still used. After a successful exit what it started
+    /// is left alone.
     Target,
 }
 
@@ -1056,17 +1058,25 @@ fn run_bounded(
         loop {
             match group::exited(&mut child) {
                 Ok(Some(success)) => return Ok(Waited::Exited(success)),
-                Ok(None) if Instant::now() >= deadline => return Ok(Waited::TimedOut),
                 Ok(None) => {}
                 Err(error) => return Err(error.to_string()),
             }
-            if scope == Scope::Target {
-                if described_at.is_none() && printed_description(&stdout, &mut scanned) {
-                    described_at = Some(Instant::now());
-                }
-                if described_at.is_some_and(|at| at.elapsed() >= DESCRIBED_GRACE) {
-                    return Ok(Waited::Described);
-                }
+            // Read stdout before looking at the deadline: a description
+            // printed shortly before it still counts.
+            let timed_out = Instant::now() >= deadline;
+            if scope == Scope::Target
+                && described_at.is_none()
+                && printed_description(&stdout, &mut scanned)
+            {
+                described_at = Some(Instant::now());
+            }
+            // Once a description is seen, the timeout only ends its grace
+            // period early; it never discards the description.
+            if described_at.is_some_and(|at| timed_out || at.elapsed() >= DESCRIBED_GRACE) {
+                return Ok(Waited::Described);
+            }
+            if timed_out {
+                return Ok(Waited::TimedOut);
             }
             if checked.elapsed() >= STOPPED_CHECK {
                 checked = Instant::now();

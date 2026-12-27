@@ -98,8 +98,8 @@ nombre, porque los ejemplos nunca se instalan ni se despliegan.
 - `-- --example <name>` ejecuta otro ejemplo en lugar de `fox-describe`.
 - `--assume-opt-in -- --bin <name>` ejecuta un binario que imprime la
   descripción al arrancar sin argumentos. Cuando ha impreso una línea de
-  descripción tiene 1 segundo para terminar; si sigue corriendo (se puso a
-  servir), se detiene junto con todo proceso que haya lanzado y se usa la
+  descripción tiene 1 segundo para terminar, o menos si antes llega
+  `--timeout`; si sigue corriendo (se puso a servir), se detiene junto con todo proceso que haya lanzado y se usa la
   descripción. El riesgo: si sirve sin imprimir una descripción, corre
   hasta que pase `--timeout`; entonces se detiene junto con todo proceso
   que haya lanzado. Lo mismo vale para un ejemplo que sigue corriendo tras

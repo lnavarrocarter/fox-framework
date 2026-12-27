@@ -98,9 +98,9 @@ because examples are never installed or deployed.
 - `-- --example <name>` runs another example instead of `fox-describe`.
 - `--assume-opt-in -- --bin <name>` runs a binary that prints the
   description when started without arguments. Once it has printed a
-  description line, it gets 1 second to exit; if it is still running
-  then (it went on to serve), it is stopped with every process it started
-  and the description is used. The risk: if it serves without printing a
+  description line, it gets 1 second to exit, or less if `--timeout`
+  comes first; if it is still running then (it went on to serve), it is
+  stopped with every process it started and the description is used. The risk: if it serves without printing a
   description, it runs until `--timeout` passes; then it is stopped with
   every process it started. The same applies to an example that keeps
   running after printing its description. `--bin` without `--assume-opt-in` is refused before
