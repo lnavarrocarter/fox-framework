@@ -248,13 +248,14 @@ const SERVER_MAIN: &str = r#"fn main() {
 }
 "#;
 
-/// Prints a minimal description between log lines, including a JSON log
-/// line after it.
+/// Prints a minimal description between log lines, followed by a JSON log
+/// line and a logged plugin snapshot, which also has a `format_version`.
 const DESCRIBER: &str = r#"fn main() {
     println!("INFO starting");
-    println!("{{\"format_version\":1,\"routes\":[]}}");
+    println!("{{\"format_version\":1,\"kind\":\"fox.app\",\"fox_version\":\"0.0.0\",\"routes\":[]}}");
     println!("INFO description printed");
     println!("{{\"level\":\"info\",\"message\":\"done\"}}");
+    println!("{{\"format_version\":1,\"plugins\":[]}}");
 }
 "#;
 
@@ -330,7 +331,7 @@ fn inspect_runs_another_binary_only_with_assume_opt_in() {
     let description: serde_json::Value = serde_json::from_slice(&assumed.stdout).unwrap();
     assert_eq!(
         description,
-        serde_json::json!({"format_version": 1, "routes": []})
+        serde_json::json!({"format_version": 1, "kind": "fox.app", "fox_version": "0.0.0", "routes": []})
     );
     assert!(!temp.0.join("server-started").exists());
 }
@@ -355,7 +356,11 @@ fn inspect_prefers_the_fox_describe_example_and_skips_log_lines() {
         String::from_utf8_lossy(&output.stderr)
     );
     let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(description["format_version"], 1);
+    // The description, not the plugin snapshot printed after it.
+    assert_eq!(
+        description,
+        serde_json::json!({"format_version": 1, "kind": "fox.app", "fox_version": "0.0.0", "routes": []})
+    );
     assert!(!temp.0.join("server-started").exists());
     // `--example <name>` names another example explicitly.
     fs::write(temp.0.join("examples/other.rs"), DESCRIBER).unwrap();
@@ -695,7 +700,7 @@ fn daemon(name: &str) {
     let described = format!(
         r#"{daemon}
 fn main() {{
-    println!("{{{{\"format_version\":1,\"routes\":[]}}}}");
+    println!("{{{{\"format_version\":1,\"kind\":\"fox.app\",\"fox_version\":\"0.0.0\",\"routes\":[]}}}}");
     daemon("described.pid");
 }}
 "#
@@ -751,7 +756,7 @@ fn inspect_keeps_an_inherited_ignored_sighup_ignored() {
 fn main() {
     std::fs::write("app.pid", std::process::id().to_string()).unwrap();
     std::thread::sleep(std::time::Duration::from_secs(2));
-    println!("{{\"format_version\":1,\"routes\":[]}}");
+    println!("{{\"format_version\":1,\"kind\":\"fox.app\",\"fox_version\":\"0.0.0\",\"routes\":[]}}");
 }
 "#,
             ),

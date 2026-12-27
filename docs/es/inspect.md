@@ -31,8 +31,10 @@ sirve:
    ejecuta health checks ni conecta nada.
 3. `fox inspect` encuentra ese target con `cargo metadata`, lo compila con
    `cargo build --example fox-describe`, lo ejecuta y lee la última línea de
-   stdout que sea un objeto JSON con `format_version`, así que las líneas de
-   log antes o después de la descripción no la rompen.
+   stdout que sea una descripción de app (un objeto JSON con
+   `"kind": "fox.app"`, un `format_version` y un `fox_version`), así que las
+   líneas de log antes o después de ella, incluido otro JSON de Fox como un
+   snapshot de plugins registrado en el log, no la rompen.
 
 Los proyectos creados con `fox new` tienen esta estructura:
 
@@ -167,6 +169,7 @@ creada con `fox new`:
 ```json
 {
   "format_version": 1,
+  "kind": "fox.app",
   "fox_version": "2.0.0-beta.1",
   "features": ["server"],
   "routes": [
@@ -195,6 +198,7 @@ creada con `fox new`:
 
 | Campo | Contenido | Orden |
 | --- | --- | --- |
+| `kind` | Siempre `fox.app`: distingue una descripción de app de otro JSON de Fox con `format_version` | |
 | `features` | Features de cargo activas de `fox-framework` | alfabético |
 | `routes` | Método, patrón, `name`, si está en el documento OpenAPI servido (`openapi`: una operación de `JsonApi` montada con `mount_with_openapi`) y el `plugin` que la añadió | por ruta, luego método |
 | `middleware` | Nombre de tipo Rust de cada función middleware, y su `plugin` | orden de ejecución |

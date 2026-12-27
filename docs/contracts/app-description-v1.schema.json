@@ -4,9 +4,10 @@
   "title": "Fox app description, format_version 1",
   "description": "Output of App::describe, fox_framework::inspect::describe_json and `fox inspect --json`. Structure only: never configuration values or secrets. New optional fields may appear within format_version 1; removing a field or changing its meaning bumps the version.",
   "type": "object",
-  "required": ["format_version", "fox_version", "features", "routes", "middleware", "plugins", "health", "openapi", "telemetry", "config"],
+  "required": ["format_version", "kind", "fox_version", "features", "routes", "middleware", "plugins", "health", "openapi", "telemetry", "config"],
   "properties": {
     "format_version": {"const": 1},
+    "kind": {"description": "Always fox.app: tells an app description apart from other Fox JSON with a format_version, such as a plugin snapshot.", "const": "fox.app"},
     "fox_version": {"type": "string", "minLength": 1},
     "features": {
       "description": "Enabled cargo features of fox-framework, sorted.",

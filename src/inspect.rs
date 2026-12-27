@@ -61,6 +61,10 @@ const FEATURES: [(&str, bool); 9] = [
 pub struct AppDescription {
     /// Version of this JSON shape: [`AppDescription::FORMAT_VERSION`].
     pub format_version: u32,
+    /// Always [`AppDescription::KIND`] (`"fox.app"`). It tells an app
+    /// description apart from other Fox JSON that has a `format_version`,
+    /// such as the [`PluginSnapshot`] an app may also log.
+    pub kind: String,
     /// The `fox-framework` version the app was built with.
     pub fox_version: String,
     /// Enabled cargo features of `fox-framework`, sorted.
@@ -87,6 +91,9 @@ pub struct AppDescription {
 impl AppDescription {
     /// The current `format_version`.
     pub const FORMAT_VERSION: u32 = 1;
+
+    /// The value of `kind` in every app description.
+    pub const KIND: &'static str = "fox.app";
 
     /// The description as pretty-printed JSON.
     pub fn to_json_pretty(&self) -> String {
@@ -268,6 +275,7 @@ impl App {
         routes.sort_by(|left, right| (&left.path, &left.method).cmp(&(&right.path, &right.method)));
         AppDescription {
             format_version: AppDescription::FORMAT_VERSION,
+            kind: AppDescription::KIND.to_owned(),
             fox_version: env!("CARGO_PKG_VERSION").to_owned(),
             features: FEATURES
                 .iter()
@@ -480,7 +488,7 @@ pub fn config_schema() -> Vec<ConfigSchema> {
 /// let app = FoxFactory::create(ServerConfig::default())?;
 /// let json = fox_framework::inspect::describe_json(&app);
 /// assert!(!json.contains('\n'));
-/// assert!(json.starts_with(r#"{"format_version":1,"#));
+/// assert!(json.starts_with(r#"{"format_version":1,"kind":"fox.app","#));
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn describe_json(app: &App) -> String {

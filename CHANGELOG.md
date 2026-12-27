@@ -3,7 +3,7 @@
 ## Unreleased
 
 - New `fox inspect [--json]` ([#144](https://github.com/lnavarrocarter/fox-framework/issues/144),
-  experimental): describes an app as versioned JSON (`format_version: 1`,
+  experimental): describes an app as versioned JSON (`format_version: 1`, `kind: "fox.app"`,
   schema in `docs/contracts/app-description-v1.schema.json`): routes (sorted,
   with name, OpenAPI flag and owning plugin), middleware in order, the plugin
   snapshot, health checks and endpoints, the OpenAPI path, telemetry, enabled

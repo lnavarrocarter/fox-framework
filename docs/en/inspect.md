@@ -30,8 +30,10 @@ has a dedicated **describe target** that never serves:
    checks or connects anything.
 3. `fox inspect` finds that target with `cargo metadata`, builds it with
    `cargo build --example fox-describe`, runs it and reads the last stdout
-   line that is a JSON object with a `format_version`, so log lines before
-   or after the description do not break it.
+   line that is an app description (a JSON object with `"kind": "fox.app"`,
+   a `format_version` and a `fox_version`), so log lines before or after
+   it, including other Fox JSON such as a logged plugin snapshot, do not
+   break it.
 
 Projects created by `fox new` have this layout:
 
@@ -161,6 +163,7 @@ order carries no meaning. Abridged output for an app created by `fox new`:
 ```json
 {
   "format_version": 1,
+  "kind": "fox.app",
   "fox_version": "2.0.0-beta.1",
   "features": ["server"],
   "routes": [
@@ -189,6 +192,7 @@ order carries no meaning. Abridged output for an app created by `fox new`:
 
 | Field | Contents | Order |
 | --- | --- | --- |
+| `kind` | Always `fox.app`: what tells an app description apart from other Fox JSON with a `format_version` | |
 | `features` | Enabled cargo features of `fox-framework` | alphabetical |
 | `routes` | Method, pattern, `name`, whether it is in the served OpenAPI document (`openapi`: a `JsonApi` operation mounted with `mount_with_openapi`), and the `plugin` that added it | by path, then method |
 | `middleware` | Rust type name of each middleware function, and its `plugin` | execution order |

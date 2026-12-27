@@ -20,6 +20,8 @@ use std::{
 };
 
 const FORMAT_VERSION: u64 = 1;
+/// The `kind` of an app description (`AppDescription::KIND`).
+const DESCRIPTION_KIND: &str = "fox.app";
 /// The describe target `fox inspect` looks for.
 const DESCRIBE_TARGET: &str = "fox-describe";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -131,7 +133,7 @@ fn describe(options: &Options, session: &mut Session) -> Result<Value, Box<dyn E
         )
     };
     // Absolute, because cargo and the app run with it as working directory.
-    let directory = &options.directory.canonicalize().map_err(|_| missing())?;
+    let directory = &canonical_plain(&options.directory).map_err(|_| missing())?;
     let manifest = directory.join("Cargo.toml");
     if !manifest.is_file() {
         return Err(missing().into());
@@ -167,20 +169,7 @@ fn describe(options: &Options, session: &mut Session) -> Result<Value, Box<dyn E
         )
         .into());
     }
-    // The description is the last stdout line holding a JSON object with a
-    // `format_version`, so log lines printed before or after it are skipped.
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let description =
-        stdout
-            .lines()
-            .rev()
-            .find_map(|line| match serde_json::from_str::<Value>(line.trim()) {
-                Ok(value @ Value::Object(_)) if value.get("format_version").is_some() => {
-                    Some(value)
-                }
-                _ => None,
-            });
-    let Some(description) = description else {
+    let Some(description) = description_in(&String::from_utf8_lossy(&output.stdout)) else {
         let cut = if output.cut_short {
             "; its output was cut short: a process it started outside its process group (such as a setsid daemon) kept stdout open, so only what was read within 5 s of its exit was checked"
         } else {
@@ -192,13 +181,84 @@ fn describe(options: &Options, session: &mut Session) -> Result<Value, Box<dyn E
         .into());
     };
     match description["format_version"].as_u64() {
-        Some(FORMAT_VERSION) => Ok(description),
+        Some(FORMAT_VERSION) if description["routes"].is_array() => Ok(description),
+        Some(FORMAT_VERSION) => Err(format!(
+            "{what} printed a Fox app description without `routes`; it should print fox_framework::inspect::describe_json(&app). See {GUIDE}"
+        )
+        .into()),
         _ => Err(format!(
             "the app's description has format_version {}, but this fox reads {FORMAT_VERSION}; use the fox CLI from the app's fox-framework version",
             description["format_version"]
         )
         .into()),
     }
+}
+
+/// The app description in a describe target's stdout: the last line that is
+/// a JSON object with `"kind": "fox.app"`, a `format_version` and a
+/// `fox_version`. Log lines before or after it are skipped, and so is other
+/// Fox JSON with a `format_version`, such as a logged plugin snapshot.
+fn description_in(stdout: &str) -> Option<Value> {
+    stdout.lines().rev().find_map(|line| {
+        let value: Value = serde_json::from_str(line.trim()).ok()?;
+        (value["kind"] == DESCRIPTION_KIND
+            && value.get("format_version").is_some()
+            && value["fox_version"].is_string())
+        .then_some(value)
+    })
+}
+
+/// `path` without Windows' verbatim prefix (`\\?\C:\...` becomes
+/// `C:\...`, `\\?\UNC\server\share\...` becomes `\\server\share\...`), as
+/// `canonicalize` returns it on Windows. Cargo, rustc, build scripts and
+/// relative `include_str!` or `#[path]` can break on a verbatim path, so it
+/// is never passed to them. The prefix stays when the plain form would name
+/// another file or exceed `MAX_PATH`: a component that ends in `.` or a
+/// space, or that is a reserved device name (`CON`, `NUL`, `COM1`...).
+fn non_verbatim(path: &str) -> Option<String> {
+    let plain = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        let rest = path.strip_prefix(r"\\?\")?;
+        let drive = rest.as_bytes();
+        if !(drive.len() >= 3 && drive[0].is_ascii_alphabetic() && &drive[1..3] == b":\\") {
+            return None;
+        }
+        rest.to_owned()
+    };
+    let reserved = |component: &str| {
+        let stem = component
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end()
+            .to_ascii_uppercase();
+        matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
+    };
+    let safe = plain.len() < 260
+        && plain.split('\\').skip(1).all(|component| {
+            !component.ends_with(['.', ' ']) && !reserved(component) && !component.contains('/')
+        });
+    safe.then_some(plain)
+}
+
+/// `path` canonicalized, without Windows' verbatim prefix when that is safe
+/// (see [`non_verbatim`]), so it can be passed to cargo or used as a working
+/// directory.
+fn canonical_plain(path: &Path) -> std::io::Result<PathBuf> {
+    let canonical = path.canonicalize()?;
+    if cfg!(windows)
+        && let Some(plain) = canonical.to_str().and_then(non_verbatim)
+    {
+        return Ok(PathBuf::from(plain));
+    }
+    Ok(canonical)
 }
 
 /// Every value of a cargo option, in the forms cargo accepts: `--bin x`,
@@ -1286,6 +1346,70 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join("\n")
             )
+        );
+    }
+
+    #[test]
+    fn only_an_app_description_is_recognized() {
+        let description =
+            r#"{"format_version":1,"kind":"fox.app","fox_version":"2.0.0","routes":[]}"#;
+        let snapshot = r#"{"format_version":1,"plugins":[]}"#;
+        // A plugin snapshot logged after the description is skipped.
+        let stdout = format!("INFO start\n{description}\n{snapshot}\nINFO done\n");
+        assert_eq!(
+            description_in(&stdout),
+            Some(serde_json::from_str(description).unwrap())
+        );
+        assert_eq!(description_in(&format!("{snapshot}\n")), None);
+        // Each marker is needed.
+        for other in [
+            r#"{"format_version":1,"fox_version":"2.0.0","routes":[]}"#,
+            r#"{"format_version":1,"kind":"fox.plugins","fox_version":"2.0.0"}"#,
+            r#"{"kind":"fox.app","fox_version":"2.0.0","routes":[]}"#,
+            r#"{"format_version":1,"kind":"fox.app","routes":[]}"#,
+            r#"["fox.app"]"#,
+        ] {
+            assert_eq!(description_in(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn verbatim_windows_paths_become_plain_only_when_safe() {
+        let plain = |path: &str| non_verbatim(path);
+        assert_eq!(plain(r"\\?\C:\work\app").as_deref(), Some(r"C:\work\app"));
+        assert_eq!(
+            plain(r"\\?\UNC\server\share\app").as_deref(),
+            Some(r"\\server\share\app")
+        );
+        // Not verbatim, or not a drive or UNC path: left alone.
+        assert_eq!(plain(r"C:\work\app"), None);
+        assert_eq!(plain("/home/app"), None);
+        assert_eq!(plain(r"\\?\Volume{1234}\app"), None);
+        assert_eq!(plain(r"\\.\C:\app"), None);
+        // The plain form would name another file, or be too long.
+        assert_eq!(plain(r"\\?\C:\work\app."), None);
+        assert_eq!(plain(r"\\?\C:\work\app \x"), None);
+        assert_eq!(plain(r"\\?\C:\work\nul.txt"), None);
+        assert_eq!(plain(r"\\?\C:\work\COM1"), None);
+        assert_eq!(plain(r"\\?\C:\a/b"), None);
+        assert_eq!(plain(&format!(r"\\?\C:\{}", "a".repeat(300))), None);
+        assert_eq!(
+            plain(r"\\?\C:\work\COM0\console").as_deref(),
+            Some(r"C:\work\COM0\console")
+        );
+        // On Windows canonicalize gives a verbatim path; it is made plain.
+        #[cfg(windows)]
+        assert!(
+            !canonical_plain(Path::new("."))
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(r"\\?\")
+        );
+        // Elsewhere there is no verbatim form, so it is kept as is.
+        #[cfg(not(windows))]
+        assert_eq!(
+            canonical_plain(Path::new(".")).unwrap(),
+            Path::new(".").canonicalize().unwrap()
         );
     }
 
