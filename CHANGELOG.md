@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- README: status badges, a "beta, not for production" notice, the problem
+  Fox solves, what 2.0.0-beta.1 does, what comes in beta.2 and before 2.0.0
+  stable, and a short summary in Spanish.
 - New `fox mcp [--root <dir>]` ([#146](https://github.com/lnavarrocarter/fox-framework/issues/146),
   experimental): a Model Context Protocol server on stdio for coding
   agents, behind the new non-default `mcp` cargo feature (which includes
