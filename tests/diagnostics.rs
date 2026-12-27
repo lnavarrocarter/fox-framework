@@ -1888,6 +1888,35 @@ fn a_site_subdirectory_is_checked_through_its_manifest() {
     assert!(!directory.has_errors(), "{:?}", directory.diagnostics);
 }
 
+/// A site nested below the checked directory does not hide the templates
+/// around it from the manifest above: `fox check site/pages` with
+/// `site/pages/blog/fox.site.json` still checks `site/pages/card.fox`
+/// through `site/fox.site.json`, as `fox check site/pages/card.fox` does.
+#[test]
+fn templates_beside_a_nested_site_are_checked_through_the_manifest_above() {
+    let temp = single_site(
+        json!({"page.fox": "page.fox", "card": "pages/card.fox"}),
+        &[
+            ("page.fox", PAGE),
+            (
+                "pages/card.fox",
+                "Fragment::flow;Input::text: string;<p>$titel</p>",
+            ),
+        ],
+    );
+    clean_site(&temp, "site/pages/blog");
+    let directory = check_project(temp.0.join("site/pages")).unwrap();
+    let single = check_project(temp.0.join("site/pages/card.fox")).unwrap();
+    assert_eq!(errors_in(&single), [("FOX-T0063", Some("card.fox"))]);
+    assert_eq!(
+        errors_in(&directory),
+        errors_in(&single),
+        "{:?}",
+        directory.diagnostics
+    );
+    assert!(directory.has_errors());
+}
+
 /// The upward search for a directory stops at a repository root, the
 /// checked directory included: an app repository with `views/*.fox` and no
 /// manifest is not checked against an unrelated `fox.site.json` above it.

@@ -149,9 +149,11 @@ Qué comprueba hoy:
   plantilla enlazada falla como en `fox site build`. Informa todo el informe
   del manifiesto salvo los diagnósticos de plantillas que el archivo no
   importa (directamente o a través de otros módulos). Si errores del manifiesto detienen la comprobación antes de
-  compilar el archivo, el archivo es un error (`FOX-P0009`). Un directorio
-  con plantillas pero sin `fox.site.json` dentro, como `site/pages`, se
-  comprueba igual mediante los manifiestos que tiene encima, así que
+  compilar el archivo, el archivo es un error (`FOX-P0009`). En un
+  directorio como `site/pages`, cada plantilla que ningún `fox.site.json`
+  de dentro cubre (aunque haya un sitio anidado debajo, como
+  `site/pages/blog`) se comprueba igual mediante los manifiestos que tiene
+  encima, así que
   `fox check site/pages` y `fox check site/pages/card.fox` informan los
   mismos errores.
 - Los enlaces se siguen exactamente como los sigue `fox site build`. Un

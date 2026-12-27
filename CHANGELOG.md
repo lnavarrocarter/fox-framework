@@ -41,9 +41,9 @@
   non-UTF-8 file name outside every site is a warning (`FOX-P0011`).
   Data-mismatch pointers write keys taken from the data as `*`, so no page
   data reaches a diagnostic, and name the field the engine's validation
-  stops at. A directory inside a site without its own manifest
-  (`fox check site/pages`) is checked through the manifest above it, as a
-  single `.fox` path is.
+  stops at. Templates in a directory inside a site
+  (`fox check site/pages`) that no manifest inside it covers are checked
+  through the manifest above it, as a single `.fox` path is.
   Guide: `docs/en/diagnostics.md`.
 - New `plugins` feature ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137),
   phase 1 of the plugin ADR): `plugins::Plugin`, `PluginRegistrar`,

@@ -398,10 +398,17 @@ pub fn check_project_with(path: impl AsRef<Path>, extra: &[&dyn Check]) -> io::R
     if !project.single {
         (covered, files) = site_manifests(&project, &mut diagnostics);
     }
-    // A `.fox` path, or a directory inside a site (`site/pages`), is checked
-    // through the manifest above it, so both forms give the same result.
-    if project.single || (project.manifests.is_empty() && !project.templates.is_empty()) {
-        let (enclosed, read) = enclosing_manifest(&project, &mut diagnostics);
+    // A `.fox` path, and every template no manifest the walk found covers
+    // (`site/pages/card.fox` in `fox check site/pages`, even with a site
+    // nested below), is checked through the manifests above the checked
+    // path, so the directory and `.fox` forms give the same result.
+    let uncovered: Vec<&String> = project
+        .templates
+        .iter()
+        .filter(|t| !covered.contains(*t))
+        .collect();
+    if !uncovered.is_empty() {
+        let (enclosed, read) = enclosing_manifest(&project, uncovered, &mut diagnostics);
         covered.extend(enclosed);
         files += read;
     }
@@ -480,8 +487,8 @@ impl Enclosing {
 }
 
 /// `fox.site.json` files above the project root, nearest first: from the
-/// root itself for a `.fox` path, from its parent for a directory (which has
-/// no manifest inside). The search stops at a repository root (a directory
+/// root itself for a `.fox` path, from its parent for a directory (the walk
+/// already checked a manifest in it). The search stops at a repository root (a directory
 /// with `.git`) or the filesystem root.
 fn enclosing_manifests(project: &Project) -> Vec<Enclosing> {
     // The path as given, made absolute lexically: links are not resolved,
@@ -522,20 +529,22 @@ fn enclosing_manifests(project: &Project) -> Vec<Enclosing> {
     found
 }
 
-/// Check the project's templates (a `.fox` path, or a directory without a
-/// manifest inside, such as `site/pages`) through the nearest enclosing
-/// manifest that references them, reporting only their diagnostics: so
+/// Check `templates` (a `.fox` path, or the templates of a directory that
+/// no manifest found by the walk covers, such as `site/pages/card.fox` in
+/// `fox check site/pages`) through the nearest enclosing manifest that
+/// references them, reporting only their diagnostics: so
 /// `fox check site/pages` and `fox check site/pages/card.fox` agree. A
 /// manifest that cannot be read well enough to tell fails the run with its
 /// own errors. Returns the templates covered and the files read.
 #[cfg(feature = "site")]
 fn enclosing_manifest(
     project: &Project,
+    templates: Vec<&String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (BTreeSet<String>, usize) {
     let mut files = 0;
     let mut covered = BTreeSet::new();
-    let mut remaining: Vec<&String> = project.templates.iter().collect();
+    let mut remaining = templates;
     for enclosing in enclosing_manifests(project) {
         if remaining.is_empty() {
             break;
@@ -636,6 +645,7 @@ fn enclosing_manifest(
 #[cfg(not(feature = "site"))]
 fn enclosing_manifest(
     project: &Project,
+    templates: Vec<&String>,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (BTreeSet<String>, usize) {
     let Some(enclosing) = enclosing_manifests(project).into_iter().next() else {
@@ -649,7 +659,7 @@ fn enclosing_manifest(
         )
         .in_file(shown),
     );
-    (project.templates.iter().cloned().collect(), 0)
+    (templates.into_iter().cloned().collect(), 0)
 }
 
 #[cfg(feature = "site")]

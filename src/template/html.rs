@@ -380,6 +380,7 @@ impl HtmlPlan {
             offset,
             cursor: 0,
             tag_at: None,
+            lost: false,
         });
         let sink = Arena {
             nodes: RefCell::new(vec![Node {
@@ -1174,6 +1175,11 @@ struct ParseState<'a> {
     cursor: usize,
     /// Where the current tag token starts in `lower`, if it is a tag.
     tag_at: Option<usize>,
+    /// Set once a token could not be found in the source (html5ever
+    /// rewrote it, such as a NUL in a tag name): later tokens are not looked
+    /// up and fall back to line spans, so the whole parse scans the source
+    /// at most once instead of once per token.
+    lost: bool,
 }
 
 /// Markup tokens other than tags that the cursor follows.
@@ -1314,9 +1320,13 @@ impl ParseState<'_> {
     /// Follow `token` in the source: html5ever reports only the line where a
     /// token ends, so find where a tag starts by searching forward from the
     /// end of the previous tag or comment. The cursor only moves forward, so
-    /// the whole parse searches the source once.
+    /// the whole parse searches the source once; after a token is not
+    /// found, later ones are not looked up.
     fn advance(&mut self, token: &Token) {
         self.tag_at = None;
+        if self.lost {
+            return;
+        }
         let Some(rest) = self.lower.get(self.cursor..) else {
             return;
         };
@@ -1335,17 +1345,16 @@ impl ParseState<'_> {
                     }
                     from += found + needle.len();
                 }
+                self.lost = true;
             }
-            Token::CommentToken(_) => {
-                if let Some(end) = markup_end(&self.lower, self.cursor, Markup::Comment) {
-                    self.cursor = end;
-                }
-            }
-            Token::DoctypeToken(_) => {
-                if let Some(end) = markup_end(&self.lower, self.cursor, Markup::Doctype) {
-                    self.cursor = end;
-                }
-            }
+            Token::CommentToken(_) => match markup_end(&self.lower, self.cursor, Markup::Comment) {
+                Some(end) => self.cursor = end,
+                None => self.lost = true,
+            },
+            Token::DoctypeToken(_) => match markup_end(&self.lower, self.cursor, Markup::Doctype) {
+                Some(end) => self.cursor = end,
+                None => self.lost = true,
+            },
             _ => {}
         }
     }
@@ -1796,6 +1805,32 @@ mod tests {
         Budget::new(Limits::default(), Cancellation::default())
     }
 
+    /// A tag html5ever rewrites (a NUL in its name becomes U+FFFD) is not in
+    /// the source: the lookup stops there instead of rescanning the rest of
+    /// the body for every later tag, so a full-size body of them compiles in
+    /// linear time, and later rejections still get a line span.
+    #[test]
+    fn unfindable_tags_keep_the_tag_scan_linear() {
+        let unit = "<x\0></x\0>\n";
+        let body = unit.repeat(256 * 1024 / unit.len() - 1);
+        let started = std::time::Instant::now();
+        let mut budget = budget();
+        let result = HtmlPlan::compile(&body, 0, &BTreeSet::new(), &mut budget);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "{} bytes took {elapsed:?}: {:?}",
+            body.len(),
+            result.err()
+        );
+        let source = "<x\0></x\0>\n<p>a</p>\n<iframe></iframe>";
+        let error = compile(source).err().unwrap();
+        assert_eq!(error.code, "unsupported_html_element");
+        let span = error.span.unwrap();
+        // `compile` places the body at offset 10.
+        assert_eq!(&source[span.start - 10..span.end - 10], "<iframe></iframe>");
+    }
+
     /// Line spans are computed on demand with the tokenizer's line breaks
     /// (LF, CRLF, lone CR), at the body's absolute offset.
     #[test]
@@ -1990,6 +2025,7 @@ mod tests {
             offset: 0,
             cursor: 0,
             tag_at: None,
+            lost: false,
         });
         let arena = Arena {
             nodes: RefCell::new(vec![Node {
