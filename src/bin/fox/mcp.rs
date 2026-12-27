@@ -6,13 +6,14 @@
 //! `rmcp`'s, the official Rust SDK. Stdout carries only protocol messages:
 //! this module logs to stderr, and every process `fox_inspect` starts has
 //! its stdin closed and its output captured. Every path argument is
-//! resolved inside the root and refused if it leaves it. There are no tools
-//! that write files; the `--allow-write` gate arrives with generators
-//! (issue #147).
+//! resolved inside the root and refused if it leaves it. No tool writes
+//! files: `fox_gen_plan` returns the plan `fox gen` would apply (its diffs
+//! and contents) and never writes it; the agent applies it with
+//! `fox gen ... --write` or its own edit tools.
 
 use crate::{
     docs::{self, Lang},
-    inspect,
+    generate, inspect,
 };
 use rmcp::{
     ErrorData as McpError, RoleServer, ServerHandler, ServiceExt,
@@ -43,14 +44,16 @@ The project root is <dir> (default: the current directory); every path a
 tool receives must stay inside it. Logs go to stderr.
 
 Tools: fox_check, fox_inspect (builds the project and runs its
-examples/fox-describe.rs), fox_docs_search and fox_docs_read. No tool writes
-files. Setup for Claude Code and other clients: docs/en/mcp.md.
+examples/fox-describe.rs), fox_gen_plan (the dry run of fox gen),
+fox_docs_search and fox_docs_read. No tool writes files. Setup for Claude
+Code and other clients: docs/en/mcp.md.
 ";
 
 /// The tool names, in the order `tools/list` returns them.
-const TOOLS: [&str; 4] = [
+const TOOLS: [&str; 5] = [
     "fox_check",
     "fox_inspect",
+    "fox_gen_plan",
     "fox_docs_search",
     "fox_docs_read",
 ];
@@ -70,6 +73,7 @@ const INSTRUCTIONS: &str = "Fox tools for one project: the directory this server
 - Before using a Fox API or feature you have not checked in this session, call fox_docs_search, then fox_docs_read on the best section: the guides are the documentation of this fox version (lang \"es\" for Spanish). Every hit and read carries the guide's status, which says what kind of document it is (available, experimental, design, planned, reference or unlisted), and a notice. A non-null notice means the guide may describe things this version does not have: \"Design, not implemented in this fox version\" for an accepted design not built yet, a softer notice for a design document that may be only partly built. Do not trust a guide alone: verify the code you write from it with fox_check and the compiler (cargo build), and fox_inspect for the app as built.
 - After editing .fox templates, fox.site.json or page data, call fox_check and fix every error; each diagnostic has a stable code (FOX-T0063...) and a hint.
 - Before and after changing routes, middleware, plugins, health checks or configuration, call fox_inspect to see the app as built. It builds the project (writes target/) and runs the project's examples/fox-describe.rs, so it is not read-only, and it runs with this server's environment.
+- To add a route, a plugin or an adapter to a project made by `fox new`, call fox_gen_plan: it returns every file to create or change, with diffs and full contents, or FOX-G diagnostics with hints. Apply the plan by running its `command` with --write in the project, then run its next_steps.
 No tool writes or edits files.";
 
 pub(crate) fn main(args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -369,6 +373,25 @@ struct InspectArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct GenArgs {
+    generator: generate::Kind,
+    name: String,
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    depends_on: Option<Vec<String>>,
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    force: Option<bool>,
+    #[serde(default)]
+    project: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SearchArgs {
     query: String,
     #[serde(default)]
@@ -469,7 +492,7 @@ fn report_schema() -> Value {
                                 }
                             ]
                         },
-                        "source": {"enum": ["template", "config", "contract", "project"]}
+                        "source": {"enum": ["template", "config", "contract", "project", "generator"]}
                     }
                 }
             }
@@ -559,6 +582,19 @@ fn description_problem(description: &Value) -> Option<String> {
     None
 }
 
+/// The `fox gen --json` plan contract, docs/contracts/gen-plan-v1.schema.json.
+fn gen_plan_schema() -> Value {
+    let mut schema: Value = serde_json::from_str(include_str!(
+        "../../../docs/contracts/gen-plan-v1.schema.json"
+    ))
+    .expect("the plan schema is JSON");
+    if let Some(object) = schema.as_object_mut() {
+        object.remove("$schema");
+        object.remove("$id");
+    }
+    schema
+}
+
 /// The tools, with their schemas and annotations, as `tools/list` shows them.
 fn tools() -> Vec<Tool> {
     let section = json!({
@@ -631,6 +667,59 @@ fn tools() -> Vec<Tool> {
                 .read_only(false)
                 .destructive(false)
                 .idempotent(false)
+                .open_world(false),
+        ),
+        Tool::new(
+            "fox_gen_plan",
+            "Plan `fox gen route|plugin|adapter <name>` in a project made by `fox new` and return the plan, the same JSON as `fox gen ... --json` without --write: every file it would create or change, sorted by path, with a unified diff and the full new content, the `command` that applies it (run it with --write in the project), what it registers on the app, the features it enables and the next_steps to verify it. Read-only: it never writes, builds or runs anything. A refused plan (bad name, route already registered, existing module without force, missing `// fox:gen:` marker...) is a successful call with no files and FOX-G diagnostics, each with a hint; read diagnostics. A route is registered in src/lib.rs's `pub fn app` so fox_inspect lists it; a plugin follows the plugin ADR; an adapter follows the adapter contract. Every generated module has tests.",
+            object(json!({
+                "type": "object",
+                "required": ["generator", "name"],
+                "properties": {
+                    "generator": {"enum": ["route", "plugin", "adapter"], "description": "What to generate."},
+                    "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": generate::MAX_NAME_BYTES,
+                        "description": "snake_case: a lowercase ASCII letter, then lowercase letters, digits and single `_`; not a Rust keyword. It names src/<routes|plugins|adapters>/<name>.rs."
+                    },
+                    "method": {"enum": generate::METHODS, "description": "route only: the HTTP method. Default GET."},
+                    "path": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": generate::MAX_PATH_BYTES,
+                        "description": "route and plugin only: the route path, such as /users/:id (a plugin's takes no parameters). Default /<name with - for _>."
+                    },
+                    "depends_on": {
+                        "type": "array",
+                        "maxItems": generate::MAX_DEPENDENCIES,
+                        "items": {"type": "string", "maxLength": generate::MAX_NAME_BYTES},
+                        "description": "plugin only: names of plugins made by fox gen plugin and already registered, started before this one."
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": generate::MAX_TIMEOUT_MS,
+                        "default": generate::DEFAULT_TIMEOUT_MS,
+                        "description": "adapter only: the default call and health check deadline."
+                    },
+                    "force": {"type": "boolean", "default": false, "description": "Plan replacing a generated module that already exists (action overwrite) instead of refusing with FOX-G0003."},
+                    "project": {
+                        "type": "string",
+                        "maxLength": MAX_PATH_CHARS,
+                        "description": format!("{PATH_DESCRIPTION} The directory with the project's Cargo.toml.")
+                    }
+                },
+                "additionalProperties": false
+            })),
+        )
+        .with_title("Plan a Fox generator (dry run, never writes)")
+        .with_raw_output_schema(object(gen_plan_schema()))
+        .with_annotations(
+            ToolAnnotations::with_title("Plan a Fox generator (dry run, never writes)")
+                .read_only(true)
+                .destructive(false)
+                .idempotent(true)
                 .open_world(false),
         ),
         Tool::new(
@@ -880,6 +969,65 @@ impl FoxServer {
         Ok(structured(description, text))
     }
 
+    fn gen_plan(&self, args: GenArgs) -> ToolResult {
+        let only = |field: &str, given: bool, kinds: &[generate::Kind]| {
+            if given && !kinds.contains(&args.generator) {
+                Err(ToolError::new(
+                    "invalid_arguments",
+                    format!(
+                        "{field} does not apply to generator {:?}; see the tool's inputSchema",
+                        args.generator.word()
+                    ),
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        use generate::Kind::{Adapter, Plugin, Route};
+        only("method", args.method.is_some(), &[Route])?;
+        only("path", args.path.is_some(), &[Route, Plugin])?;
+        only("depends_on", args.depends_on.is_some(), &[Plugin])?;
+        only("timeout_ms", args.timeout_ms.is_some(), &[Adapter])?;
+        if args.name.len() > generate::MAX_NAME_BYTES * 4 {
+            return Err(ToolError::new(
+                "invalid_arguments",
+                "name is far longer than any valid name",
+            ));
+        }
+        let directory = resolve(&self.root, args.project.as_deref())?;
+        let mut request = generate::Request::new(args.generator, args.name);
+        request.method = args.method;
+        request.path = args.path;
+        request.depends_on = args.depends_on.unwrap_or_default();
+        request.timeout_ms = args.timeout_ms;
+        request.force = args.force.unwrap_or(false);
+        let plan = match generate::project_root(&directory) {
+            Ok(root) => generate::plan(&root, &request),
+            Err(diagnostic) => generate::Plan::refused(&request, vec![*diagnostic]),
+        };
+        let text = if plan.is_refused() {
+            plan.to_human()
+        } else {
+            let files = plan
+                .files
+                .iter()
+                .map(|file| format!("{} {}", file.action_word(), file.path))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "fox gen {} {} (dry run, nothing written) would {files}. Apply it in {} with: {} --write\nThen run: {}\n",
+                plan.generator.word(),
+                plan.name,
+                shown(&self.root, &directory),
+                plan.command.as_deref().unwrap_or_default(),
+                plan.next_steps.join(" && ")
+            )
+        };
+        let value = serde_json::to_value(&plan)
+            .map_err(|error| ToolError::new("internal", error.to_string()))?;
+        Ok(structured(value, text))
+    }
+
     fn docs_search(&self, args: SearchArgs) -> ToolResult {
         let lang = args.lang.unwrap_or_default();
         let limit = bounded("limit", args.limit, DEFAULT_LIMIT, MAX_LIMIT)? as usize;
@@ -1068,6 +1216,9 @@ impl ServerHandler for FoxServer {
                 Ok(args) => self.inspect(args, &context).await,
                 Err(error) => Err(error),
             },
+            "fox_gen_plan" => {
+                arguments(name, request.arguments).and_then(|args| self.gen_plan(args))
+            }
             "fox_docs_search" => {
                 arguments(name, request.arguments).and_then(|args| self.docs_search(args))
             }
@@ -1140,12 +1291,16 @@ mod tests {
             &tools[1],
             json!({"build_timeout_seconds": 60, "path": ".", "timeout_seconds": 5}),
         );
-        accepts::<SearchArgs>(
+        accepts::<GenArgs>(
             &tools[2],
+            json!({"depends_on": ["a"], "force": false, "generator": "plugin", "method": "GET", "name": "x", "path": "/x", "project": ".", "timeout_ms": 5}),
+        );
+        accepts::<SearchArgs>(
+            &tools[3],
             json!({"lang": "es", "limit": 3, "query": "rutas"}),
         );
         accepts::<ReadArgs>(
-            &tools[3],
+            &tools[4],
             json!({"guide": "inspect", "lang": "en", "section": "Usage"}),
         );
     }

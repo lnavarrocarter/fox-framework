@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- New `fox gen route|plugin|adapter <name>` ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147),
+  experimental): generators for projects made by `fox new`. A route
+  (`--method`, `--path`), a plugin following the plugin ADR (`--path`,
+  `--depends-on`; enables the `plugins` feature) or an adapter following the
+  adapter contract (`--timeout-ms`; enables `health`, and its generated
+  `Client::ping` fails closed with `Error::NotImplemented` until written)
+  is written to `src/<routes|plugins|adapters>/<name>.rs` with tests, and
+  registered with one `let app = ...::register(app)?;` line in `pub fn app`,
+  so `fox inspect` lists it. The default is a dry run that prints a unified
+  diff of every file and writes nothing; `--write` checks that nothing
+  changed since planning, stages every file and renames them into place,
+  restoring the originals on failure; an existing file is never overwritten
+  without `--force`; every path stays inside the project, refusing symbolic
+  links. `--json` prints a plan described by
+  `docs/contracts/gen-plan-v1.schema.json`. Existing files change only at
+  the new `// fox:gen:modules` and `// fox:gen:register` markers, which
+  `fox new` now writes in `src/lib.rs`, at the one-line `fox-framework`
+  dependency and at `[dev-dependencies]`. `fox new` also adds the `http`
+  and `http-body-util` dev-dependencies the generated tests use. Refusals
+  have codes in the new `FOX-G` family (`diagnostics::Source::Generator`,
+  `FOX-G0001` to `FOX-G0014`), with hints, and exit 1. `fox mcp` gains the
+  read-only `fox_gen_plan` tool, which returns the same plan and never
+  writes. Guide: `docs/en/generators.md`.
 - Docs: ADR for interactive islands hydrated with WASM, accepted by the owner
   ([#166](https://github.com/lnavarrocarter/fox-framework/issues/166), H14),
   `docs/{en,es}/islands.md`: island modules with typed `State::` fields, a
@@ -50,7 +73,7 @@
   are tool results with `isError` and `error[<code>]: <message>`. Every path
   argument is canonicalized and must stay inside the root (`..`, absolute
   paths outside it and links that leave it are refused). No tool writes
-  files; a `--allow-write` gate comes with generators (#147). Without the
+  files. Without the
   feature `fox mcp` says how to install it and exits 2. New
   `diagnostics::check_project_within`, which never reads a `fox.site.json`
   above a given root. The crate package now includes `docs/en` and

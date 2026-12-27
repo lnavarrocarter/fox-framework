@@ -71,11 +71,10 @@ not implemented yet:
   `fox check --json`. **Experimental**: [Diagnostics](diagnostics.md).
 - [#146](https://github.com/lnavarrocarter/fox-framework/issues/146):
   `fox mcp`, an MCP server that gives coding agents inspect, check,
-  generators and documentation search. **Experimental**, without
-  generators, which arrive with #147: [MCP](mcp.md).
+  generator plans and documentation search. **Experimental**: [MCP](mcp.md).
 - [#147](https://github.com/lnavarrocarter/fox-framework/issues/147):
   safe generators (`fox gen route|plugin|adapter`) whose output compiles and
-  ships with tests.
+  ships with tests. **Experimental**: [Generators](generators.md).
 - [#148](https://github.com/lnavarrocarter/fox-framework/issues/148):
   a benchmark of real tasks solved by models with Fox, to measure "faster and
   safer" instead of claiming it.

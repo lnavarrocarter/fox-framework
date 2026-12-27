@@ -174,9 +174,10 @@ fn every_config_message_has_a_code_and_every_code_is_emitted() {
 }
 
 #[test]
-fn contract_and_project_codes_are_emitted() {
+fn contract_project_and_generator_codes_are_emitted() {
     let site = source(&root().join("src/site.rs"));
     let project = source(&root().join("src/diagnostics/project.rs"));
+    let generator = source(&root().join("src/bin/fox/generate.rs"));
     let messages = literals(&site, "fail(");
     for info in catalogue().iter().filter(|i| i.status == Status::Active) {
         match info.source {
@@ -188,6 +189,11 @@ fn contract_and_project_codes_are_emitted() {
             Source::Project => assert!(
                 project.contains(&format!("\"{}\"", info.code)),
                 "{} is never emitted by the project checker",
+                info.code
+            ),
+            Source::Generator => assert!(
+                generator.contains(&format!("\"{}\"", info.code)),
+                "{} is never emitted by fox gen (src/bin/fox/generate.rs)",
                 info.code
             ),
             _ => {}

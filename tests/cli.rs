@@ -50,7 +50,17 @@ fn generated_project_compiles_and_existing_directories_are_not_overwritten() {
     // without serving, by examples/fox-describe.rs.
     let read = |path: &str| fs::read_to_string(Path::new(project).join(path)).unwrap();
     let main = read("src/main.rs");
-    assert!(read("src/lib.rs").contains("pub fn app(config: ServerConfig)"));
+    let library = read("src/lib.rs");
+    assert!(library.contains("pub fn app(config: ServerConfig)"));
+    // The insertion points of `fox gen`, once each.
+    for marker in ["\n// fox:gen:modules ", "\n    // fox:gen:register "] {
+        assert_eq!(library.matches(marker).count(), 1, "{marker}");
+    }
+    let manifest = read("Cargo.toml");
+    assert!(
+        manifest.ends_with("\n[dev-dependencies]\nhttp = \"1\"\nhttp-body-util = \"0.1\"\n"),
+        "{manifest}"
+    );
     assert!(main.contains("hello_fox::app(config)?.bind()"));
     let describe = read("examples/fox-describe.rs");
     assert!(describe.contains("hello_fox::app(fox_framework::ServerConfig::default())?"));
@@ -66,6 +76,9 @@ fn generated_project_compiles_and_existing_directories_are_not_overwritten() {
         "/llms.txt",
         "/llms-full.txt",
         "fox inspect",
+        "fox gen route",
+        "// fox:gen:register",
+        "fox_gen_plan",
     ] {
         assert!(agents.contains(expected), "AGENTS.md lacks {expected}");
     }
@@ -124,6 +137,7 @@ fn invalid_arguments_fail_without_creating_a_project() {
         ("alloc", "alloc"),
         ("test", "test"),
         ("proc-macro", "proc_macro"),
+        ("http-body-util", "http_body_util"),
     ] {
         let project = temp.0.join(name);
         let output = cli(&["new", project.to_str().unwrap()]);

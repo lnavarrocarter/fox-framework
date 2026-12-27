@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lnavarrocarter.github.io/fox-framework/contracts/gen-plan-v1.schema.json",
+  "title": "Fox generation plan, format_version 1",
+  "description": "Output of `fox gen <route|plugin|adapter> <name> --json` and of the fox_gen_plan MCP tool. A plan lists every file the generator creates or changes, with its full new content and a unified diff, or the FOX-G diagnostics that refuse it (then files is empty and nothing was written). New optional fields may appear within format_version 1; removing a field or changing its meaning bumps the version.",
+  "type": "object",
+  "required": ["format_version", "kind", "generator", "name", "mode", "written", "command", "registers", "features", "files", "next_steps", "diagnostics"],
+  "properties": {
+    "format_version": {"const": 1},
+    "kind": {"description": "Always fox.gen.plan.", "const": "fox.gen.plan"},
+    "generator": {"enum": ["route", "plugin", "adapter"]},
+    "name": {"description": "The name as given; valid only when the plan is not refused.", "type": "string"},
+    "mode": {"description": "dry_run unless --write was given. A plan refused while writing has mode write and written false.", "enum": ["dry_run", "write"]},
+    "written": {"description": "Whether every file of the plan was written. Always false for a dry run and for a refused plan.", "type": "boolean"},
+    "command": {"description": "The request with every option explicit, without --write or --json: run it with --write in the project directory to apply this plan. Null when refused.", "type": ["string", "null"]},
+    "registers": {
+      "description": "What the generated code registers on the app built by pub fn app, as fox inspect will list it. Null when refused.",
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["module", "method", "path", "plugin", "health_check"],
+          "properties": {
+            "module": {"description": "The generated module, such as routes::users.", "type": "string", "pattern": "^(routes|plugins|adapters)::[a-z][a-z0-9_]*$"},
+            "method": {"description": "The route's method (GET for a plugin's route); null for an adapter.", "enum": ["GET", "POST", "PUT", "PATCH", "DELETE", null]},
+            "path": {"description": "The route's path pattern; null for an adapter.", "type": ["string", "null"]},
+            "plugin": {"description": "The plugin's name (kebab-case); null unless generator is plugin.", "type": ["string", "null"]},
+            "health_check": {"description": "The adapter's health check name; null unless generator is adapter.", "type": ["string", "null"]}
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "features": {
+      "description": "fox-framework cargo features the generated code needs; the plan enables those missing in Cargo.toml.",
+      "type": "array",
+      "items": {"enum": ["plugins", "health"]},
+      "uniqueItems": true
+    },
+    "files": {
+      "description": "Every file created or changed, sorted by path. Empty when refused.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "action", "diff", "content"],
+        "properties": {
+          "path": {"description": "Relative to the project root, with / separators, never .. or absolute.", "type": "string", "pattern": "^(Cargo\\.toml|src/[a-z0-9_/]+\\.rs)$"},
+          "action": {"description": "create: the file does not exist; modify: an existing file changes at an insertion point; overwrite: an existing generated module is replaced (--force).", "enum": ["create", "modify", "overwrite"]},
+          "diff": {"description": "Unified diff with three lines of context, from /dev/null for created files, with a/ and b/ prefixes as git diff prints them.", "type": "string", "minLength": 1},
+          "content": {"description": "The whole new content of the file.", "type": "string"}
+        },
+        "additionalProperties": false
+      }
+    },
+    "next_steps": {
+      "description": "Commands to run in the project after writing, in order. Empty when refused.",
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "diagnostics": {
+      "description": "Why the plan was refused, every problem found at once; empty when it was not. Fix by code and hint, not by parsing message.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["code", "severity", "message", "hint", "file", "span", "source"],
+        "properties": {
+          "code": {"type": "string", "pattern": "^FOX-G[0-9]{4}$"},
+          "severity": {"const": "error"},
+          "message": {"type": "string"},
+          "hint": {"type": "string"},
+          "file": {"description": "The project file the problem is about, relative to the root, or null.", "type": ["string", "null"]},
+          "span": {"type": "null"},
+          "source": {"const": "generator"}
+        }
+      }
+    }
+  },
+  "additionalProperties": false
+}

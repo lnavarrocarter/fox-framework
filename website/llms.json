@@ -37,7 +37,8 @@
         {"guide": "telemetry.md", "status": "available", "description": "Request span conventions and the OpenTelemetry exporter"},
         {"guide": "plugin-api.md", "status": "experimental", "description": "Plugins behind the `plugins` feature: ordered start and shutdown, typed services and an inspectable snapshot"},
         {"guide": "inspect.md", "status": "experimental", "description": "`fox inspect --json`: routes, middleware, plugins, health checks, OpenAPI path, features and config schema as versioned JSON, without values or secrets"},
-        {"guide": "mcp.md", "status": "experimental", "description": "`fox mcp`: a stdio MCP server for coding agents with fox_check, fox_inspect and search over the embedded guides; path arguments are confined to one project root"}
+        {"guide": "mcp.md", "status": "experimental", "description": "`fox mcp`: a stdio MCP server for coding agents with fox_check, fox_inspect, fox_gen_plan and search over the embedded guides; path arguments are confined to one project root"},
+        {"guide": "generators.md", "status": "experimental", "description": "`fox gen route|plugin|adapter`: generated, tested code registered in `pub fn app`; a dry run with unified diffs by default, `--write` applies all files or none, never overwrites without `--force`, JSON plan and FOX-G codes"}
       ]
     },
     {

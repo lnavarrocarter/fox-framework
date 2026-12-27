@@ -106,6 +106,14 @@ const UNREACHABLE: &[(&str, &str)] = &[
         "FOX-P0002",
         "emitted by a `fox` built without the `site` feature; covered by tests/check_without_site.rs",
     ),
+    (
+        "FOX-G0013",
+        "needs a file to change between planning and writing; triggered by the `fox gen` unit tests in src/bin/fox/generate.rs",
+    ),
+    (
+        "FOX-G0014",
+        "needs an I/O failure while writing; triggered by the `fox gen` unit tests in src/bin/fox/generate.rs",
+    ),
 ];
 
 type Case = (&'static str, Option<(usize, usize)>, Option<Diagnostic>);
@@ -879,11 +887,91 @@ fn project_cases() -> Vec<Case> {
     cases
 }
 
+/// `fox gen <args> --json` in `directory`: its first diagnostic.
+fn generator(directory: &Path, args: &[&str]) -> Option<Diagnostic> {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_fox"))
+        .arg("gen")
+        .args(args)
+        .arg("--json")
+        .current_dir(directory)
+        .output()
+        .unwrap();
+    let plan: Value = serde_json::from_slice(&output.stdout).ok()?;
+    serde_json::from_value(plan["diagnostics"].get(0)?.clone()).ok()
+}
+
+fn generator_cases() -> Vec<Case> {
+    let library = include_str!("../src/scaffold/lib.rs");
+    let manifest = "[package]\nname = \"app\"\n\n[dependencies]\nfox-framework = \"2\"\n";
+    let project = Temp::new();
+    project
+        .write("Cargo.toml", manifest)
+        .write("src/lib.rs", library)
+        .write("src/routes/taken.rs", "");
+    let unmarked = Temp::new();
+    unmarked
+        .write("Cargo.toml", manifest)
+        .write("src/lib.rs", "pub fn app() {}\n");
+    let table = Temp::new();
+    table
+        .write(
+            "Cargo.toml",
+            "[dependencies.fox-framework]\nversion = \"2\"\n",
+        )
+        .write("src/lib.rs", library);
+    let empty = Temp::new();
+    let dir = project.0.as_path();
+    let mut cases: Vec<Case> = vec![
+        ("FOX-G0001", None, generator(dir, &["route", "Users"])),
+        ("FOX-G0002", None, generator(dir, &["route", "type"])),
+        ("FOX-G0003", None, generator(dir, &["route", "taken"])),
+        (
+            "FOX-G0004",
+            None,
+            generator(dir, &["route", "a", "--method", "get"]),
+        ),
+        (
+            "FOX-G0005",
+            None,
+            generator(dir, &["route", "a", "--path", "a"]),
+        ),
+        (
+            "FOX-G0006",
+            None,
+            generator(dir, &["route", "a", "--path", "/hello/:x"]),
+        ),
+        (
+            "FOX-G0007",
+            None,
+            generator(dir, &["plugin", "a", "--depends-on", "missing"]),
+        ),
+        ("FOX-G0008", None, generator(&empty.0, &["route", "a"])),
+        ("FOX-G0009", None, generator(&unmarked.0, &["route", "a"])),
+        ("FOX-G0010", None, generator(&table.0, &["adapter", "a"])),
+        (
+            "FOX-G0012",
+            None,
+            generator(dir, &["adapter", "a", "--timeout-ms", "0"]),
+        ),
+    ];
+    #[cfg(unix)]
+    {
+        let linked = Temp::new();
+        linked
+            .write("Cargo.toml", manifest)
+            .write("src/lib.rs", library);
+        std::os::unix::fs::symlink(&empty.0, linked.0.join("src/adapters")).unwrap();
+        cases.push(("FOX-G0011", None, generator(&linked.0, &["adapter", "a"])));
+    }
+    cases
+}
+
 fn all_cases() -> Vec<Case> {
     let mut cases = template_cases();
     cases.extend(config_cases());
     cases.extend(contract_cases());
     cases.extend(project_cases());
+    cases.extend(generator_cases());
     cases
 }
 

@@ -111,6 +111,7 @@ pub fn catalogue_markdown() -> String {
         (Source::Config, "Configuration (`FOX-C`)"),
         (Source::Contract, "Contract files (`FOX-K`)"),
         (Source::Project, "Project checker (`FOX-P`)"),
+        (Source::Generator, "Generators (`FOX-G`)"),
     ] {
         out.push_str(&format!(
             "### {heading}\n\n| Code | Maps from | Severity | Title | Explanation | Fix |\n| --- | --- | --- | --- | --- | --- |\n"
@@ -1699,6 +1700,161 @@ static CATALOGUE: &[CodeInfo] = &[
             "Name outside every site is not UTF-8",
             "A file name outside every site `fox check` found is not valid UTF-8. It is not named like a `.fox` file or a `fox.site.json`, so no site uses it. A directory with such a name is `FOX-P0008`, an error, because nothing under it was checked.",
             "Rename it with a UTF-8 name if a site should use it.",
+        ],
+    ),
+    // Generators (`fox gen`).
+    entry(
+        "FOX-G0001",
+        Source::Generator,
+        "invalid_name",
+        Severity::Error,
+        [
+            "Name is not a snake_case identifier",
+            "`fox gen` names a module, its functions and (for plugins) the plugin after `<name>`, so it must be a lowercase ASCII letter followed by lowercase letters, digits and single `_`, at most 48 bytes, without a trailing `_`.",
+            "Use a snake_case name such as `users` or `audit_log`; the message suggests one when it can.",
+        ],
+    ),
+    entry(
+        "FOX-G0002",
+        Source::Generator,
+        "reserved_name",
+        Severity::Error,
+        [
+            "Name is a Rust keyword or a used crate",
+            "A module named like a keyword (`fn`, `gen`, `self`...) does not compile, and one named like a crate the generated code uses (`std`, `http`, `serde_json`...) would shadow it.",
+            "Choose another name, for example with a suffix: `type_api` instead of `type`.",
+        ],
+    ),
+    entry(
+        "FOX-G0003",
+        Source::Generator,
+        "file_exists",
+        Severity::Error,
+        [
+            "Generated module already exists",
+            "The file `fox gen` would create, `src/<routes|plugins|adapters>/<name>.rs`, is already there. `fox gen` never overwrites a file unless asked.",
+            "Choose another name, or pass `--force` to regenerate the module (its registration lines are not duplicated).",
+        ],
+    ),
+    entry(
+        "FOX-G0004",
+        Source::Generator,
+        "invalid_method",
+        Severity::Error,
+        [
+            "Method is not supported by fox gen route",
+            "`fox gen route --method` takes GET, POST, PUT, PATCH or DELETE, in capitals. Fox answers `HEAD` like `GET`.",
+            "Pass one of GET, POST, PUT, PATCH or DELETE, such as `--method POST`.",
+        ],
+    ),
+    entry(
+        "FOX-G0005",
+        Source::Generator,
+        "invalid_path",
+        Severity::Error,
+        [
+            "Route path is not accepted",
+            "A generated route path starts with `/`, has no empty segment or trailing `/`, is at most 200 bytes, and has segments of `A-Z a-z 0-9 . _ ~ -` or `:param` with a snake_case parameter name used once. A plugin's generated route takes no parameters.",
+            "Write the path like `/users/:id` or `/v1/orders`.",
+        ],
+    ),
+    entry(
+        "FOX-G0006",
+        Source::Generator,
+        "route_taken",
+        Severity::Error,
+        [
+            "Route is already registered",
+            "The same method and path shape (literal segments equal, `:param` segments in the same places) is already registered in `src/` with a literal `Method::X, \"/path\"` or a generated module's `METHOD` and `PATH`. Fox's router would refuse the second one.",
+            "Choose another path or method, or change the existing route first; `fox inspect` lists every route.",
+        ],
+    ),
+    entry(
+        "FOX-G0007",
+        Source::Generator,
+        "unknown_dependency",
+        Severity::Error,
+        [
+            "Plugin dependency is not a generated plugin",
+            "`fox gen plugin --depends-on <name>` must name a plugin made by `fox gen plugin` and already registered in `src/lib.rs`: Fox needs a plugin's dependencies registered, and starts them, before it. A plugin cannot depend on itself.",
+            "Generate the dependency first (`fox gen plugin <name> --write`), then the plugin that depends on it.",
+        ],
+    ),
+    entry(
+        "FOX-G0008",
+        Source::Generator,
+        "not_a_fox_project",
+        Severity::Error,
+        [
+            "Not a project made by fox new",
+            "`fox gen` works on the layout `fox new` creates: `Cargo.toml`, and `src/lib.rs` with `pub fn app(config: ServerConfig)`.",
+            "Run `fox gen` in the project directory or pass `--project <dir>`; create a project with `fox new <dir>`.",
+        ],
+    ),
+    entry(
+        "FOX-G0009",
+        Source::Generator,
+        "insertion_point_missing",
+        Severity::Error,
+        [
+            "Insertion marker missing or repeated",
+            "`fox gen` changes existing files only at marker lines: `// fox:gen:modules` where `pub mod` lines go and `// fox:gen:register` inside `pub fn app` before `Ok(app)`, each exactly once. Projects made before the markers existed, or edited, lack them.",
+            "Add the marker line the message names, exactly once, at the place it describes, then run `fox gen` again.",
+        ],
+    ),
+    entry(
+        "FOX-G0010",
+        Source::Generator,
+        "unsupported_manifest",
+        Severity::Error,
+        [
+            "Cargo.toml dependency cannot be edited",
+            "`fox gen` enables `fox-framework` features only on a one-line `fox-framework = \"<version>\"` or `fox-framework = { ... }` entry in `[dependencies]`; a `[dependencies.fox-framework]` table, a multi-line entry, a comment or `workspace = true` is left alone.",
+            "Add the features the message names to the fox-framework dependency yourself, then run `fox gen` again.",
+        ],
+    ),
+    entry(
+        "FOX-G0011",
+        Source::Generator,
+        "path_outside_project",
+        Severity::Error,
+        [
+            "Path leaves the project",
+            "Every file `fox gen` reads or writes is a plain path inside the project root, reached without symbolic links, so a link cannot redirect a write outside the project.",
+            "Replace the symbolic link with a real directory or file, or run `fox gen` where the files really are.",
+        ],
+    ),
+    entry(
+        "FOX-G0012",
+        Source::Generator,
+        "invalid_option",
+        Severity::Error,
+        [
+            "Option value is out of range",
+            "An option value is outside its documented range or repeated: `--timeout-ms` is 1 to 60000, and each `--depends-on` is given once, at most 16 times.",
+            "Pass a value within the range `fox gen <generator> --help` shows.",
+        ],
+    ),
+    entry(
+        "FOX-G0013",
+        Source::Generator,
+        "project_changed",
+        Severity::Error,
+        [
+            "Project changed after planning",
+            "A file `fox gen --write` planned to create or change was created or modified before it was written, so the plan no longer applies. Nothing was written.",
+            "Run `fox gen` again to plan against the current files.",
+        ],
+    ),
+    entry(
+        "FOX-G0014",
+        Source::Generator,
+        "write_failed",
+        Severity::Error,
+        [
+            "Writing the plan failed",
+            "Creating a directory, staging a file or renaming it into place failed. `fox gen` stages every file first and restores the files it already replaced, so the project is left as it was unless the message says restoring failed too.",
+            "Fix the cause in the message (permissions, disk space), then run `fox gen --write` again.",
         ],
     ),
 ];

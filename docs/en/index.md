@@ -25,6 +25,7 @@ The [engine](engine.md) remains experimental, without a stable-release claim.
 - [Plugins: core trait and registry](plugin-api.md)
 - [Inspect: the app as structure (`fox inspect --json`)](inspect.md)
 - [MCP: Fox tools for coding agents (`fox mcp`)](mcp.md)
+- [Generators: routes, plugins and adapters (`fox gen`)](generators.md)
 - [Configurable generation of typed AI data](ai.md)
 - [Model providers: Anthropic, Ollama, GitHub Models and OpenAI-compatible](models.md)
 - [Agents: bounded tool loops over any model](agents.md)

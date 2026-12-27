@@ -263,6 +263,7 @@ fn tools_are_listed_with_schemas_annotations_and_instructions() {
         [
             "fox_check",
             "fox_inspect",
+            "fox_gen_plan",
             "fox_docs_search",
             "fox_docs_read"
         ]
@@ -300,11 +301,23 @@ fn tools_are_listed_with_schemas_annotations_and_instructions() {
         inspect["inputSchema"]["properties"]["build_timeout_seconds"]["maximum"],
         86400
     );
-    let search = &tools[2]["inputSchema"];
+    let plan = &tools[2];
+    let description = plan["description"].as_str().unwrap();
+    assert!(description.contains("never writes"), "{description}");
+    assert_eq!(
+        plan["inputSchema"]["required"],
+        json!(["generator", "name"])
+    );
+    assert_eq!(
+        plan["inputSchema"]["properties"]["generator"]["enum"],
+        json!(["route", "plugin", "adapter"])
+    );
+    assert_eq!(plan["annotations"]["idempotentHint"], true);
+    let search = &tools[3]["inputSchema"];
     assert_eq!(search["required"], json!(["query"]));
     assert_eq!(search["properties"]["limit"]["maximum"], 20);
     assert_eq!(search["properties"]["lang"]["enum"], json!(["en", "es"]));
-    let read = &tools[3]["inputSchema"];
+    let read = &tools[4]["inputSchema"];
     assert!(
         read["properties"]["guide"]["enum"]
             .as_array()
@@ -632,7 +645,7 @@ fn unknown_tools_and_invalid_arguments_are_reported() {
         response["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("fox_check, fox_inspect, fox_docs_search, fox_docs_read")
+            .contains("fox_check, fox_inspect, fox_gen_plan, fox_docs_search, fox_docs_read")
     );
     for (tool, arguments, says) in [
         (
@@ -678,6 +691,21 @@ fn unknown_tools_and_invalid_arguments_are_reported() {
             json!({"cargo_args": ["--bin", "server"]}),
             "unknown field `cargo_args`",
         ),
+        (
+            "fox_gen_plan",
+            json!({"generator": "route", "name": "users", "write": true}),
+            "unknown field `write`",
+        ),
+        (
+            "fox_gen_plan",
+            json!({"generator": "view", "name": "users"}),
+            "unknown variant `view`",
+        ),
+        (
+            "fox_gen_plan",
+            json!({"generator": "adapter", "name": "x", "path": "/x"}),
+            "path does not apply to generator \"adapter\"",
+        ),
     ] {
         let result = client.call(tool, arguments.clone());
         assert_tool_error(&result, "invalid_arguments");
@@ -705,6 +733,120 @@ fn usage_errors_exit_2_and_print_nothing_on_stdout() {
 
 /// `fox_inspect` on a project made by `fox new`, built offline into the
 /// scaffold target directory the CLI tests share.
+/// Every file under `root` with its content.
+fn files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(directory) = stack.pop() {
+        for entry in fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path.clone());
+                out.push((path, Vec::new()));
+            } else {
+                let bytes = fs::read(&path).unwrap();
+                out.push((path, bytes));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn fox_gen_plan_returns_the_dry_run_and_never_writes() {
+    let temp = Temp::new();
+    let project = temp.0.join("gen-fox");
+    let created = Command::new(env!("CARGO_BIN_EXE_fox"))
+        .arg("new")
+        .arg(&project)
+        .args(["--framework-path", env!("CARGO_MANIFEST_DIR")])
+        .output()
+        .unwrap();
+    assert!(created.status.success());
+    let before = files(&temp.0);
+    let mut client = Client::start(&temp.0);
+    let tools = list_tools(&mut client);
+    let planned = client.call(
+        "fox_gen_plan",
+        json!({"generator": "route", "name": "users", "method": "POST", "path": "/users/:id", "project": "gen-fox"}),
+    );
+    assert_valid_output(&tools, "fox_gen_plan", &planned);
+    let plan = &planned["structuredContent"];
+    assert_eq!(plan["kind"], "fox.gen.plan");
+    assert_eq!(plan["mode"], "dry_run");
+    assert_eq!(plan["written"], false);
+    assert_eq!(
+        plan["command"],
+        "fox gen route users --method POST --path /users/:id"
+    );
+    assert_eq!(plan["registers"]["path"], "/users/:id");
+    let paths: Vec<_> = plan["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        ["src/lib.rs", "src/routes.rs", "src/routes/users.rs"]
+    );
+    assert!(
+        summary(&planned).contains("--write"),
+        "{}",
+        summary(&planned)
+    );
+    // The CLI dry run prints the same plan.
+    let cli = Command::new(env!("CARGO_BIN_EXE_fox"))
+        .args([
+            "gen",
+            "route",
+            "users",
+            "--method",
+            "POST",
+            "--path",
+            "/users/:id",
+            "--json",
+        ])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&cli.stdout).unwrap(), *plan);
+
+    // A refused plan is a successful call with FOX-G diagnostics.
+    let refused = client.call(
+        "fox_gen_plan",
+        json!({"generator": "plugin", "name": "Audit", "project": "gen-fox"}),
+    );
+    assert_valid_output(&tools, "fox_gen_plan", &refused);
+    let diagnostics = &refused["structuredContent"]["diagnostics"];
+    assert_eq!(diagnostics[0]["code"], "FOX-G0001");
+    assert!(summary(&refused).contains("error[FOX-G0001]"));
+    // The root itself has no Cargo.toml.
+    let root = client.call(
+        "fox_gen_plan",
+        json!({"generator": "adapter", "name": "billing"}),
+    );
+    assert_eq!(
+        root["structuredContent"]["diagnostics"][0]["code"],
+        "FOX-G0008"
+    );
+
+    // Options of another generator, and paths out of the root, are refused.
+    let wrong = client.call(
+        "fox_gen_plan",
+        json!({"generator": "plugin", "name": "audit", "method": "GET", "project": "gen-fox"}),
+    );
+    assert_tool_error(&wrong, "invalid_arguments");
+    let outside = client.call(
+        "fox_gen_plan",
+        json!({"generator": "route", "name": "users", "project": ".."}),
+    );
+    assert_tool_error(&outside, "path_outside_root");
+    client.finish();
+    assert_eq!(files(&temp.0), before);
+}
+
 #[test]
 fn fox_inspect_describes_a_generated_project() {
     let temp = Temp::new();
@@ -886,7 +1028,7 @@ fn fox_inspect_is_bounded_by_its_timeout_and_cancellable() {
     assert!(cancelled_at.elapsed() < Duration::from_secs(5));
     // The session still works.
     let tools = list_tools(&mut client);
-    assert_eq!(tools.as_array().unwrap().len(), 4);
+    assert_eq!(tools.as_array().unwrap().len(), 5);
     let found = client.call("fox_docs_search", json!({"query": "inspect"}));
     assert_eq!(found["isError"], false);
     client.finish();

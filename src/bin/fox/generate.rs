@@ -1,0 +1,2795 @@
+//! `fox gen route|plugin|adapter <name>`: generate a route, a plugin or an
+//! adapter into a project made by `fox new` (docs/en/generators.md).
+//!
+//! Generation is a pure plan first: [`plan`] reads the project and returns
+//! every file it would create or change, with its new content and a unified
+//! diff, or the diagnostics (`FOX-G` codes) that refuse it. Nothing is
+//! written unless the caller then calls [`write`] (`--write`), which stages
+//! every file beside its target and renames them into place, restoring the
+//! originals if a step fails.
+//!
+//! Existing files are changed only at documented insertion points: the
+//! `// fox:gen:modules` and `// fox:gen:register` marker lines that `fox new`
+//! puts in `src/lib.rs` (and `fox gen` in `src/routes.rs`, `src/plugins.rs`
+//! and `src/adapters.rs`), the single-line `fox-framework` dependency and the
+//! `[dev-dependencies]` table of `Cargo.toml`. Anything else is refused with
+//! the exact line to add. Every path stays inside the project root.
+
+use fox_framework::diagnostics::Diagnostic;
+use serde::Serialize;
+use std::{
+    ffi::OsString,
+    fmt::Write as _,
+    fs, io,
+    path::{Component, Path, PathBuf},
+    process::ExitCode,
+};
+
+pub(crate) const USAGE: &str = "Usage:
+  fox gen route <name> [--method <METHOD>] [--path <path>] [common options]
+  fox gen plugin <name> [--path <path>] [--depends-on <plugin>]... [common options]
+  fox gen adapter <name> [--timeout-ms <1-60000>] [common options]
+
+Common options:
+  --project <dir>  The project made by `fox new` (default: the current directory).
+  --write          Apply the plan. Without it, fox gen is a dry run: it prints
+                   the unified diff of every file it would create or change and
+                   writes nothing.
+  --force          Replace a generated module file that already exists.
+  --json           Print the plan as JSON (docs/contracts/gen-plan-v1.schema.json).
+
+<name> is snake_case: a lowercase ASCII letter, then lowercase letters, digits
+and single `_`, at most 48 bytes, not a Rust keyword.
+route:   --method GET|POST|PUT|PATCH|DELETE (default GET); --path (default
+         /<name with - for _>), segments of A-Z a-z 0-9 . _ ~ - or :param.
+plugin:  --path for the plugin's route (default /<name with - for _>);
+         --depends-on names a plugin made by `fox gen plugin`, repeatable.
+adapter: --timeout-ms sets the default call and health check deadline (2000).
+
+Exit status: 0 planned (or written with --write), 1 refused (diagnostics with
+FOX-G codes), 2 usage error. See docs/en/generators.md.
+";
+
+/// Why a step refused: one diagnostic, boxed because it is large and the
+/// happy path should stay small.
+pub(crate) type Refusal = Box<Diagnostic>;
+
+/// Version of the JSON plan. It changes only when a field is removed or
+/// changes meaning; new fields may appear within a version.
+pub(crate) const FORMAT_VERSION: u32 = 1;
+/// The longest generated name, in bytes (the plugin name limit).
+pub(crate) const MAX_NAME_BYTES: usize = 48;
+/// The longest route path, in bytes.
+pub(crate) const MAX_PATH_BYTES: usize = 200;
+/// The longest path parameter name, in bytes.
+const MAX_PARAM_BYTES: usize = 32;
+/// The most `--depends-on` plugins.
+pub(crate) const MAX_DEPENDENCIES: usize = 16;
+pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 2000;
+pub(crate) const MAX_TIMEOUT_MS: u64 = 60_000;
+/// Methods `fox gen route` accepts.
+pub(crate) const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+/// Source files the route scan reads at most, and their largest size.
+const MAX_SCANNED_FILES: usize = 2000;
+const MAX_SCANNED_BYTES: u64 = 1024 * 1024;
+/// The marker lines.
+pub(crate) const MODULES_MARKER: &str = "// fox:gen:modules";
+pub(crate) const REGISTER_MARKER: &str = "// fox:gen:register";
+/// The dev-dependencies the generated route and plugin tests use.
+const TEST_DEPENDENCIES: [(&str, &str); 2] = [("http", "\"1\""), ("http-body-util", "\"0.1\"")];
+
+/// Rust keywords (strict, reserved and edition 2024's `gen`): a module
+/// cannot be named like one.
+const KEYWORDS: [&str; 52] = [
+    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
+    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
+    "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
+    "where", "while", "abstract", "become", "box", "do", "final", "gen", "macro", "override",
+    "priv", "try", "typeof", "unsized", "virtual", "yield", "union",
+];
+
+/// Crate names a module would shadow in the generated code.
+const RESERVED: [&str; 12] = [
+    "std",
+    "core",
+    "alloc",
+    "proc_macro",
+    "test",
+    "fox_framework",
+    "serde_json",
+    "tokio",
+    "tracing",
+    "tracing_subscriber",
+    "http",
+    "http_body_util",
+];
+
+/// What to generate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kind {
+    Route,
+    Plugin,
+    Adapter,
+}
+
+impl Kind {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "route" => Some(Self::Route),
+            "plugin" => Some(Self::Plugin),
+            "adapter" => Some(Self::Adapter),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Route => "route",
+            Self::Plugin => "plugin",
+            Self::Adapter => "adapter",
+        }
+    }
+
+    /// The directory and module list of this kind: `routes`, `plugins` or
+    /// `adapters`.
+    fn module(self) -> &'static str {
+        match self {
+            Self::Route => "routes",
+            Self::Plugin => "plugins",
+            Self::Adapter => "adapters",
+        }
+    }
+
+    /// The `fox-framework` features the generated code needs.
+    fn features(self) -> &'static [&'static str] {
+        match self {
+            Self::Route => &[],
+            Self::Plugin => &["plugins"],
+            Self::Adapter => &["health"],
+        }
+    }
+
+    /// Whether the generated tests need [`TEST_DEPENDENCIES`].
+    fn needs_test_dependencies(self) -> bool {
+        matches!(self, Self::Route | Self::Plugin)
+    }
+}
+
+/// One generation request: the generator, the name and its options, as
+/// given on the command line or to `fox_gen_plan`.
+#[derive(Clone, Debug)]
+pub(crate) struct Request {
+    pub(crate) kind: Kind,
+    pub(crate) name: String,
+    pub(crate) method: Option<String>,
+    pub(crate) path: Option<String>,
+    pub(crate) depends_on: Vec<String>,
+    pub(crate) timeout_ms: Option<u64>,
+    pub(crate) force: bool,
+}
+
+impl Request {
+    pub(crate) fn new(kind: Kind, name: impl Into<String>) -> Self {
+        Self {
+            kind,
+            name: name.into(),
+            method: None,
+            path: None,
+            depends_on: Vec::new(),
+            timeout_ms: None,
+            force: false,
+        }
+    }
+}
+
+/// What a plan does to one file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Action {
+    /// The file does not exist yet.
+    Create,
+    /// An existing file changes at an insertion point.
+    Modify,
+    /// An existing generated module is replaced (`--force`).
+    Overwrite,
+}
+
+/// One file of a plan.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct PlannedFile {
+    /// Relative to the project root, with `/` separators.
+    pub(crate) path: String,
+    pub(crate) action: Action,
+    /// The unified diff from the current content (or `/dev/null`).
+    pub(crate) diff: String,
+    /// The whole new content.
+    pub(crate) content: String,
+    /// The content read while planning, to detect a change before writing.
+    #[serde(skip)]
+    original: Option<String>,
+}
+
+/// Dry run or written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Mode {
+    DryRun,
+    Write,
+}
+
+/// A generation plan, as `fox gen --json` prints it.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct Plan {
+    pub(crate) format_version: u32,
+    /// Always `fox.gen.plan`.
+    pub(crate) kind: &'static str,
+    pub(crate) generator: Kind,
+    pub(crate) name: String,
+    pub(crate) mode: Mode,
+    /// Whether the files were written.
+    pub(crate) written: bool,
+    /// The same request with every option explicit, without `--write`;
+    /// null when refused.
+    pub(crate) command: Option<String>,
+    /// What the generated code adds to the app: the route (method and path),
+    /// the plugin name, or the health check name; null when refused.
+    pub(crate) registers: Option<Registers>,
+    /// `fox-framework` features the plan enables in Cargo.toml.
+    pub(crate) features: Vec<&'static str>,
+    /// Every file created or changed, sorted by path. Empty when refused.
+    pub(crate) files: Vec<PlannedFile>,
+    /// Commands to run after writing.
+    pub(crate) next_steps: Vec<String>,
+    /// Why the plan was refused; empty when it was not.
+    pub(crate) diagnostics: Vec<Diagnostic>,
+}
+
+/// What the generated item registers on the app.
+#[derive(Clone, Debug, Default, Serialize)]
+pub(crate) struct Registers {
+    /// `routes::<name>` for a route.
+    pub(crate) module: String,
+    /// The route's (or the plugin route's) method, or null for an adapter.
+    pub(crate) method: Option<String>,
+    /// The route's (or the plugin route's) path, or null for an adapter.
+    pub(crate) path: Option<String>,
+    /// The plugin's name (`audit-log`), or null.
+    pub(crate) plugin: Option<String>,
+    /// The adapter's health check name, or null.
+    pub(crate) health_check: Option<String>,
+}
+
+impl Plan {
+    pub(crate) fn refused(request: &Request, diagnostics: Vec<Diagnostic>) -> Self {
+        Self {
+            format_version: FORMAT_VERSION,
+            kind: "fox.gen.plan",
+            generator: request.kind,
+            name: request.name.clone(),
+            mode: Mode::DryRun,
+            written: false,
+            command: None,
+            registers: None,
+            features: Vec::new(),
+            files: Vec::new(),
+            next_steps: Vec::new(),
+            diagnostics,
+        }
+    }
+
+    pub(crate) fn is_refused(&self) -> bool {
+        !self.diagnostics.is_empty()
+    }
+
+    /// The plan as text: a summary line, then every diff.
+    pub(crate) fn to_human(&self) -> String {
+        let mut out = String::new();
+        if self.is_refused() {
+            let _ = writeln!(
+                out,
+                "fox gen {} {}: refused, nothing written.",
+                self.generator.word(),
+                self.name
+            );
+            for diagnostic in &self.diagnostics {
+                let place = diagnostic
+                    .file
+                    .as_deref()
+                    .map(|file| format!(" {file}"))
+                    .unwrap_or_default();
+                let _ = writeln!(
+                    out,
+                    "error[{}]{place}: {}\n  hint: {}",
+                    diagnostic.code, diagnostic.message, diagnostic.hint
+                );
+            }
+            return out;
+        }
+        for file in &self.files {
+            out.push_str(&file.diff);
+        }
+        let files = self
+            .files
+            .iter()
+            .map(|file| format!("{} {}", file.action_word(), file.path))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if self.written {
+            let _ = writeln!(
+                out,
+                "fox gen {} {}: wrote {files}.\nNext: {}",
+                self.generator.word(),
+                self.name,
+                self.next_steps.join(" && ")
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "fox gen {} {}: dry run, nothing written. Would {files}.\nApply with: {} --write",
+                self.generator.word(),
+                self.name,
+                self.command.as_deref().unwrap_or_default()
+            );
+        }
+        out
+    }
+}
+
+impl PlannedFile {
+    /// `create`, `modify` or `overwrite`.
+    pub(crate) fn action_word(&self) -> &'static str {
+        self.action.word()
+    }
+}
+
+impl Action {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Create => "create",
+            Self::Modify => "modify",
+            Self::Overwrite => "overwrite",
+        }
+    }
+}
+
+/// `fox gen ...` from the command line.
+pub(crate) fn main(args: impl Iterator<Item = OsString>) -> ExitCode {
+    let parsed = match parse(args) {
+        Ok(Some(parsed)) => parsed,
+        Ok(None) => {
+            print!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(message) => {
+            eprintln!("fox gen: {message}\n\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    let root = match project_root(&parsed.project) {
+        Ok(root) => root,
+        Err(diagnostic) => {
+            let plan = Plan::refused(&parsed.request, vec![*diagnostic]);
+            return finish(&plan, parsed.json);
+        }
+    };
+    let mut plan = plan(&root, &parsed.request);
+    if parsed.write && !plan.is_refused() {
+        match write(&root, &plan) {
+            Ok(()) => {
+                plan.mode = Mode::Write;
+                plan.written = true;
+            }
+            Err(diagnostic) => {
+                plan.mode = Mode::Write;
+                plan.files.clear();
+                plan.diagnostics.push(*diagnostic);
+            }
+        }
+    }
+    finish(&plan, parsed.json)
+}
+
+fn finish(plan: &Plan, json: bool) -> ExitCode {
+    if json {
+        match serde_json::to_string_pretty(plan) {
+            Ok(text) => println!("{text}"),
+            Err(error) => {
+                eprintln!("fox gen: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    } else if plan.is_refused() {
+        eprint!("{}", plan.to_human());
+    } else {
+        print!("{}", plan.to_human());
+    }
+    if plan.is_refused() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
+struct Parsed {
+    request: Request,
+    project: PathBuf,
+    write: bool,
+    json: bool,
+}
+
+/// Parse the arguments after `gen`; `None` for `--help`.
+fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Parsed>, String> {
+    let mut args = args.map(|arg| {
+        arg.into_string()
+            .map_err(|arg| format!("argument {arg:?} is not UTF-8"))
+    });
+    let Some(kind) = args.next().transpose()? else {
+        return Err("fox gen needs a generator: route, plugin or adapter".into());
+    };
+    if kind == "--help" || kind == "-h" {
+        return Ok(None);
+    }
+    let kind = Kind::parse(&kind).ok_or_else(|| {
+        format!("unknown generator {kind:?}; the generators are route, plugin and adapter")
+    })?;
+    let mut name = None;
+    let mut parsed = Parsed {
+        request: Request::new(kind, String::new()),
+        project: PathBuf::from("."),
+        write: false,
+        json: false,
+    };
+    let mut project = None;
+    while let Some(arg) = args.next().transpose()? {
+        let mut value = |option: &str| {
+            args.next()
+                .transpose()?
+                .ok_or_else(|| format!("{option} needs a value"))
+        };
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(None),
+            "--write" => parsed.write = true,
+            "--force" => parsed.request.force = true,
+            "--json" => parsed.json = true,
+            "--dry-run" => {
+                return Err(
+                    "--dry-run is not an option: a dry run is the default; add --write to apply"
+                        .into(),
+                );
+            }
+            "--project" => {
+                if project.replace(value("--project")?).is_some() {
+                    return Err("--project was given twice".into());
+                }
+            }
+            "--method" if kind == Kind::Route => {
+                if parsed.request.method.replace(value("--method")?).is_some() {
+                    return Err("--method was given twice".into());
+                }
+            }
+            "--path" if kind != Kind::Adapter => {
+                if parsed.request.path.replace(value("--path")?).is_some() {
+                    return Err("--path was given twice".into());
+                }
+            }
+            "--depends-on" if kind == Kind::Plugin => {
+                let dependency = value("--depends-on")?;
+                parsed.request.depends_on.push(dependency);
+            }
+            "--timeout-ms" if kind == Kind::Adapter => {
+                let text = value("--timeout-ms")?;
+                let millis = text
+                    .parse::<u64>()
+                    .map_err(|_| format!("--timeout-ms needs a whole number, got {text:?}"))?;
+                if parsed.request.timeout_ms.replace(millis).is_some() {
+                    return Err("--timeout-ms was given twice".into());
+                }
+            }
+            option if option.starts_with('-') => {
+                return Err(format!(
+                    "unknown option {option:?} for fox gen {}",
+                    kind.word()
+                ));
+            }
+            _ if name.is_none() => name = Some(arg),
+            _ => return Err(format!("unexpected argument {arg:?}; give one name")),
+        }
+    }
+    parsed.request.name = name.ok_or_else(|| format!("fox gen {} needs a name", kind.word()))?;
+    if let Some(project) = project {
+        parsed.project = PathBuf::from(project);
+    }
+    Ok(Some(parsed))
+}
+
+/// The canonical project root, or `FOX-G0008` when it is not a directory.
+pub(crate) fn project_root(project: &Path) -> Result<PathBuf, Refusal> {
+    match project.canonicalize() {
+        Ok(root) if root.is_dir() => Ok(root),
+        _ => Err(Box::new(Diagnostic::new(
+            "FOX-G0008",
+            format!(
+                "{} is not a directory with a project made by `fox new`",
+                project.display()
+            ),
+        ))),
+    }
+}
+
+// ----- Validation -----
+
+/// Check a generated item's name: `FOX-G0001` or `FOX-G0002`.
+pub(crate) fn validate_name(name: &str) -> Result<(), Refusal> {
+    let shaped = name.len() <= MAX_NAME_BYTES
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        && !name.contains("__")
+        && !name.ends_with('_');
+    if !shaped {
+        let suggestion = suggest(name);
+        let suggestion =
+            if suggestion.is_empty() || suggestion == name || suggestion.len() > MAX_NAME_BYTES {
+                String::new()
+            } else {
+                format!("; did you mean {suggestion:?}?")
+            };
+        return Err(Box::new(Diagnostic::new(
+            "FOX-G0001",
+            format!(
+                "name {name:?} is not snake_case: a lowercase ASCII letter, then lowercase letters, digits and single `_`, at most {MAX_NAME_BYTES} bytes{suggestion}"
+            ),
+        )));
+    }
+    if KEYWORDS.contains(&name) {
+        return Err(Box::new(Diagnostic::new(
+            "FOX-G0002",
+            format!("name {name:?} is a Rust keyword, so it cannot name a module"),
+        )));
+    }
+    if RESERVED.contains(&name) {
+        return Err(Box::new(Diagnostic::new(
+            "FOX-G0002",
+            format!(
+                "name {name:?} is the name of a crate the generated code uses, so a module with that name would shadow it"
+            ),
+        )));
+    }
+    Ok(())
+}
+
+/// A snake_case form of `name`, for the error message.
+fn suggest(name: &str) -> String {
+    let mut out = String::new();
+    for character in name.chars() {
+        if character.is_ascii_uppercase() && !out.is_empty() && !out.ends_with('_') {
+            out.push('_');
+        }
+        match character {
+            'A'..='Z' | 'a'..='z' | '0'..='9' => out.push(character.to_ascii_lowercase()),
+            _ if !out.is_empty() && !out.ends_with('_') => out.push('_'),
+            _ => {}
+        }
+    }
+    let out = out.trim_matches('_').to_owned();
+    out.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_')
+        .to_owned()
+}
+
+/// `FOX-G0004` unless `method` is one of [`METHODS`].
+pub(crate) fn validate_method(method: &str) -> Result<(), Refusal> {
+    if METHODS.contains(&method) {
+        return Ok(());
+    }
+    let upper = method.to_ascii_uppercase();
+    let hint = if METHODS.contains(&upper.as_str()) {
+        format!("; write it in capitals: {upper}")
+    } else {
+        String::new()
+    };
+    Err(Box::new(Diagnostic::new(
+        "FOX-G0004",
+        format!(
+            "method {method:?} is not one of {}{hint}",
+            METHODS.join(", ")
+        ),
+    )))
+}
+
+/// The parameter names of a valid route path, or `FOX-G0005`.
+pub(crate) fn validate_path(path: &str) -> Result<Vec<String>, Refusal> {
+    let invalid = |why: &str| -> Refusal {
+        Box::new(Diagnostic::new(
+            "FOX-G0005",
+            format!("path {path:?} is not a route path fox gen accepts: {why}"),
+        ))
+    };
+    if !path.starts_with('/') {
+        return Err(invalid("it must start with `/`"));
+    }
+    if path.len() > MAX_PATH_BYTES {
+        return Err(invalid(&format!(
+            "it is longer than {MAX_PATH_BYTES} bytes"
+        )));
+    }
+    if path == "/" {
+        return Ok(Vec::new());
+    }
+    if path.ends_with('/') {
+        return Err(invalid("it must not end with `/`"));
+    }
+    let mut params: Vec<String> = Vec::new();
+    for segment in path[1..].split('/') {
+        if segment.is_empty() {
+            return Err(invalid("it has an empty segment (`//`)"));
+        }
+        if let Some(param) = segment.strip_prefix(':') {
+            let ok = param.len() <= MAX_PARAM_BYTES
+                && param
+                    .bytes()
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_lowercase() || byte == b'_')
+                && param
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+            if !ok {
+                return Err(invalid(&format!(
+                    "parameter {segment:?} must be `:` and a snake_case name of at most {MAX_PARAM_BYTES} bytes"
+                )));
+            }
+            if params.iter().any(|existing| existing == param) {
+                return Err(invalid(&format!("parameter {segment:?} appears twice")));
+            }
+            params.push(param.to_owned());
+        } else if !segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._~-".contains(&byte))
+        {
+            return Err(invalid(&format!(
+                "segment {segment:?} may only hold A-Z, a-z, 0-9, `.`, `_`, `~` and `-`, or be a `:param`"
+            )));
+        }
+    }
+    Ok(params)
+}
+
+/// The route shape Fox's router compares: two routes conflict when the
+/// method is the same and every segment is the same literal or both are
+/// parameters.
+fn route_shape(path: &str) -> Vec<Option<&str>> {
+    path.split('/')
+        .map(|segment| (!segment.starts_with(':')).then_some(segment))
+        .collect()
+}
+
+fn kebab(name: &str) -> String {
+    name.replace('_', "-")
+}
+
+fn camel(name: &str) -> String {
+    name.split('_')
+        .map(|part| {
+            let mut characters = part.chars();
+            characters.next().map_or_else(String::new, |first| {
+                first.to_ascii_uppercase().to_string() + characters.as_str()
+            })
+        })
+        .collect()
+}
+
+// ----- Planning -----
+
+/// Plan a generation without writing anything. A refused plan has
+/// diagnostics and no files.
+pub(crate) fn plan(root: &Path, request: &Request) -> Plan {
+    match build(root, request) {
+        Ok(plan) => plan,
+        Err(diagnostics) => Plan::refused(request, diagnostics),
+    }
+}
+
+/// The validated options of a request.
+struct Resolved {
+    method: String,
+    path: String,
+    params: Vec<String>,
+    depends_on: Vec<String>,
+    timeout_ms: u64,
+}
+
+fn resolve(request: &Request) -> Result<Resolved, Vec<Diagnostic>> {
+    let mut diagnostics = Vec::new();
+    if let Err(diagnostic) = validate_name(&request.name) {
+        diagnostics.push(*diagnostic);
+    }
+    let method = request.method.clone().unwrap_or_else(|| "GET".into());
+    if let Err(diagnostic) = validate_method(&method) {
+        diagnostics.push(*diagnostic);
+    }
+    let path = request
+        .path
+        .clone()
+        .unwrap_or_else(|| format!("/{}", kebab(&request.name)));
+    let params = match validate_path(&path) {
+        Ok(params) => params,
+        Err(diagnostic) => {
+            diagnostics.push(*diagnostic);
+            Vec::new()
+        }
+    };
+    if request.kind == Kind::Plugin && !params.is_empty() {
+        diagnostics.push(Diagnostic::new(
+            "FOX-G0005",
+            format!("path {path:?} has parameters; a plugin's generated route takes none"),
+        ));
+    }
+    let timeout_ms = request.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+    if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
+        diagnostics.push(Diagnostic::new(
+            "FOX-G0012",
+            format!("--timeout-ms must be between 1 and {MAX_TIMEOUT_MS}, got {timeout_ms}"),
+        ));
+    }
+    if request.depends_on.len() > MAX_DEPENDENCIES {
+        diagnostics.push(Diagnostic::new(
+            "FOX-G0012",
+            format!("--depends-on is given more than {MAX_DEPENDENCIES} times"),
+        ));
+    }
+    let mut depends_on: Vec<String> = Vec::new();
+    for dependency in &request.depends_on {
+        if let Err(mut diagnostic) = validate_name(dependency) {
+            diagnostic.message = format!("--depends-on: {}", diagnostic.message);
+            diagnostics.push(*diagnostic);
+        } else if depends_on.contains(dependency) {
+            diagnostics.push(Diagnostic::new(
+                "FOX-G0012",
+                format!("--depends-on {dependency} is given twice"),
+            ));
+        } else if *dependency == request.name {
+            diagnostics.push(Diagnostic::new(
+                "FOX-G0007",
+                format!("plugin {} cannot depend on itself", request.name),
+            ));
+        } else {
+            depends_on.push(dependency.clone());
+        }
+    }
+    if diagnostics.is_empty() {
+        Ok(Resolved {
+            method,
+            path,
+            params,
+            depends_on,
+            timeout_ms,
+        })
+    } else {
+        Err(diagnostics)
+    }
+}
+
+/// The canonical command for a request, every option explicit.
+fn command(request: &Request, resolved: &Resolved) -> String {
+    let mut command = format!("fox gen {} {}", request.kind.word(), request.name);
+    match request.kind {
+        Kind::Route => {
+            let _ = write!(
+                command,
+                " --method {} --path {}",
+                resolved.method, resolved.path
+            );
+        }
+        Kind::Plugin => {
+            let _ = write!(command, " --path {}", resolved.path);
+            for dependency in &resolved.depends_on {
+                let _ = write!(command, " --depends-on {dependency}");
+            }
+        }
+        Kind::Adapter => {
+            let _ = write!(command, " --timeout-ms {}", resolved.timeout_ms);
+        }
+    }
+    if request.force {
+        command.push_str(" --force");
+    }
+    command
+}
+
+/// The project files a plan reads and changes, loaded and confined.
+struct Project<'a> {
+    root: &'a Path,
+}
+
+impl Project<'_> {
+    /// The file at `relative` (`/`-separated, no `..`), checked to stay
+    /// inside the root: no symbolic link on the way, none as the file.
+    /// `None` when it does not exist.
+    fn read(&self, relative: &str) -> Result<Option<String>, Refusal> {
+        let path = self.confined(relative)?;
+        match fs::read_to_string(&path) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(Box::new(
+                Diagnostic::new("FOX-G0008", format!("cannot read {relative}: {error}"))
+                    .in_file(relative),
+            )),
+        }
+    }
+
+    fn exists(&self, relative: &str) -> Result<bool, Refusal> {
+        let path = self.confined(relative)?;
+        Ok(fs::symlink_metadata(path).is_ok())
+    }
+
+    /// `root/relative`, refusing any symbolic link from the root down.
+    fn confined(&self, relative: &str) -> Result<PathBuf, Refusal> {
+        confined(self.root, relative)
+    }
+}
+
+/// `root/relative`, refusing `..`, absolute paths and any symbolic link
+/// from the root down to it (`FOX-G0011`).
+fn confined(root: &Path, relative: &str) -> Result<PathBuf, Refusal> {
+    let outside =
+        |why: String| -> Refusal { Box::new(Diagnostic::new("FOX-G0011", why).in_file(relative)) };
+    let given = Path::new(relative);
+    if !given
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(outside(format!(
+            "{relative} is not a plain path inside the project"
+        )));
+    }
+    let mut path = root.to_path_buf();
+    for part in given.components() {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(outside(format!(
+                    "{} is a symbolic link; fox gen writes only real files and directories inside the project root {}",
+                    path.strip_prefix(root).unwrap_or(&path).display(),
+                    root.display()
+                )));
+            }
+            Ok(_) => {}
+            // Nothing below a missing component exists either.
+            Err(_) => return Ok(root.join(given)),
+        }
+    }
+    Ok(path)
+}
+
+fn build(root: &Path, request: &Request) -> Result<Plan, Vec<Diagnostic>> {
+    let resolved = resolve(request)?;
+    let project = Project { root };
+    let one = |diagnostic: Refusal| vec![*diagnostic];
+    let just = |diagnostic: Diagnostic| vec![diagnostic];
+    let kind = request.kind;
+    let name = request.name.as_str();
+    let module = kind.module();
+
+    let manifest = project.read("Cargo.toml").map_err(one)?.ok_or_else(|| {
+        just(Diagnostic::new(
+            "FOX-G0008",
+            format!(
+                "{} has no Cargo.toml; run fox gen in a project made by `fox new`, or pass --project",
+                root.display()
+            ),
+        ))
+    })?;
+    let library = project.read("src/lib.rs").map_err(one)?.ok_or_else(|| {
+        just(Diagnostic::new(
+            "FOX-G0008",
+            "the project has no src/lib.rs; fox gen adds to the `pub fn app(config: ServerConfig)` that `fox new` writes there",
+        )
+        .in_file("src/lib.rs"))
+    })?;
+    if !library.contains("pub fn app(") {
+        return Err(just(
+            Diagnostic::new(
+                "FOX-G0008",
+                "src/lib.rs has no `pub fn app(`; fox gen registers on the app built by `pub fn app(config: ServerConfig)`, as `fox new` writes it",
+            )
+            .in_file("src/lib.rs"),
+        ));
+    }
+
+    let mut diagnostics = Vec::new();
+    let mut files: Vec<PlannedFile> = Vec::new();
+
+    // The module file.
+    let module_path = format!("src/{module}/{name}.rs");
+    let module_exists = project.exists(&module_path).map_err(one)?;
+    if module_exists && !request.force {
+        diagnostics.push(
+            Diagnostic::new(
+                "FOX-G0003",
+                format!(
+                    "{module_path} already exists, so {module}::{name} is taken; nothing was written"
+                ),
+            )
+            .in_file(&module_path),
+        );
+    }
+    if kind == Kind::Plugin {
+        for dependency in &resolved.depends_on {
+            let registered = format!("plugins::{dependency}::register(");
+            let exists = project
+                .exists(&format!("src/plugins/{dependency}.rs"))
+                .map_err(one)?;
+            if !exists || !library.contains(&registered) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "FOX-G0007",
+                        format!(
+                            "--depends-on {dependency}: no plugin made by `fox gen plugin {dependency}` is registered in src/lib.rs (src/plugins/{dependency}.rs and `plugins::{dependency}::register(app)`); generate it first"
+                        ),
+                    )
+                    .in_file("src/lib.rs"),
+                );
+            }
+        }
+    }
+    if kind != Kind::Adapter {
+        let method = if kind == Kind::Route {
+            resolved.method.as_str()
+        } else {
+            "GET"
+        };
+        let skip = module_exists.then_some(module_path.as_str());
+        if let Some((file, existing)) = route_taken(root, method, &resolved.path, skip) {
+            diagnostics.push(
+                Diagnostic::new(
+                    "FOX-G0006",
+                    format!(
+                        "{method} {} conflicts with {method} {existing}, already registered in {file}",
+                        resolved.path
+                    ),
+                )
+                .in_file(file),
+            );
+        }
+    }
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
+    }
+
+    let module_content = match kind {
+        Kind::Route => route_module(name, &resolved),
+        Kind::Plugin => plugin_module(name, &resolved),
+        Kind::Adapter => adapter_module(name, &resolved),
+    };
+    let module_original = if module_exists {
+        project.read(&module_path).map_err(one)?
+    } else {
+        None
+    };
+    if module_original.as_deref() != Some(module_content.as_str()) {
+        files.push(PlannedFile::new(
+            &module_path,
+            if module_exists {
+                Action::Overwrite
+            } else {
+                Action::Create
+            },
+            module_original,
+            module_content,
+        ));
+    }
+
+    // The module list: src/<module>.rs.
+    let list_path = format!("src/{module}.rs");
+    let declaration = format!("pub mod {name};");
+    match project.read(&list_path).map_err(one)? {
+        Some(list) => {
+            let changed = insert_module(&list, &list_path, name).map_err(one)?;
+            if changed != list {
+                files.push(PlannedFile::new(
+                    &list_path,
+                    Action::Modify,
+                    Some(list),
+                    changed,
+                ));
+            }
+        }
+        None => {
+            if project
+                .exists(&format!("src/{module}/mod.rs"))
+                .map_err(one)?
+            {
+                return Err(just(
+                    Diagnostic::new(
+                        "FOX-G0009",
+                        format!(
+                            "src/{module}/mod.rs exists; fox gen keeps the list of {module} in src/{module}.rs. Move its content to src/{module}.rs and add the line `{MODULES_MARKER}` below its `pub mod` lines"
+                        ),
+                    )
+                    .in_file(format!("src/{module}/mod.rs")),
+                ));
+            }
+            let content = format!(
+                "//! The {module} made by `fox gen {word}`; each module has a `register` function\n//! that `src/lib.rs` calls.\n\n{declaration}\n{MODULES_MARKER} (`fox gen {word}` adds `pub mod` lines above this line)\n",
+                word = kind.word()
+            );
+            files.push(PlannedFile::new(&list_path, Action::Create, None, content));
+        }
+    }
+
+    // src/lib.rs: the module and the registration.
+    let mut changed_library = insert_module(&library, "src/lib.rs", module).map_err(one)?;
+    let registration = format!("let app = {module}::{name}::register(app)?;");
+    changed_library =
+        insert_registration(&changed_library, "src/lib.rs", &registration).map_err(one)?;
+    if changed_library != library {
+        files.push(PlannedFile::new(
+            "src/lib.rs",
+            Action::Modify,
+            Some(library),
+            changed_library,
+        ));
+    }
+
+    // Cargo.toml: features and test dependencies.
+    let mut changed_manifest = enable_features(&manifest, kind.features()).map_err(one)?;
+    if kind.needs_test_dependencies() {
+        changed_manifest = add_dev_dependencies(&changed_manifest, &TEST_DEPENDENCIES);
+    }
+    if changed_manifest != manifest {
+        files.push(PlannedFile::new(
+            "Cargo.toml",
+            Action::Modify,
+            Some(manifest),
+            changed_manifest,
+        ));
+    }
+
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    let registers = match kind {
+        Kind::Route => Registers {
+            module: format!("{module}::{name}"),
+            method: Some(resolved.method.clone()),
+            path: Some(resolved.path.clone()),
+            ..Registers::default()
+        },
+        Kind::Plugin => Registers {
+            module: format!("{module}::{name}"),
+            method: Some("GET".into()),
+            path: Some(resolved.path.clone()),
+            plugin: Some(kebab(name)),
+            ..Registers::default()
+        },
+        Kind::Adapter => Registers {
+            module: format!("{module}::{name}"),
+            health_check: Some(name.to_owned()),
+            ..Registers::default()
+        },
+    };
+    Ok(Plan {
+        format_version: FORMAT_VERSION,
+        kind: "fox.gen.plan",
+        generator: kind,
+        name: name.to_owned(),
+        mode: Mode::DryRun,
+        written: false,
+        command: Some(command(request, &resolved)),
+        registers: Some(registers),
+        features: kind.features().to_vec(),
+        files,
+        next_steps: [
+            "cargo fmt --check",
+            "cargo clippy --all-targets -- -D warnings",
+            "cargo test",
+            "fox inspect",
+        ]
+        .map(String::from)
+        .to_vec(),
+        diagnostics: Vec::new(),
+    })
+}
+
+impl PlannedFile {
+    fn new(path: &str, action: Action, original: Option<String>, content: String) -> Self {
+        Self {
+            path: path.to_owned(),
+            action,
+            diff: unified_diff(path, original.as_deref(), &content),
+            content,
+            original,
+        }
+    }
+}
+
+/// The single line of `text` that starts with `marker` (after
+/// indentation): its index and indentation, or `FOX-G0009`.
+fn marker_line<'a>(
+    lines: &[&'a str],
+    file: &str,
+    marker: &str,
+    expected: &str,
+) -> Result<(usize, &'a str), Refusal> {
+    let found: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.trim_start().starts_with(marker))
+        .map(|(index, _)| index)
+        .collect();
+    match found.as_slice() {
+        [index] => {
+            let line = lines[*index];
+            Ok((*index, &line[..line.len() - line.trim_start().len()]))
+        }
+        [] => Err(Box::new(Diagnostic::new(
+            "FOX-G0009",
+            format!(
+                "{file} has no `{marker}` line, so fox gen does not know where to add code; add the line `{marker}` {expected}"
+            ),
+        )
+        .in_file(file))),
+        _ => Err(Box::new(Diagnostic::new(
+            "FOX-G0009",
+            format!(
+                "{file} has {} `{marker}` lines; keep exactly one, {expected}",
+                found.len()
+            ),
+        )
+        .in_file(file))),
+    }
+}
+
+fn split_lines(text: &str) -> Vec<&str> {
+    text.split_inclusive('\n')
+        .map(|line| line.strip_suffix('\n').unwrap_or(line))
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect()
+}
+
+/// Rebuild `text` with `line` inserted at `index` (0-based line number),
+/// keeping its line endings.
+fn insert_line(text: &str, index: usize, line: &str) -> String {
+    let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = String::with_capacity(text.len() + line.len() + 2);
+    let mut pieces = text.split_inclusive('\n');
+    for _ in 0..index {
+        if let Some(piece) = pieces.next() {
+            out.push_str(piece);
+        }
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push_str(newline);
+    }
+    out.push_str(line);
+    out.push_str(newline);
+    for piece in pieces {
+        out.push_str(piece);
+    }
+    out
+}
+
+/// Add `pub mod <name>;` above the modules marker of `text`, among the
+/// `pub mod` lines just above it in byte order (as rustfmt sorts them), unless
+/// the file already declares it.
+fn insert_module(text: &str, file: &str, name: &str) -> Result<String, Refusal> {
+    let lines = split_lines(text);
+    let declaration = format!("pub mod {name};");
+    let (marker, indent) = marker_line(
+        &lines,
+        file,
+        MODULES_MARKER,
+        "on its own line where `pub mod` declarations go (after the `use` lines)",
+    )?;
+    if lines.iter().any(|line| line.trim() == declaration) {
+        return Ok(text.to_owned());
+    }
+    let mut at = marker;
+    while at > 0 {
+        let above = lines[at - 1].trim();
+        let Some(existing) = above
+            .strip_prefix("pub mod ")
+            .and_then(|rest| rest.strip_suffix(';'))
+        else {
+            break;
+        };
+        if existing <= name {
+            break;
+        }
+        at -= 1;
+    }
+    Ok(insert_line(text, at, &format!("{indent}{declaration}")))
+}
+
+/// Add `line` above the register marker of `text`, unless it is there.
+fn insert_registration(text: &str, file: &str, line: &str) -> Result<String, Refusal> {
+    let lines = split_lines(text);
+    let (marker, indent) = marker_line(
+        &lines,
+        file,
+        REGISTER_MARKER,
+        "inside `pub fn app`, after the last `let app = ...;` statement and before `Ok(app)`",
+    )?;
+    if lines.iter().any(|existing| existing.trim() == line) {
+        return Ok(text.to_owned());
+    }
+    Ok(insert_line(text, marker, &format!("{indent}{line}")))
+}
+
+/// The line range `[start, end)` of the table headed `header` in a
+/// manifest's lines, if any.
+fn table(lines: &[&str], header: &str) -> Option<(usize, usize)> {
+    let start = lines.iter().position(|line| line.trim() == header)?;
+    let end = lines[start + 1..]
+        .iter()
+        .position(|line| line.trim_start().starts_with('['))
+        .map_or(lines.len(), |offset| start + 1 + offset);
+    Some((start, end))
+}
+
+/// Whether a manifest line sets the key `key` (`key = ...` or `"key" = ...`).
+fn sets_key(line: &str, key: &str) -> bool {
+    let line = line.trim_start();
+    let rest = line
+        .strip_prefix(key)
+        .or_else(|| line.strip_prefix(&format!("\"{key}\"")));
+    rest.is_some_and(|rest| rest.trim_start().starts_with('='))
+}
+
+/// Enable `features` on the `fox-framework` dependency of a manifest.
+fn enable_features(manifest: &str, features: &[&str]) -> Result<String, Refusal> {
+    if features.is_empty() {
+        return Ok(manifest.to_owned());
+    }
+    let wanted = features
+        .iter()
+        .map(|feature| format!("\"{feature}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let unsupported = |why: &str| -> Refusal {
+        Box::new(Diagnostic::new(
+            "FOX-G0010",
+            format!(
+                "Cargo.toml: {why}. fox gen edits only a one-line `fox-framework = \"<version>\"` or `fox-framework = {{ ... }}` in [dependencies]; enable the features yourself (add `features = [{wanted}]` to the fox-framework dependency) and run fox gen again"
+            ),
+        )
+        .in_file("Cargo.toml"))
+    };
+    let lines = split_lines(manifest);
+    if manifest.contains("[dependencies.fox-framework]") {
+        return Err(unsupported(
+            "the fox-framework dependency is a [dependencies.fox-framework] table",
+        ));
+    }
+    let (start, end) =
+        table(&lines, "[dependencies]").ok_or_else(|| unsupported("there is no [dependencies]"))?;
+    let found: Vec<usize> = (start + 1..end)
+        .filter(|&index| sets_key(lines[index], "fox-framework"))
+        .collect();
+    let [index] = found.as_slice() else {
+        return Err(unsupported(
+            "[dependencies] does not have exactly one fox-framework line",
+        ));
+    };
+    let line = lines[*index];
+    let (key, value) = line.split_once('=').expect("sets_key found `=`");
+    let value = value.trim();
+    let new_value = if let Some(version) = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    {
+        if version.contains(['"', '\\']) {
+            return Err(unsupported(
+                "the fox-framework version is not a plain string",
+            ));
+        }
+        format!("{{ version = \"{version}\", features = [{wanted}] }}")
+    } else if let Some(inner) = value
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))
+    {
+        if inner.contains(['{', '}', '#']) {
+            return Err(unsupported(
+                "the fox-framework dependency has a nested table or a comment",
+            ));
+        }
+        match features_key(inner) {
+            Some(at) => {
+                let after = &inner[at + "features".len()..];
+                let open = after
+                    .trim_start()
+                    .strip_prefix('=')
+                    .map(str::trim_start)
+                    .and_then(|rest| rest.strip_prefix('['))
+                    .ok_or_else(|| unsupported("its features are not a `[...]` list"))?;
+                let close = open
+                    .find(']')
+                    .ok_or_else(|| unsupported("its features list is not closed on the line"))?;
+                let mut list: Vec<String> = Vec::new();
+                for item in open[..close].split(',') {
+                    let item = item.trim();
+                    if item.is_empty() {
+                        continue;
+                    }
+                    let feature = item
+                        .strip_prefix('"')
+                        .and_then(|rest| rest.strip_suffix('"'))
+                        .ok_or_else(|| unsupported("its features are not plain strings"))?;
+                    list.push(feature.to_owned());
+                }
+                let missing: Vec<&&str> = features
+                    .iter()
+                    .filter(|feature| !list.iter().any(|existing| existing == **feature))
+                    .collect();
+                if missing.is_empty() {
+                    return Ok(manifest.to_owned());
+                }
+                list.extend(missing.into_iter().map(|feature| (*feature).to_owned()));
+                let rendered = list
+                    .iter()
+                    .map(|feature| format!("\"{feature}\""))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let list_start = inner.len() - open.len();
+                format!(
+                    "{{{}{rendered}{}}}",
+                    &inner[..list_start],
+                    &inner[list_start + close..]
+                )
+            }
+            None => format!("{{ {}, features = [{wanted}] }}", inner.trim()),
+        }
+    } else {
+        return Err(unsupported(
+            "the fox-framework value is neither a version string nor an inline table on one line",
+        ));
+    };
+    let replaced = format!("{}= {new_value}", key);
+    let mut out = String::with_capacity(manifest.len() + 32);
+    for (number, piece) in manifest.split_inclusive('\n').enumerate() {
+        if number == *index {
+            out.push_str(&replaced);
+            let ending = &piece[piece.trim_end_matches(['\r', '\n']).len()..];
+            out.push_str(ending);
+        } else {
+            out.push_str(piece);
+        }
+    }
+    Ok(out)
+}
+
+/// Where the `features` key starts in the inside of an inline table, not
+/// counting keys that end in `features` such as `default-features`.
+fn features_key(inner: &str) -> Option<usize> {
+    inner
+        .match_indices("features")
+        .map(|(at, _)| at)
+        .find(|&at| {
+            let before = inner[..at].chars().next_back();
+            let boundary = before.is_none_or(|c| c == ',' || c.is_whitespace());
+            boundary && inner[at + "features".len()..].trim_start().starts_with('=')
+        })
+}
+
+/// Add the `dependencies` missing from `[dev-dependencies]`, right after its
+/// header, or append the table.
+fn add_dev_dependencies(manifest: &str, dependencies: &[(&str, &str)]) -> String {
+    let lines = split_lines(manifest);
+    let range = table(&lines, "[dev-dependencies]");
+    let missing: Vec<String> = dependencies
+        .iter()
+        .filter(|(name, _)| {
+            range.is_none_or(|(start, end)| {
+                !(start + 1..end).any(|index| sets_key(lines[index], name))
+            })
+        })
+        .map(|(name, requirement)| format!("{name} = {requirement}"))
+        .collect();
+    if missing.is_empty() {
+        return manifest.to_owned();
+    }
+    match range {
+        Some((start, _)) => {
+            let mut out = manifest.to_owned();
+            for (offset, line) in missing.iter().enumerate() {
+                out = insert_line(&out, start + 1 + offset, line);
+            }
+            out
+        }
+        None => {
+            let mut out = manifest.to_owned();
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("\n[dev-dependencies]\n");
+            for line in missing {
+                out.push_str(&line);
+                out.push('\n');
+            }
+            out
+        }
+    }
+}
+
+/// A route registered with a literal method and path somewhere under
+/// `src/` whose shape is the same as `method path`: its file and path.
+///
+/// It recognises `Method::GET, "/path"` (as in `.route(Method::GET, "/x", ...)`)
+/// and the `pub const METHOD: Method = Method::GET;` plus
+/// `pub const PATH: &str = "/x";` pair of generated modules. Routes built
+/// any other way are checked when `app()` runs, by the generated tests.
+fn route_taken(
+    root: &Path,
+    method: &str,
+    path: &str,
+    skip: Option<&str>,
+) -> Option<(String, String)> {
+    let shape = route_shape(path);
+    let mut files = Vec::new();
+    collect_sources(&root.join("src"), &mut files);
+    files.sort();
+    for file in files {
+        let relative = file
+            .strip_prefix(root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if Some(relative.as_str()) == skip {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        for (found_method, found_path) in literal_routes(&text) {
+            if found_method == method && route_shape(&found_path) == shape {
+                return Some((relative, found_path));
+            }
+        }
+    }
+    None
+}
+
+fn collect_sources(directory: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= MAX_SCANNED_FILES {
+            return;
+        }
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        let path = entry.path();
+        if kind.is_dir() {
+            collect_sources(&path, out);
+        } else if kind.is_file()
+            && path.extension().is_some_and(|extension| extension == "rs")
+            && entry
+                .metadata()
+                .is_ok_and(|metadata| metadata.len() <= MAX_SCANNED_BYTES)
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// The `(method, path)` pairs of `text` written as `Method::X, "path"`, and
+/// the `METHOD`/`PATH` constant pair of a generated module.
+fn literal_routes(text: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    for (index, _) in text.match_indices("Method::") {
+        let rest = &text[index + "Method::".len()..];
+        let method: String = rest
+            .chars()
+            .take_while(|character| character.is_ascii_uppercase())
+            .collect();
+        let rest = rest[method.len()..].trim_start();
+        let Some(rest) = rest.strip_prefix(',') else {
+            continue;
+        };
+        if let Some(path) = string_literal(rest.trim_start()) {
+            found.push((method, path));
+        }
+    }
+    let constant = |prefix: &str| {
+        text.lines()
+            .find_map(|line| line.trim().strip_prefix(prefix).map(str::to_owned))
+    };
+    if let (Some(method), Some(path)) = (
+        constant("pub const METHOD: Method = Method::"),
+        constant("pub const PATH: &str = "),
+    ) && let (Some(method), Some(path)) = (method.strip_suffix(';'), string_literal(&path))
+    {
+        found.push((method.to_owned(), path));
+    }
+    found
+}
+
+/// The content of a plain string literal at the start of `text`.
+fn string_literal(text: &str) -> Option<String> {
+    let rest = text.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    let literal = &rest[..end];
+    (!literal.contains('\\')).then(|| literal.to_owned())
+}
+
+// ----- Writing -----
+
+/// Apply a plan: stage every file in a temporary file beside its target,
+/// check that nothing changed since planning, then rename the staged files
+/// into place. If any step fails, the files already replaced are restored
+/// and the staged ones removed, so the project is as it was.
+pub(crate) fn write(root: &Path, plan: &Plan) -> Result<(), Refusal> {
+    let failed = |message: String| -> Refusal { Box::new(Diagnostic::new("FOX-G0014", message)) };
+    // Check the project still matches the plan.
+    for file in &plan.files {
+        let path = confined(root, &file.path)?;
+        let current = match fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(failed(format!("cannot read {}: {error}", file.path))),
+        };
+        if current != file.original {
+            return Err(Box::new(
+                Diagnostic::new(
+                    "FOX-G0013",
+                    format!(
+                        "{} changed after fox gen planned it; nothing was written",
+                        file.path
+                    ),
+                )
+                .in_file(&file.path),
+            ));
+        }
+    }
+    let mut created_directories: Vec<PathBuf> = Vec::new();
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let cleanup = |staged: &[(PathBuf, PathBuf)], directories: &[PathBuf]| {
+        for (temporary, _) in staged {
+            let _ = fs::remove_file(temporary);
+        }
+        for directory in directories.iter().rev() {
+            let _ = fs::remove_dir(directory);
+        }
+    };
+    for file in &plan.files {
+        let target = confined(root, &file.path)?;
+        let parent = target.parent().expect("a file inside the root");
+        if let Err(error) = create_directories(root, parent, &mut created_directories) {
+            cleanup(&staged, &created_directories);
+            return Err(failed(format!(
+                "cannot create the directory of {}: {error}; nothing was written",
+                file.path
+            )));
+        }
+        let temporary = parent.join(format!(
+            ".{}.fox-gen-{}.tmp",
+            target
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            std::process::id()
+        ));
+        let result = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .and_then(|mut handle| {
+                io::Write::write_all(&mut handle, file.content.as_bytes())?;
+                handle.sync_all()
+            });
+        if let Err(error) = result {
+            let _ = fs::remove_file(&temporary);
+            cleanup(&staged, &created_directories);
+            return Err(failed(format!(
+                "cannot stage {}: {error}; nothing was written",
+                file.path
+            )));
+        }
+        staged.push((temporary, target));
+    }
+    // Rename into place; on failure restore what was replaced.
+    let mut done: Vec<usize> = Vec::new();
+    for (index, (temporary, target)) in staged.iter().enumerate() {
+        let file = &plan.files[index];
+        let result = if file.original.is_none() {
+            // Never replace a file that appeared since the check.
+            fs::hard_link(temporary, target).and_then(|()| fs::remove_file(temporary))
+        } else {
+            fs::rename(temporary, target)
+        };
+        if let Err(error) = result {
+            let restored = restore(root, plan, &done);
+            cleanup(&staged[index..], &created_directories);
+            return Err(failed(format!(
+                "cannot write {}: {error}; {}",
+                file.path,
+                if restored {
+                    "the files already written were restored, so nothing changed"
+                } else {
+                    "restoring the files already written also failed; compare the project with the plan"
+                }
+            )));
+        }
+        done.push(index);
+    }
+    Ok(())
+}
+
+/// Put back the files of `plan` at `indexes`: remove created ones, rewrite
+/// changed ones. Whether every restore worked.
+fn restore(root: &Path, plan: &Plan, indexes: &[usize]) -> bool {
+    let mut ok = true;
+    for &index in indexes.iter().rev() {
+        let file = &plan.files[index];
+        let Ok(target) = confined(root, &file.path) else {
+            ok = false;
+            continue;
+        };
+        let result = match &file.original {
+            None => fs::remove_file(&target),
+            Some(original) => fs::write(&target, original),
+        };
+        ok &= result.is_ok();
+    }
+    ok
+}
+
+/// Create `directory` and its missing parents inside `root`, recording each
+/// one created.
+fn create_directories(root: &Path, directory: &Path, created: &mut Vec<PathBuf>) -> io::Result<()> {
+    if directory == root || directory.is_dir() {
+        return Ok(());
+    }
+    if let Some(parent) = directory.parent()
+        && parent.starts_with(root)
+    {
+        create_directories(root, parent, created)?;
+    }
+    fs::create_dir(directory)?;
+    created.push(directory.to_path_buf());
+    Ok(())
+}
+
+// ----- Diff -----
+
+/// A unified diff of `path` from `old` (`None`: a new file) to `new`, with
+/// three lines of context, as `diff -u` and `git diff` print it.
+pub(crate) fn unified_diff(path: &str, old: Option<&str>, new: &str) -> String {
+    const CONTEXT: usize = 3;
+    let old_text = old.unwrap_or("");
+    if old == Some(new) {
+        return String::new();
+    }
+    let old_lines: Vec<&str> = old_text.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let ops = diff_lines(&old_lines, &new_lines);
+    let mut out = match old {
+        None => format!("--- /dev/null\n+++ b/{path}\n"),
+        Some(_) => format!("--- a/{path}\n+++ b/{path}\n"),
+    };
+    // Group operations into hunks around changes.
+    let changes: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| !matches!(op, Op::Same(..)))
+        .map(|(index, _)| index)
+        .collect();
+    let mut index = 0;
+    while index < changes.len() {
+        let first = changes[index];
+        let mut last = first;
+        while index + 1 < changes.len() && changes[index + 1] - last <= 2 * CONTEXT + 1 {
+            index += 1;
+            last = changes[index];
+        }
+        index += 1;
+        let start = first.saturating_sub(CONTEXT);
+        let end = (last + CONTEXT + 1).min(ops.len());
+        let (mut old_start, mut new_start) = (0, 0);
+        for op in &ops[..start] {
+            match op {
+                Op::Same(..) => {
+                    old_start += 1;
+                    new_start += 1;
+                }
+                Op::Delete(_) => old_start += 1,
+                Op::Insert(_) => new_start += 1,
+            }
+        }
+        let (mut old_count, mut new_count) = (0, 0);
+        let mut body = String::new();
+        for op in &ops[start..end] {
+            let (sign, line) = match op {
+                Op::Same(line, _) => {
+                    old_count += 1;
+                    new_count += 1;
+                    (' ', *line)
+                }
+                Op::Delete(line) => {
+                    old_count += 1;
+                    ('-', *line)
+                }
+                Op::Insert(line) => {
+                    new_count += 1;
+                    ('+', *line)
+                }
+            };
+            body.push(sign);
+            body.push_str(line);
+            if !line.ends_with('\n') {
+                body.push_str("\n\\ No newline at end of file\n");
+            }
+        }
+        let range = |start: usize, count: usize| {
+            let start = if count == 0 { start } else { start + 1 };
+            if count == 1 {
+                format!("{start}")
+            } else {
+                format!("{start},{count}")
+            }
+        };
+        let _ = writeln!(
+            out,
+            "@@ -{} +{} @@",
+            range(old_start, old_count),
+            range(new_start, new_count)
+        );
+        out.push_str(&body);
+    }
+    out
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Op<'a> {
+    Same(&'a str, &'a str),
+    Delete(&'a str),
+    Insert(&'a str),
+}
+
+/// The longest common subsequence of two line lists as diff operations,
+/// deletions before insertions. The common prefix and suffix are matched
+/// first; a middle too large for the table is replaced whole.
+fn diff_lines<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<Op<'a>> {
+    const MAX_CELLS: usize = 4_000_000;
+    let prefix = old
+        .iter()
+        .zip(new)
+        .take_while(|(left, right)| left == right)
+        .count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(left, right)| left == right)
+        .count();
+    let old_middle = &old[prefix..old.len() - suffix];
+    let new_middle = &new[prefix..new.len() - suffix];
+    let mut ops: Vec<Op<'a>> = old[..prefix]
+        .iter()
+        .zip(&new[..prefix])
+        .map(|(left, right)| Op::Same(left, right))
+        .collect();
+    let (rows, columns) = (old_middle.len(), new_middle.len());
+    if rows.saturating_mul(columns) > MAX_CELLS {
+        ops.extend(old_middle.iter().map(|line| Op::Delete(line)));
+        ops.extend(new_middle.iter().map(|line| Op::Insert(line)));
+    } else {
+        // lengths[i][j]: LCS length of old_middle[i..] and new_middle[j..].
+        let width = columns + 1;
+        let mut lengths = vec![0u32; (rows + 1) * width];
+        for i in (0..rows).rev() {
+            for j in (0..columns).rev() {
+                lengths[i * width + j] = if old_middle[i] == new_middle[j] {
+                    lengths[(i + 1) * width + j + 1] + 1
+                } else {
+                    lengths[(i + 1) * width + j].max(lengths[i * width + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < rows || j < columns {
+            if i < rows && j < columns && old_middle[i] == new_middle[j] {
+                ops.push(Op::Same(old_middle[i], new_middle[j]));
+                i += 1;
+                j += 1;
+            } else if j == columns
+                || (i < rows && lengths[(i + 1) * width + j] >= lengths[i * width + j + 1])
+            {
+                ops.push(Op::Delete(old_middle[i]));
+                i += 1;
+            } else {
+                ops.push(Op::Insert(new_middle[j]));
+                j += 1;
+            }
+        }
+    }
+    ops.extend(
+        old[old.len() - suffix..]
+            .iter()
+            .zip(&new[new.len() - suffix..])
+            .map(|(left, right)| Op::Same(left, right)),
+    );
+    ops
+}
+
+// ----- Templates -----
+
+/// `src/routes/<name>.rs`.
+fn route_module(name: &str, resolved: &Resolved) -> String {
+    let method = resolved.method.as_str();
+    let path = resolved.path.as_str();
+    let has_body = matches!(method, "POST" | "PUT" | "PATCH");
+    let sample_uri = sample_uri(path);
+    let request_name = if resolved.params.is_empty() && !has_body {
+        "_request"
+    } else {
+        "request"
+    };
+    let mut fields = String::from("        \"route\": PATH,\n");
+    for param in &resolved.params {
+        let _ = writeln!(fields, "        \"{param}\": request.param(\"{param}\"),");
+    }
+    let mut body = String::new();
+    if has_body {
+        body.push_str("    let received: serde_json::Value = request.json()?;\n");
+        fields.push_str("        \"received\": received,\n");
+    }
+    let _ = write!(body, "    json(&json!({{\n{fields}    }}))\n");
+    let mut assertions = String::from("        assert_eq!(body[\"route\"], super::PATH);\n");
+    for (index, param) in resolved.params.iter().enumerate() {
+        let _ = writeln!(
+            assertions,
+            "        assert_eq!(body[\"{param}\"], \"{}\");",
+            index + 1
+        );
+    }
+    let (content_type, request_body) = if has_body {
+        assertions.push_str("        assert_eq!(body[\"received\"][\"sample\"], true);\n");
+        (
+            "            .header(\"content-type\", \"application/json\")\n",
+            "Bytes::from_static(br#\"{\"sample\":true}\"#)",
+        )
+    } else {
+        ("", "Bytes::new()")
+    };
+    let path_const = const_str("", "pub const PATH: &str", path);
+    let uri_const = const_str("    ", "const URI: &str", &sample_uri);
+    format!(
+        r#"//! `{method} {path}`, generated by `fox gen route {name}`.
+//!
+//! [`register`] adds the route to the app; `pub fn app` in `src/lib.rs`
+//! calls it, so `fox inspect` lists it. Change [`handle`] to do the route's
+//! work, and keep [`METHOD`], [`PATH`] and the tests below in step.
+
+use fox_framework::{{App, HttpError, Method, Request, Response, RouteError, json}};
+use serde_json::json;
+
+/// The route's method.
+pub const METHOD: Method = Method::{method};
+/// The route's path pattern; `:name` segments are path parameters.
+{path_const}
+
+/// Register the route on `app`. Fails if `app` already has a route with
+/// the same method and path shape.
+pub fn register(app: App) -> Result<App, RouteError> {{
+    app.route(METHOD, PATH, handle)
+}}
+
+/// Answer `{method} {path}` with JSON that names the route and its
+/// parameters.
+pub async fn handle({request_name}: Request) -> Result<Response, HttpError> {{
+{body}}}
+
+#[cfg(test)]
+mod tests {{
+    use fox_framework::{{Bytes, FoxFactory, ServerConfig, StatusCode}};
+    use http_body_util::BodyExt;
+
+    /// A request that matches [`super::PATH`].
+{uri_const}
+
+    /// The route alone, through the full request pipeline (middleware,
+    /// limits and errors as in production), without a socket.
+    #[tokio::test]
+    async fn answers_with_json() -> Result<(), Box<dyn std::error::Error>> {{
+        let app = super::register(FoxFactory::create(ServerConfig::default())?)?;
+        let request = http::Request::builder()
+            .method(super::METHOD)
+            .uri(URI)
+{content_type}            .body({request_body})?;
+        let peer = ([127, 0, 0, 1], 0).into();
+        let response = app.into_dispatcher().dispatch(request, peer).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await?.to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&body)?;
+{assertions}        Ok(())
+    }}
+
+    /// `app()` registers the route, so `fox inspect` lists it.
+    #[test]
+    fn is_registered_in_the_app() -> Result<(), Box<dyn std::error::Error>> {{
+        let description = crate::app(ServerConfig::default())?.describe();
+        let method = super::METHOD.as_str();
+        assert!(
+            description
+                .routes
+                .iter()
+                .any(|route| route.method == method && route.path == super::PATH)
+        );
+        Ok(())
+    }}
+}}
+"#
+    )
+}
+
+/// `<indent><declaration> = "<value>";` as rustfmt lays it out: on one
+/// line when it fits in 100 columns, else with the value on the next line
+/// when that fits, else (a literal cannot be split) on one line.
+fn const_str(indent: &str, declaration: &str, value: &str) -> String {
+    let one_line = format!("{indent}{declaration} = \"{value}\";");
+    let broken = format!("{indent}{declaration} =\n{indent}    \"{value}\";");
+    let next_line = indent.len() + 4 + value.len() + 3;
+    if one_line.len() <= 100 || next_line > 100 {
+        one_line
+    } else {
+        broken
+    }
+}
+
+/// A URI that matches `path`: parameters become `1`, `2`...
+fn sample_uri(path: &str) -> String {
+    let mut number = 0;
+    path.split('/')
+        .map(|segment| {
+            if segment.starts_with(':') {
+                number += 1;
+                number.to_string()
+            } else {
+                segment.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `src/plugins/<name>.rs`.
+fn plugin_module(name: &str, resolved: &Resolved) -> String {
+    let plugin = kebab(name);
+    let type_name = format!("{}Plugin", camel(name));
+    let path = resolved.path.as_str();
+    let depends_on = if resolved.depends_on.is_empty() {
+        String::new()
+    } else {
+        let names = resolved
+            .depends_on
+            .iter()
+            .map(|dependency| {
+                format!(
+                    "            \"{}\", // src/plugins/{dependency}.rs\n",
+                    kebab(dependency)
+                )
+            })
+            .collect::<String>();
+        format!(
+            "\n    /// Registered and started before this plugin.\n    fn depends_on(&self) -> &'static [&'static str] {{\n        &[\n{names}        ]\n    }}\n"
+        )
+    };
+    let path_const = const_str("", "pub const PATH: &str", path);
+    format!(
+        r#"//! The `{plugin}` plugin, generated by `fox gen plugin {name}`.
+//!
+//! It follows the plugin ADR (docs/en/plugins.md): an explicit [`Config`]
+//! checked by [`Config::validate`] in the constructor; a route and a typed
+//! service added in `register`, which does no I/O; async work in `start`
+//! and `shutdown`. `pub fn app` in `src/lib.rs` calls [`register`], so
+//! `fox inspect` lists the plugin. A plugin is ordinary code, compiled into
+//! the app, with the app's rights: nothing sandboxes it.
+
+use fox_framework::plugins::{{
+    BoxFuture, Plugin, PluginError, PluginRegistrar, ShutdownContext, StartContext,
+}};
+use fox_framework::{{App, HttpError, Method, Request, Response, json}};
+use serde_json::json;
+use std::sync::Arc;
+use std::sync::atomic::{{AtomicU64, Ordering}};
+use std::time::Duration;
+
+/// The plugin's name, unique among the app's plugins.
+pub const NAME: &str = "{plugin}";
+/// The method of the plugin's route.
+pub const METHOD: Method = Method::GET;
+/// The path of the plugin's route.
+{path_const}
+/// The longest [`Config::start_timeout`] accepted.
+pub const MAX_START_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// What the plugin needs, built by the application. Fox never hands a
+/// plugin the environment or a config map: read variables in `main`.
+#[derive(Clone, Debug)]
+pub struct Config {{
+    /// Deadline for `start`; 1 ms to 60 s.
+    pub start_timeout: Duration,
+}}
+
+impl Default for Config {{
+    fn default() -> Self {{
+        Self {{
+            start_timeout: Duration::from_secs(5),
+        }}
+    }}
+}}
+
+impl Config {{
+    /// Check every bound documented on the fields.
+    pub fn validate(&self) -> Result<(), PluginError> {{
+        if self.start_timeout < Duration::from_millis(1) || self.start_timeout > MAX_START_TIMEOUT {{
+            return Err(PluginError::new(
+                "start_timeout must be between 1 ms and 60 s",
+            ));
+        }}
+        Ok(())
+    }}
+}}
+
+/// State shared with handlers (`request.service::<State>()`) and with
+/// `start` (`ctx.service::<State>()`). One value per type.
+#[derive(Debug, Default)]
+pub struct State {{
+    /// Requests answered by the plugin's route.
+    pub requests: AtomicU64,
+}}
+
+/// The plugin. Build it with [`{type_name}::new`].
+#[derive(Debug)]
+pub struct {type_name} {{
+    config: Config,
+}}
+
+impl {type_name} {{
+    /// Validate `config` and build the plugin.
+    pub fn new(config: Config) -> Result<Self, PluginError> {{
+        config.validate()?;
+        Ok(Self {{ config }})
+    }}
+}}
+
+impl Plugin for {type_name} {{
+    fn name(&self) -> &'static str {{
+        NAME
+    }}
+
+    fn version(&self) -> &'static str {{
+        env!("CARGO_PKG_VERSION")
+    }}
+{depends_on}
+    fn start_timeout(&self) -> Duration {{
+        self.config.start_timeout
+    }}
+
+    /// Build time: add the service and the route. No I/O here.
+    fn register(&self, app: &mut PluginRegistrar<'_>) -> Result<(), PluginError> {{
+        app.provide(Arc::new(State::default()))?
+            .route(METHOD, PATH, handle)?;
+        Ok(())
+    }}
+
+    /// After `bind`, before the first request: connect, warm caches or
+    /// spawn tasks on `ctx.runtime()`, within `start_timeout`.
+    fn start<'a>(&'a self, ctx: &'a StartContext) -> BoxFuture<'a, Result<(), PluginError>> {{
+        Box::pin(async move {{
+            ctx.service::<State>()?;
+            Ok(())
+        }})
+    }}
+
+    /// During graceful shutdown, in reverse start order: close what
+    /// `start` opened, before `ctx.deadline()`.
+    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {{
+        Box::pin(async {{}})
+    }}
+}}
+
+/// Add the plugin to `app` with [`Config::default`].
+pub fn register(app: App) -> Result<App, PluginError> {{
+    register_with(app, Config::default())
+}}
+
+/// Add the plugin to `app` with `config`, for an app that builds its
+/// configuration in `main`.
+pub fn register_with(app: App, config: Config) -> Result<App, PluginError> {{
+    let plugin = {type_name}::new(config)?;
+    app.plugin(plugin)
+}}
+
+/// Answer `GET {path}` with how many requests the route has answered.
+async fn handle(request: Request) -> Result<Response, HttpError> {{
+    let state = request.service::<State>()?;
+    let requests = state.requests.fetch_add(1, Ordering::Relaxed) + 1;
+    json(&json!({{ "plugin": NAME, "requests": requests }}))
+}}
+
+#[cfg(test)]
+mod tests {{
+    use fox_framework::{{Bytes, ServerConfig, StatusCode}};
+    use http_body_util::BodyExt;
+
+    /// The app as `src/lib.rs` builds it starts the plugin, answers its
+    /// route and shuts the plugin down.
+    #[tokio::test]
+    async fn starts_answers_and_stops() -> Result<(), Box<dyn std::error::Error>> {{
+        let dispatcher = crate::app(ServerConfig::default())?.into_dispatcher();
+        dispatcher.start().await?;
+        let request = http::Request::builder()
+            .method(super::METHOD)
+            .uri(super::PATH)
+            .body(Bytes::new())?;
+        let peer = ([127, 0, 0, 1], 0).into();
+        let response = dispatcher.dispatch(request, peer).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await?.to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&body)?;
+        assert_eq!(body["plugin"], super::NAME);
+        assert_eq!(body["requests"], 1);
+        dispatcher.shutdown().await?;
+        Ok(())
+    }}
+
+    /// `app()` registers the plugin, so `fox inspect` lists it.
+    #[test]
+    fn is_registered_in_the_app() -> Result<(), Box<dyn std::error::Error>> {{
+        let description = crate::app(ServerConfig::default())?.describe();
+        let plugins = description.plugins.plugins;
+        assert!(plugins.iter().any(|plugin| plugin.name == super::NAME));
+        Ok(())
+    }}
+
+    #[test]
+    fn an_out_of_range_start_timeout_is_refused() {{
+        for start_timeout in [std::time::Duration::ZERO, super::MAX_START_TIMEOUT * 2] {{
+            let config = super::Config {{ start_timeout }};
+            assert!(config.validate().is_err());
+        }}
+        assert!(super::Config::default().validate().is_ok());
+    }}
+}}
+"#
+    )
+}
+
+/// `src/adapters/<name>.rs`.
+fn adapter_module(name: &str, resolved: &Resolved) -> String {
+    let timeout_ms = resolved.timeout_ms;
+    format!(
+        r#"//! The `{name}` adapter, generated by `fox gen adapter {name}`.
+//!
+//! It follows the adapter contract (docs/en/adapters.md): an explicit
+//! [`Config`] with bounded limits and [`Config::validate`], secrets redacted
+//! from `Debug`, a typed [`Error`] mapped to HTTP errors, and a readiness
+//! [`Health`] check with its own timeout. It never reads the environment:
+//! build the `Config` in `main` and pass it to [`register_with`].
+//! `pub fn app` in `src/lib.rs` calls [`register`], so `fox inspect` lists
+//! the health check.
+//!
+//! [`Client::ping`] is generated without I/O: it fails with
+//! [`Error::NotImplemented`], so readiness fails closed until you write the
+//! service's cheapest call there.
+
+use fox_framework::health::{{CheckFuture, HealthCheck}};
+use fox_framework::{{App, ConfigError, HttpError}};
+use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// The name of the adapter's health check.
+pub const HEALTH_CHECK: &str = "{name}";
+/// The default [`Config::timeout`].
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis({timeout_ms});
+/// The longest [`Config::timeout`] accepted.
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest [`Config::endpoint`] accepted, in bytes.
+pub const MAX_ENDPOINT_BYTES: usize = 2048;
+
+/// How to reach the service, built by the application.
+#[derive(Clone)]
+pub struct Config {{
+    /// Base URL of the service: `http://` or `https://`, at most
+    /// [`MAX_ENDPOINT_BYTES`].
+    pub endpoint: String,
+    /// Credential for the service, if it needs one. Redacted from `Debug`.
+    pub api_key: Option<String>,
+    /// Deadline of each call and of the health check; 1 ms to 60 s.
+    pub timeout: Duration,
+}}
+
+impl Config {{
+    /// `endpoint` with the default timeout and no credential.
+    pub fn new(endpoint: impl Into<String>) -> Self {{
+        Self {{
+            endpoint: endpoint.into(),
+            api_key: None,
+            timeout: DEFAULT_TIMEOUT,
+        }}
+    }}
+
+    /// Check every bound documented on the fields.
+    pub fn validate(&self) -> Result<(), Error> {{
+        let scheme = self.endpoint.starts_with("http://") || self.endpoint.starts_with("https://");
+        if !scheme || self.endpoint.len() > MAX_ENDPOINT_BYTES {{
+            return Err(Error::Config(
+                "endpoint must be an http:// or https:// URL of at most 2048 bytes",
+            ));
+        }}
+        if self.timeout < Duration::from_millis(1) || self.timeout > MAX_TIMEOUT {{
+            return Err(Error::Config("timeout must be between 1 ms and 60 s"));
+        }}
+        if self.api_key.as_deref().is_some_and(str::is_empty) {{
+            return Err(Error::Config(
+                "api_key must not be empty; use None for no credential",
+            ));
+        }}
+        Ok(())
+    }}
+}}
+
+impl Default for Config {{
+    /// A local endpoint, for development, tests and `fox inspect`.
+    fn default() -> Self {{
+        Self::new("http://127.0.0.1:8080")
+    }}
+}}
+
+impl fmt::Debug for Config {{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {{
+        f.debug_struct("Config")
+            .field("endpoint", &self.endpoint)
+            .field("api_key", &self.api_key.as_ref().map(|_| "***"))
+            .field("timeout", &self.timeout)
+            .finish()
+    }}
+}}
+
+/// What can go wrong. Messages never contain the credential.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {{
+    /// [`Config`] is out of range; the message names the field.
+    Config(&'static str),
+    /// The health check could not be registered on the app.
+    Register(ConfigError),
+    /// [`Client::ping`] has not been written yet.
+    NotImplemented,
+    /// The service did not answer within [`Config::timeout`].
+    Timeout,
+    /// The service answered with an error or could not be reached.
+    Unavailable(String),
+}}
+
+impl fmt::Display for Error {{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {{
+        match self {{
+            Self::Config(message) => write!(f, "{{HEALTH_CHECK}} config: {{message}}"),
+            Self::Register(error) => write!(f, "{{HEALTH_CHECK}} health check: {{error}}"),
+            Self::NotImplemented => write!(f, "{{HEALTH_CHECK}}: Client::ping is not written yet"),
+            Self::Timeout => write!(f, "{{HEALTH_CHECK}}: the service did not answer in time"),
+            Self::Unavailable(message) => write!(f, "{{HEALTH_CHECK}}: {{message}}"),
+        }}
+    }}
+}}
+
+impl std::error::Error for Error {{
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {{
+        match self {{
+            Self::Register(error) => Some(error),
+            _ => None,
+        }}
+    }}
+}}
+
+/// A handler that returns `Err(error.into())` answers 500 for a
+/// configuration problem and 503 when the service is unavailable; the
+/// details are logged, not sent.
+impl From<Error> for HttpError {{
+    fn from(error: Error) -> Self {{
+        match error {{
+            Error::Config(_) | Error::Register(_) => HttpError::internal(error.to_string()),
+            _ => HttpError::service_unavailable(error.to_string()),
+        }}
+    }}
+}}
+
+/// The client. Cheap to clone; build it once.
+#[derive(Clone, Debug)]
+pub struct Client {{
+    config: Arc<Config>,
+}}
+
+impl Client {{
+    /// Validate `config` and build the client. No I/O.
+    pub fn new(config: Config) -> Result<Self, Error> {{
+        config.validate()?;
+        Ok(Self {{
+            config: Arc::new(config),
+        }})
+    }}
+
+    /// The configuration the client was built with.
+    pub fn config(&self) -> &Config {{
+        &self.config
+    }}
+
+    /// The service's cheapest call, within [`Config::timeout`], used by the
+    /// health check. Generated without I/O: replace the body with a real
+    /// request (and add the HTTP or driver crate it needs to Cargo.toml).
+    pub async fn ping(&self) -> Result<(), Error> {{
+        Err(Error::NotImplemented)
+    }}
+}}
+
+/// Readiness check: required, with [`Config::timeout`] as its deadline.
+#[derive(Debug)]
+pub struct Health {{
+    client: Client,
+}}
+
+impl Health {{
+    /// A check that pings through `client`.
+    pub fn new(client: Client) -> Self {{
+        Self {{ client }}
+    }}
+}}
+
+impl HealthCheck for Health {{
+    fn name(&self) -> &str {{
+        HEALTH_CHECK
+    }}
+
+    fn timeout(&self) -> Duration {{
+        self.client.config.timeout
+    }}
+
+    fn check(&self) -> CheckFuture<'_> {{
+        Box::pin(async move {{ self.client.ping().await.map_err(Into::into) }})
+    }}
+}}
+
+/// Register the health check on `app` with [`Config::default`].
+pub fn register(app: App) -> Result<App, Error> {{
+    register_with(app, Config::default())
+}}
+
+/// Register the health check on `app` with `config`, for an app that
+/// builds its configuration in `main`.
+pub fn register_with(app: App, config: Config) -> Result<App, Error> {{
+    let health = Health::new(Client::new(config)?);
+    app.health_check(health).map_err(Error::Register)
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::{{Client, Config, HEALTH_CHECK, Health}};
+    use fox_framework::ServerConfig;
+    use fox_framework::health::HealthCheck;
+    use std::time::Duration;
+
+    #[test]
+    fn the_default_config_is_valid() {{
+        assert!(Config::default().validate().is_ok());
+    }}
+
+    #[test]
+    fn out_of_range_config_is_refused() {{
+        for config in [
+            Config::new("ftp://example.com"),
+            Config {{
+                timeout: Duration::ZERO,
+                ..Config::default()
+            }},
+            Config {{
+                api_key: Some(String::new()),
+                ..Config::default()
+            }},
+        ] {{
+            assert!(config.validate().is_err(), "{{config:?}}");
+        }}
+    }}
+
+    #[test]
+    fn debug_never_shows_the_credential() {{
+        let config = Config {{
+            api_key: Some("secret-value".into()),
+            ..Config::default()
+        }};
+        assert!(!format!("{{config:?}}").contains("secret-value"));
+    }}
+
+    #[test]
+    fn the_health_check_has_its_name_and_timeout() -> Result<(), Box<dyn std::error::Error>> {{
+        let health = Health::new(Client::new(Config::default())?);
+        assert_eq!(health.name(), HEALTH_CHECK);
+        assert_eq!(health.timeout(), super::DEFAULT_TIMEOUT);
+        assert!(health.required());
+        Ok(())
+    }}
+
+    /// `app()` registers the health check, so `fox inspect` lists it.
+    #[test]
+    fn is_registered_in_the_app() -> Result<(), Box<dyn std::error::Error>> {{
+        let description = crate::app(ServerConfig::default())?.describe();
+        assert!(
+            description
+                .health
+                .checks
+                .iter()
+                .any(|check| check.name == HEALTH_CHECK)
+        );
+        Ok(())
+    }}
+}}
+"#
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_snake_case_identifiers_and_not_keywords() {
+        for name in ["users", "user_audit", "v2", "a1_b2", &"a".repeat(48)] {
+            assert!(validate_name(name).is_ok(), "{name}");
+        }
+        for (name, code, suggestion) in [
+            ("", "FOX-G0001", None),
+            ("Users", "FOX-G0001", Some("users")),
+            ("user-audit", "FOX-G0001", Some("user_audit")),
+            ("userAudit", "FOX-G0001", Some("user_audit")),
+            ("1users", "FOX-G0001", Some("users")),
+            ("_users", "FOX-G0001", Some("users")),
+            ("users_", "FOX-G0001", Some("users")),
+            ("user__audit", "FOX-G0001", None),
+            ("user.audit", "FOX-G0001", Some("user_audit")),
+            ("usér", "FOX-G0001", None),
+            (&"a".repeat(49), "FOX-G0001", None),
+            ("fn", "FOX-G0002", None),
+            ("gen", "FOX-G0002", None),
+            ("self", "FOX-G0002", None),
+            ("async", "FOX-G0002", None),
+            ("std", "FOX-G0002", None),
+            ("serde_json", "FOX-G0002", None),
+            ("http", "FOX-G0002", None),
+        ] {
+            let error = validate_name(name)
+                .err()
+                .unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(error.code, code, "{name}");
+            assert_eq!(error.source, fox_framework::diagnostics::Source::Generator);
+            assert!(!error.hint.is_empty());
+            if let Some(suggestion) = suggestion {
+                assert!(
+                    error
+                        .message
+                        .contains(&format!("did you mean {suggestion:?}")),
+                    "{}",
+                    error.message
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn methods_and_paths_are_validated() {
+        for method in METHODS {
+            assert!(validate_method(method).is_ok());
+        }
+        let lower = validate_method("get").unwrap_err();
+        assert_eq!(lower.code, "FOX-G0004");
+        assert!(lower.message.contains("write it in capitals: GET"));
+        assert!(validate_method("TRACE").is_err());
+        assert_eq!(validate_path("/").unwrap(), Vec::<String>::new());
+        assert_eq!(
+            validate_path("/users/:id/posts/:post_id").unwrap(),
+            ["id", "post_id"]
+        );
+        assert!(validate_path("/v1.2/a-b_c~d").is_ok());
+        for path in [
+            "users",
+            "/users/",
+            "//users",
+            "/users//x",
+            "/users/:",
+            "/users/:Id",
+            "/users/:1d",
+            "/a/:id/b/:id",
+            "/users?x=1",
+            "/users/*",
+            "/us:ers",
+            "/caf%C3%A9",
+            &format!("/{}", "a".repeat(MAX_PATH_BYTES)),
+        ] {
+            assert_eq!(validate_path(path).unwrap_err().code, "FOX-G0005", "{path}");
+        }
+    }
+
+    #[test]
+    fn route_shapes_match_the_router() {
+        assert_eq!(route_shape("/a/:id"), route_shape("/a/:name"));
+        assert_ne!(route_shape("/a/:id"), route_shape("/a/b"));
+        assert_ne!(route_shape("/a"), route_shape("/a/:id"));
+        let text = "x.route(Method::GET, \"/hello/:name\", h)\n.route(\n    Method::POST,\n    \"/p\",\n h)\npub const METHOD: Method = Method::DELETE;\npub const PATH: &str = \"/d/:id\";\n";
+        assert_eq!(
+            literal_routes(text),
+            [
+                ("GET".to_owned(), "/hello/:name".to_owned()),
+                ("POST".to_owned(), "/p".to_owned()),
+                ("DELETE".to_owned(), "/d/:id".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn names_convert_to_plugin_and_type_names() {
+        assert_eq!(kebab("audit_log"), "audit-log");
+        assert_eq!(camel("audit_log"), "AuditLog");
+        assert_eq!(camel("v2_api"), "V2Api");
+        assert_eq!(sample_uri("/a/:id/b/:x"), "/a/1/b/2");
+    }
+
+    #[test]
+    fn a_new_file_diff_adds_every_line() {
+        assert_eq!(
+            unified_diff("src/a.rs", None, "one\ntwo\n"),
+            "--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1,2 @@\n+one\n+two\n"
+        );
+        assert_eq!(unified_diff("a", Some("same\n"), "same\n"), "");
+    }
+
+    #[test]
+    fn a_change_diff_has_context_and_separate_hunks() {
+        let old: String = (1..=20).map(|n| format!("l{n}\n")).collect();
+        let new = old
+            .replace("l2\n", "l2\nnew\n")
+            .replace("l18\n", "eighteen\n");
+        assert_eq!(
+            unified_diff("f", Some(&old), &new),
+            "--- a/f\n+++ b/f\n@@ -1,5 +1,6 @@\n l1\n l2\n+new\n l3\n l4\n l5\n@@ -15,6 +16,6 @@\n l15\n l16\n l17\n-l18\n+eighteen\n l19\n l20\n"
+        );
+        // Changes with at most six unchanged lines between share a hunk.
+        let near = old.replace("l5\n", "five\n").replace("l11\n", "eleven\n");
+        assert_eq!(
+            unified_diff("f", Some(&old), &near).matches("@@ -").count(),
+            1
+        );
+        let none = unified_diff("f", Some("a\nb"), "a\nb\nc\n");
+        assert_eq!(
+            none,
+            "--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+b\n+c\n"
+        );
+    }
+
+    #[test]
+    fn modules_are_inserted_in_rustfmt_order_above_the_marker() {
+        let text =
+            "use x;\n\npub mod a10;\npub mod b;\n// fox:gen:modules (note)\n\nfn main() {}\n";
+        let with = |name| insert_module(text, "f", name).unwrap();
+        assert!(with("a2").contains("pub mod a10;\npub mod a2;\npub mod b;\n// fox:gen:modules"));
+        assert!(with("a").contains("\npub mod a;\npub mod a10;\n"));
+        assert!(with("c").contains("pub mod b;\npub mod c;\n// fox:gen"));
+        assert_eq!(with("b"), text, "already declared");
+        let crlf = text.replace('\n', "\r\n");
+        assert!(
+            insert_module(&crlf, "f", "c")
+                .unwrap()
+                .contains("pub mod b;\r\npub mod c;\r\n// fox:gen")
+        );
+        let missing = insert_module("fn main() {}\n", "src/lib.rs", "a").unwrap_err();
+        assert_eq!(missing.code, "FOX-G0009");
+        assert!(
+            missing
+                .message
+                .contains("add the line `// fox:gen:modules`")
+        );
+        let twice = insert_module("// fox:gen:modules\n// fox:gen:modules\n", "f", "a");
+        assert!(twice.unwrap_err().message.contains("has 2"));
+    }
+
+    #[test]
+    fn registrations_keep_the_marker_indentation() {
+        let text = "fn app() {\n    let app = x;\n    // fox:gen:register\n    Ok(app)\n}\n";
+        let line = "let app = routes::a::register(app)?;";
+        let changed = insert_registration(text, "src/lib.rs", line).unwrap();
+        assert!(
+            changed.contains("    let app = routes::a::register(app)?;\n    // fox:gen:register\n")
+        );
+        assert_eq!(insert_registration(&changed, "f", line).unwrap(), changed);
+    }
+
+    #[test]
+    fn features_are_added_to_the_one_line_dependency() {
+        let path = "[package]\nname = \"x\"\n\n[dependencies]\nfox-framework = { version = \"2.0.0\", path = \"/fox\" }\nserde_json = \"1\"\n";
+        assert!(enable_features(path, &["plugins"]).unwrap().contains(
+            "fox-framework = { version = \"2.0.0\", path = \"/fox\", features = [\"plugins\"] }\n"
+        ));
+        let plain = "[dependencies]\nfox-framework = \"2.0.0\"\n";
+        assert_eq!(
+            enable_features(plain, &["health"]).unwrap(),
+            "[dependencies]\nfox-framework = { version = \"2.0.0\", features = [\"health\"] }\n"
+        );
+        let listed =
+            "[dependencies]\nfox-framework = { version = \"2\", features = [\"health\"] }\n";
+        assert_eq!(enable_features(listed, &["health"]).unwrap(), listed);
+        assert_eq!(
+            enable_features(listed, &["plugins"]).unwrap(),
+            "[dependencies]\nfox-framework = { version = \"2\", features = [\"health\", \"plugins\"] }\n"
+        );
+        assert_eq!(enable_features(plain, &[]).unwrap(), plain);
+        let defaults =
+            "[dependencies]\nfox-framework = { version = \"2\", default-features = false }\n";
+        assert_eq!(
+            enable_features(defaults, &["health"]).unwrap(),
+            "[dependencies]\nfox-framework = { version = \"2\", default-features = false, features = [\"health\"] }\n"
+        );
+        for unsupported in [
+            "[package]\n",
+            "[dependencies]\nserde = \"1\"\n",
+            "[dependencies.fox-framework]\nversion = \"2\"\n",
+            "[dependencies]\nfox-framework = { version = \"2\" } # pinned\n",
+            "[dependencies]\nfox-framework = { version = \"2\",\n  path = \"x\" }\n",
+            "[dependencies]\nfox-framework.workspace = true\n",
+        ] {
+            let error = enable_features(unsupported, &["plugins"]).unwrap_err();
+            assert_eq!(error.code, "FOX-G0010", "{unsupported}");
+            assert!(error.message.contains("features = [\"plugins\"]"));
+        }
+    }
+
+    #[test]
+    fn dev_dependencies_are_added_once() {
+        let without = "[dependencies]\nx = \"1\"\n";
+        let added = add_dev_dependencies(without, &TEST_DEPENDENCIES);
+        assert_eq!(
+            added,
+            "[dependencies]\nx = \"1\"\n\n[dev-dependencies]\nhttp = \"1\"\nhttp-body-util = \"0.1\"\n"
+        );
+        assert_eq!(add_dev_dependencies(&added, &TEST_DEPENDENCIES), added);
+        let partial = "[dev-dependencies]\nhttp = \"1.1\"\n\n[features]\n";
+        assert_eq!(
+            add_dev_dependencies(partial, &TEST_DEPENDENCIES),
+            "[dev-dependencies]\nhttp-body-util = \"0.1\"\nhttp = \"1.1\"\n\n[features]\n"
+        );
+    }
+
+    /// A minimal project made like `fox new`'s, in a fresh directory.
+    fn project(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("fox-gen-unit-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"x\"\n\n[dependencies]\nfox-framework = \"2\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/lib.rs"),
+            include_str!("../../scaffold/lib.rs"),
+        )
+        .unwrap();
+        root.canonicalize().unwrap()
+    }
+
+    fn contents(root: &Path) -> Vec<(PathBuf, String)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(directory) = stack.pop() {
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    out.push((path.clone(), String::new()));
+                    stack.push(path);
+                } else {
+                    out.push((path.clone(), fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_file_changed_after_planning_refuses_the_write() {
+        let root = project("changed");
+        let plan = plan(&root, &Request::new(Kind::Route, "users"));
+        assert!(!plan.is_refused(), "{:?}", plan.diagnostics);
+        fs::write(root.join("src/lib.rs"), "// edited meanwhile\n").unwrap();
+        let before = contents(&root);
+        let error = write(&root, &plan).unwrap_err();
+        assert_eq!(error.code, "FOX-G0013");
+        assert_eq!(error.file.as_deref(), Some("src/lib.rs"));
+        assert_eq!(contents(&root), before);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_staging_leaves_the_project_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = project("staging");
+        // src/routes exists but cannot be written, so the module cannot be
+        // staged after Cargo.toml and src/lib.rs were.
+        fs::create_dir(root.join("src/routes")).unwrap();
+        let plan = plan(&root, &Request::new(Kind::Route, "users"));
+        assert!(!plan.is_refused(), "{:?}", plan.diagnostics);
+        let locked = root.join("src/routes");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(locked.join("probe"), "").is_ok() {
+            // Running as root: permissions do not stop the write.
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::remove_dir_all(&root).unwrap();
+            return;
+        }
+        let before = contents(&root);
+        let error = write(&root, &plan).unwrap_err();
+        assert_eq!(error.code, "FOX-G0014");
+        assert!(
+            error.message.contains("nothing was written"),
+            "{}",
+            error.message
+        );
+        // No staged file is left behind and nothing changed.
+        assert_eq!(contents(&root), before);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn restore_puts_back_what_a_partial_write_changed() {
+        let root = project("restore");
+        let plan = plan(&root, &Request::new(Kind::Adapter, "billing"));
+        let before = contents(&root);
+        write(&root, &plan).unwrap();
+        assert_ne!(contents(&root), before);
+        let every: Vec<usize> = (0..plan.files.len()).collect();
+        assert!(restore(&root, &plan, &every));
+        // Created directories are left empty; the files are as before.
+        let files = |entries: Vec<(PathBuf, String)>| -> Vec<(PathBuf, String)> {
+            entries
+                .into_iter()
+                .filter(|(path, _)| path.is_file())
+                .collect()
+        };
+        assert_eq!(files(contents(&root)), files(before));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn options_are_parsed_strictly() {
+        let parse = |args: &[&str]| parse(args.iter().map(OsString::from));
+        let parsed = parse(&[
+            "route", "users", "--method", "POST", "--path", "/u", "--write",
+        ])
+        .unwrap()
+        .unwrap();
+        assert_eq!(parsed.request.method.as_deref(), Some("POST"));
+        assert!(parsed.write && !parsed.json && !parsed.request.force);
+        assert!(parse(&["route", "--help"]).unwrap().is_none());
+        for args in [
+            &[][..],
+            &["view", "x"],
+            &["route"],
+            &["route", "a", "b"],
+            &["route", "a", "--dry-run"],
+            &["route", "a", "--timeout-ms", "5"],
+            &["plugin", "a", "--method", "GET"],
+            &["adapter", "a", "--path", "/x"],
+            &["adapter", "a", "--timeout-ms", "soon"],
+            &["route", "a", "--path"],
+            &["route", "a", "--method", "GET", "--method", "GET"],
+        ] {
+            assert!(parse(args).is_err(), "{args:?}");
+        }
+    }
+}

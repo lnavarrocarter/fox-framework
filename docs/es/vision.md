@@ -75,11 +75,11 @@ todavía no está implementado:
   pistas, y `fox check --json`. **Experimental**: [Diagnósticos](diagnostics.md).
 - [#146](https://github.com/lnavarrocarter/fox-framework/issues/146):
   `fox mcp`, un servidor MCP que da a los agentes de código inspect, check,
-  generadores y búsqueda en la documentación. **Experimental**, sin los
-  generadores, que llegan con #147: [MCP](mcp.md).
+  planes de los generadores y búsqueda en la documentación.
+  **Experimental**: [MCP](mcp.md).
 - [#147](https://github.com/lnavarrocarter/fox-framework/issues/147):
   generadores seguros (`fox gen route|plugin|adapter`) cuyo resultado compila
-  y llega con tests.
+  y llega con tests. **Experimental**: [Generadores](generators.md).
 - [#148](https://github.com/lnavarrocarter/fox-framework/issues/148):
   un benchmark de tareas reales resueltas por modelos con Fox, para medir "más
   rápido y más seguro" en lugar de afirmarlo.

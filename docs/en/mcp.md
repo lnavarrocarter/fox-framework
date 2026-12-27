@@ -4,11 +4,11 @@
 
 `fox mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
 server on stdio ([#146](https://github.com/lnavarrocarter/fox-framework/issues/146)).
-It gives a coding agent four tools for one project: `fox_check`,
-`fox_inspect`, and a search and a reader over the Fox guides embedded in the
-`fox` binary, so the agent checks its work and reads the documentation of
-the exact Fox version it builds with. Status: **experimental**. No tool
-writes files yet.
+It gives a coding agent five tools for one project: `fox_check`,
+`fox_inspect`, `fox_gen_plan`, and a search and a reader over the Fox guides
+embedded in the `fox` binary, so the agent checks its work, plans generated
+code and reads the documentation of the exact Fox version it builds with.
+Status: **experimental**. No tool writes files.
 
 ```sh
 cargo install --path . --locked --features mcp
@@ -74,6 +74,7 @@ the arguments `mcp --root <dir>`. The protocol version is negotiated by
 | --- | --- | --- |
 | `fox_check` | The `fox check --json` report for a path | read-only, idempotent, closed world |
 | `fox_inspect` | The `fox inspect --json` description of the app | **not read-only**, not destructive, closed world |
+| `fox_gen_plan` | The `fox gen --json` dry run: files, diffs and contents | read-only, idempotent, closed world |
 | `fox_docs_search` | Search the embedded guides | read-only, idempotent, closed world |
 | `fox_docs_read` | Read a guide or one section | read-only, idempotent, closed world |
 
@@ -119,6 +120,26 @@ before each call that is not read-only asks here.
   full contract of this version stays in
   `docs/contracts/app-description-v1.schema.json`. A description without
   that core is an `invalid_description` error.
+
+### `fox_gen_plan {generator, name, method?, path?, depends_on?, timeout_ms?, force?, project?}`
+
+Returns the plan of [`fox gen`](generators.md) for the project at `project`
+(default: the root), the same JSON as `fox gen <generator> <name> --json`
+without `--write` (`docs/contracts/gen-plan-v1.schema.json`): every file it
+would create or change, with a unified diff and the full new content, the
+`command` that applies it, what it registers on the app and the
+`next_steps` that verify it. It never writes, builds or runs anything.
+
+- `generator` is `route`, `plugin` or `adapter`. `method` applies to routes,
+  `path` to routes and plugins, `depends_on` to plugins and `timeout_ms` to
+  adapters; any other combination is `invalid_arguments`.
+- A refused plan (an invalid name, a route already registered, a module that
+  exists without `force`, a missing marker...) is a successful call with no
+  files and `FOX-G` diagnostics, each with a hint, as `fox_check` reports
+  errors. Read `diagnostics`.
+- To apply a plan, run its `command` with `--write` in the project: `fox gen`
+  checks again that every file is as planned and writes all of them or none.
+  An agent may also apply the `content` of each file with its own tools.
 
 ### `fox_docs_search {query, lang?, limit?}`
 
@@ -189,9 +210,11 @@ section is an error that lists the valid names.
   server's environment and your permissions; the describe target runs with
   stdin closed and its output captured, and is stopped as described above.
   Run `fox mcp` only on projects whose code you would build yourself.
-- No tool writes or edits files. A `--allow-write` switch is planned with
-  the generators ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147));
-  until then the server has no write tools.
+- No tool writes or edits files. `fox_gen_plan` reads the project's
+  `Cargo.toml` and `src/` inside the root, without following links, and
+  returns the plan; writing it is left to `fox gen --write`, which the
+  agent's client runs (and asks about) like any other command, so the server
+  needs no write switch.
 
 ## Errors
 

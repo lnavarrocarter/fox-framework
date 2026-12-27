@@ -24,7 +24,7 @@ anything is implemented, measured or production-ready unless a test shows it.
 | Path | Contents |
 | --- | --- |
 | `src/` | The `fox-framework` crate: router, server, middleware, `template` engine, `diagnostics` (codes, `fox check`), `inspect` (`App::describe`), `site`, `auth`, `streaming`, `health`, `resilience`, `models`, `ai` (features in `Cargo.toml`) |
-| `src/bin/fox.rs` | The `fox` CLI: `fox new`, `fox check` (`src/bin/fox/check.rs`), `fox inspect` (`src/bin/fox/inspect.rs`), `fox mcp` (`src/bin/fox/mcp.rs`, the guides it embeds in `src/bin/fox/docs.rs`; `mcp` feature) and `fox site new/build/preview` |
+| `src/bin/fox.rs` | The `fox` CLI: `fox new` (templates in `src/scaffold/`), `fox check` (`src/bin/fox/check.rs`), `fox gen` (`src/bin/fox/generate.rs`), `fox inspect` (`src/bin/fox/inspect.rs`), `fox mcp` (`src/bin/fox/mcp.rs`, the guides it embeds in `src/bin/fox/docs.rs`; `mcp` feature) and `fox site new/build/preview` |
 | `crates/` | One crate per integration (`fox-sql`, `fox-redis`, `fox-agents`, `fox-events`…), versioned in lockstep |
 | `tests/`, `examples/` | Core integration tests and runnable examples |
 | `deploy/` | Docker, Compose, Helm, systemd, LXC and Lambda templates, and the `deploy/app` crate |
@@ -71,6 +71,10 @@ each service. A change is done when these pass, not when it compiles.
 - Spans follow `docs/en/telemetry.md`, with no personal data, secrets or
   high-cardinality values.
 - Errors are typed enums, mapped to the core categories, not strings to parse.
+- `fox gen` edits existing files only at the `// fox:gen:modules` and
+  `// fox:gen:register` markers of `src/scaffold/lib.rs`. Changing the
+  scaffold or a generator template means the generated project must still
+  pass `cargo fmt --check`, clippy and its tests (`tests/generate.rs`).
 - A new template diagnostic kind, `ConfigError` message or site error needs
   an entry with a hint in `src/diagnostics/catalogue.rs` (tests enforce it).
   `FOX_BLESS=1 cargo test --all-features --test diagnostic_catalogue` appends the code

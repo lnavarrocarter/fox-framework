@@ -11,6 +11,7 @@
 //! | `FOX-C` | [`Source::Config`] | core configuration validation (`ConfigError`) |
 //! | `FOX-K` | [`Source::Contract`] | project contract files: `fox.site.json`, page data and bindings |
 //! | `FOX-P` | [`Source::Project`] | `fox check` itself: what it could or could not check |
+//! | `FOX-G` | [`Source::Generator`] | `fox gen`: names, options and projects a generator refuses |
 //!
 //! [`Diagnostic`] is the JSON shape `fox check --json` prints, inside a
 //! [`Report`] that carries [`FORMAT_VERSION`]. Template diagnostics carry
@@ -71,6 +72,8 @@ pub enum Source {
     Contract,
     /// The project checker itself (`FOX-P`).
     Project,
+    /// The `fox gen` generators (`FOX-G`).
+    Generator,
 }
 
 impl Source {
@@ -81,6 +84,7 @@ impl Source {
             Self::Config => 'C',
             Self::Contract => 'K',
             Self::Project => 'P',
+            Self::Generator => 'G',
         }
     }
 }

@@ -122,6 +122,7 @@ guides!(
     "expressions" => "design",
     "fox-language" => "design",
     "fuzzing" => "reference",
+    "generators" => "experimental",
     "getting-started" => "available",
     "health" => "available",
     "helpers" => "design",
