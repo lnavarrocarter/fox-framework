@@ -203,10 +203,20 @@ fn generated_routes_plugins_and_adapters_pass_fmt_clippy_tests_and_inspect() {
         "pub mod adapters;\npub mod plugins;\npub mod routes;\n// fox:gen:modules",
         "    let app = routes::list_users::register(app)?;\n",
         "    let app = plugins::audit_log::register(app)?;\n    let app = plugins::metrics::register(app)?;\n",
-        "    let app = adapters::search::register(app)?;\n    // fox:gen:register",
+        "    let app = adapters::billing::register(app)?;\n    let app = app.health_endpoints(fox_framework::health::HealthConfig::default())?;\n    let app = adapters::search::register(app)?;\n    // fox:gen:register",
     ] {
         assert!(library.contains(line), "{line}\n{library}");
     }
+    // The first adapter mounted the health endpoints; the second did not
+    // mount them again.
+    assert_eq!(library.matches("health_endpoints(").count(), 1);
+    // GET /readyz answers 503 while the generated `ping` fails closed.
+    fs::create_dir_all(project.join("tests")).unwrap();
+    fs::write(
+        project.join("tests/readiness.rs"),
+        include_str!("fixtures/generate/readiness.rs"),
+    )
+    .unwrap();
     let manifest = fs::read_to_string(project.join("Cargo.toml")).unwrap();
     assert!(
         manifest.contains("features = [\"plugins\", \"health\"] }"),
@@ -284,6 +294,8 @@ fn generated_routes_plugins_and_adapters_pass_fmt_clippy_tests_and_inspect() {
         "PUT /",
         "GET /audit-log",
         "GET /metrics",
+        "GET /healthz",
+        "GET /readyz",
     ] {
         assert!(routes.contains(&route.to_owned()), "{route}: {routes:?}");
     }
@@ -326,6 +338,35 @@ fn a_dry_run_prints_the_diff_and_writes_nothing() {
     ] {
         assert!(text.contains(expected), "{expected}\n{text}");
     }
+    // From elsewhere, the command names the project, quoted for a shell,
+    // and running it as printed writes into that project.
+    fs::create_dir(temp.0.join("other dir")).unwrap();
+    let output = fox_gen(
+        &temp.0,
+        &["route", "users", "--project", "other dir/../dry-app"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let apply =
+        "fox gen route users --method GET --path /users --project 'other dir/../dry-app' --write";
+    assert!(text.contains(&format!("Apply with: {apply}\n")), "{text}");
+    assert_eq!(snapshot(&project), before);
+    let fox = Path::new(env!("CARGO_BIN_EXE_fox")).parent().unwrap();
+    let path = std::env::join_paths(std::iter::once(fox.to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .unwrap();
+    let applied = Command::new("sh")
+        .args(["-c", apply])
+        .current_dir(&temp.0)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(applied.status.success(), "{applied:?}");
+    assert!(project.join("src/routes/users.rs").is_file());
+    assert!(!temp.0.join("src").exists());
+    let project = new_project(&temp, "dry-app-2");
+    let before = snapshot(&project);
     let (code, plan) = gen_plan(&project, &["plugin", "audit_log"]);
     assert_eq!(code, 0);
     assert_eq!(plan["mode"], "dry_run");

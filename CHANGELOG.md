@@ -2,26 +2,33 @@
 
 ## Unreleased
 
-- New `fox gen route|plugin|adapter <name>` ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147),
+- New `fox gen route|plugin|adapter <name>`
+  ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147),
   experimental): generators for projects made by `fox new`. A route
   (`--method`, `--path`), a plugin following the plugin ADR (`--path`,
   `--depends-on`; enables the `plugins` feature) or an adapter following the
   adapter contract (`--timeout-ms`; enables `health`, and its generated
-  `Client::ping` fails closed with `Error::NotImplemented` until written)
-  is written to `src/<routes|plugins|adapters>/<name>.rs` with tests, and
-  registered with one `let app = ...::register(app)?;` line in `pub fn app`,
-  so `fox inspect` lists it. The default is a dry run that prints a unified
-  diff of every file and writes nothing; `--write` checks that nothing
-  changed since planning, stages every file and renames them into place,
-  restoring the originals on failure; an existing file is never overwritten
-  without `--force`; every path stays inside the project, refusing symbolic
-  links. `--json` prints a plan described by
+  `Client::ping` fails closed with `Error::NotImplemented` until written;
+  the first adapter also adds `let app =
+  app.health_endpoints(fox_framework::health::HealthConfig::default())?;` to
+  `pub fn app`, once, mounting `GET /healthz` and `GET /readyz`, which
+  answers 503 until every adapter's `ping` is written) is written to
+  `src/<routes|plugins|adapters>/<name>.rs` with tests, and registered with
+  one `let app = ...::register(app)?;` line in `pub fn app`, so `fox
+  inspect` lists it. The default is a dry run that prints a unified diff of
+  every file and writes nothing, and the command to apply it, with every
+  option (`--project` too) quoted for a shell; `--write` checks that nothing
+  changed since planning, stages every file and renames them into place (new
+  files by hard link, or a no-clobber copy where the file system has no hard
+  links), restoring the originals on failure; an existing file is never
+  overwritten without `--force`; every path stays inside the project,
+  refusing symbolic links. `--json` prints a plan described by
   `docs/contracts/gen-plan-v1.schema.json`. Existing files change only at
-  the new `// fox:gen:modules` and `// fox:gen:register` markers, which
-  `fox new` now writes in `src/lib.rs`, at the one-line `fox-framework`
-  dependency and at `[dev-dependencies]`. `fox new` also adds the `http`
-  and `http-body-util` dev-dependencies the generated tests use. Refusals
-  have codes in the new `FOX-G` family (`diagnostics::Source::Generator`,
+  the new `// fox:gen:modules` and `// fox:gen:register` markers, which `fox
+  new` now writes in `src/lib.rs`, at the one-line `fox-framework`
+  dependency and at `[dev-dependencies]`. `fox new` also adds the `http` and
+  `http-body-util` dev-dependencies the generated tests use. Refusals have
+  codes in the new `FOX-G` family (`diagnostics::Source::Generator`,
   `FOX-G0001` to `FOX-G0014`), with hints, and exit 1. `fox mcp` gains the
   read-only `fox_gen_plan` tool, which returns the same plan and never
   writes. Guide: `docs/en/generators.md`.

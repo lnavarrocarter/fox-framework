@@ -1002,7 +1002,11 @@ impl FoxServer {
         request.timeout_ms = args.timeout_ms;
         request.force = args.force.unwrap_or(false);
         let plan = match generate::project_root(&directory) {
-            Ok(root) => generate::plan(&root, &request),
+            Ok(root) => {
+                // The agent may run the command from any directory.
+                request.project = Some(root.display().to_string());
+                generate::plan(&root, &request)
+            }
             Err(diagnostic) => generate::Plan::refused(&request, vec![*diagnostic]),
         };
         let text = if plan.is_refused() {
@@ -1015,7 +1019,7 @@ impl FoxServer {
                 .collect::<Vec<_>>()
                 .join(", ");
             format!(
-                "fox gen {} {} (dry run, nothing written) would {files}. Apply it in {} with: {} --write\nThen run: {}\n",
+                "fox gen {} {} in {} (dry run, nothing written) would {files}. Apply it with: {} --write\nThen run: {}\n",
                 plan.generator.word(),
                 plan.name,
                 shown(&self.root, &directory),

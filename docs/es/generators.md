@@ -43,6 +43,8 @@ exige una opción explícita.
   están, no se añaden otra vez.
 - `--json` imprime el plan como JSON en vez de texto (ver más abajo).
 - `--project <dir>` indica el proyecto; por defecto, el directorio actual.
+  El comando del plan lo repite, así que la línea `Apply with:` impresa
+  escribe en el mismo proyecto si se ejecuta desde el mismo directorio.
 
 Código de salida: 0 si se planificó (o se escribió), 1 si se rechazó, con
 diagnósticos, 2 por un error de uso (opción desconocida, falta el nombre).
@@ -58,7 +60,7 @@ línea en `pub fn app` y activa en `Cargo.toml` lo que necesita. Cada
 | --- | --- | --- | --- |
 | `fox gen route <name>` | `--method GET\|POST\|PUT\|PATCH\|DELETE` (`GET`), `--path` (`/<name con - en vez de _>`) | `src/routes/<name>.rs`, `src/routes.rs` la primera vez | la ruta |
 | `fox gen plugin <name>` | `--path` de su ruta (`/<name con - en vez de _>`), `--depends-on <plugin>` repetible | `src/plugins/<name>.rs`, `src/plugins.rs` | el plugin `<name con - en vez de _>` y su ruta `GET` |
-| `fox gen adapter <name>` | `--timeout-ms 1-60000` (`2000`) | `src/adapters/<name>.rs`, `src/adapters.rs` | el health check `<name>` |
+| `fox gen adapter <name>` | `--timeout-ms 1-60000` (`2000`) | `src/adapters/<name>.rs`, `src/adapters.rs` | el health check `<name>`; el primer adapter además monta `GET /healthz` y `GET /readyz` |
 
 **Ruta.** `src/routes/<name>.rs` contiene `pub const METHOD`,
 `pub const PATH`, `pub fn register(app: App) -> Result<App, RouteError>` y
@@ -88,9 +90,15 @@ entorno; `api_key` oculto en `Debug`; un `Error` tipado con
 `From<Error> for HttpError` (500 por configuración, 503 si el servicio no
 está disponible); un `Client`; y un health check `Health` obligatorio con
 el timeout de la configuración, registrado en la app. Activa la feature
-`health`. El `Client::ping` generado no hace ninguna llamada de red:
-devuelve `Error::NotImplemented`, así que la readiness **falla cerrada**
-hasta que escribas ahí la llamada más barata del servicio y añadas el crate
+`health`. El primer adapter además añade
+`let app = app.health_endpoints(fox_framework::health::HealthConfig::default())?;`
+después de su línea de registro, que monta la liveness en `GET /healthz` y
+la readiness en `GET /readyz` ([salud](health.md)); los checks de los
+adapters siguientes se suman al mismo informe de readiness, y la línea no se
+vuelve a añadir, tampoco si `src/lib.rs` ya llama a `health_endpoints(`. El
+`Client::ping` generado no hace ninguna llamada de red: devuelve
+`Error::NotImplemented`, así que `GET /readyz` responde `503` (**falla
+cerrada**) hasta que escribas ahí la llamada más barata del servicio y añadas el crate
 que necesite. Sus tests comprueban los límites de la configuración, la
 ocultación del secreto y el registro del health check.
 
@@ -106,16 +114,19 @@ cambia los existentes en estos lugares documentados:
   encima del marcador `// fox:gen:modules`, en el orden de bytes en que
   rustfmt ordena las declaraciones de módulos, y una línea
   `let app = <module>::<name>::register(app)?;` justo encima de
-  `// fox:gen:register`, con la sangría del marcador, para que los registros
-  sigan el orden de generación.
+  `// fox:gen:register`, con la sangría del marcador, para que los registros sigan el orden de generación (y, con el primer
+  adapter, la línea `health_endpoints` de arriba). Una declaración con
+  cualquier visibilidad (`mod routes;`, `pub(crate) mod routes;`) cuenta
+  como presente.
 - `src/routes.rs`, `src/plugins.rs`, `src/adapters.rs`: los crea `fox gen`
   con su propio marcador `// fox:gen:modules`, que recibe las líneas
   `pub mod <name>;`.
 - `Cargo.toml`: la línea `fox-framework` de `[dependencies]`, si ocupa una
   sola línea (`"<version>"` o `{ ... }`), recibe las `features` que hacen
   falta; y las dev-dependencies `http` y `http-body-util` que usan los tests
-  se añaden después de `[dev-dependencies]` (o en una tabla nueva al final)
-  si faltan.
+  se añaden después de `[dev-dependencies]` (o en una tabla nueva al final) si faltan. Una clave con punto
+  (`http.workspace = true`) o una tabla `[dev-dependencies.http]` cuenta
+  como presente.
 
 Una línea que ya está no se añade otra vez. `fox new` escribe los dos
 marcadores y las dev-dependencies:
@@ -167,9 +178,15 @@ rutas con el mismo método y la misma forma (segmentos literales iguales,
 parámetros en los mismos sitios), como las compara el router de Fox: un
 `Method::GET, "/path"` literal (como en `.route(Method::GET, "/path", ...)`)
 o el `METHOD` y `PATH` de un módulo generado. Una coincidencia es
-`FOX-G0006`, que nombra el archivo. Las rutas construidas de otra forma se
-comprueban igualmente cuando se ejecuta `app()`, que es lo que hacen los
-tests generados.
+`FOX-G0006`, que nombra el archivo. Una vez montados los endpoints de
+salud, también se rechaza una ruta `GET` en `/healthz` o `/readyz`, y un
+adapter se rechaza mientras una ruta literal ocupe alguna de las dos. Las
+rutas construidas de otra forma se comprueban igualmente cuando se ejecuta
+`app()`, que es lo que hacen los tests generados.
+
+Un plugin de `--depends-on` solo cuenta como registrado por su línea
+generada exacta, `let app = plugins::<name>::register(app)?;`, dentro de
+`pub fn app`, encima del marcador de registro y fuera de comentarios.
 
 ## El plan JSON
 
@@ -198,8 +215,10 @@ Se imprime el mismo objeto en una simulación, una escritura y un rechazo.
 }
 ```
 
-- `command` es la petición con todas las opciones explícitas: ejecútala con
-  `--write` para aplicar el plan. `files` va ordenado por ruta; `action` es
+- `command` es la petición con todas las opciones explícitas, también
+  `--project` si se indicó, con cada valor entre comillas para un shell
+  POSIX cuando hace falta (`--project 'my app'`): ejecútala con `--write`
+  para aplicar el plan. `files` va ordenado por ruta; `action` es
   `create`, `modify` u `overwrite`; `diff` es un diff unificado con tres
   líneas de contexto (desde `/dev/null` para archivos nuevos) y `content` el
   archivo nuevo completo.
@@ -235,8 +254,9 @@ Cada código tiene su explicación y su corrección en el
 ## Por MCP
 
 [`fox mcp`](mcp.md) sirve la simulación como la herramienta de solo lectura
-`fox_gen_plan`, con los mismos argumentos y el mismo plan JSON. Nunca
-escribe: un agente aplica un plan ejecutando su `command` con `--write`, y
+`fox_gen_plan`, con los mismos argumentos y el mismo plan JSON; su `command` nombra el
+proyecto por su ruta absoluta, así que funciona desde cualquier directorio.
+Nunca escribe: un agente aplica un plan ejecutando su `command` con `--write`, y
 su cliente lo muestra y pregunta antes, como con cualquier otro comando.
 
 ## Límites

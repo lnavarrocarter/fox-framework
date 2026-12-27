@@ -57,7 +57,10 @@ overwrites a file without `--force`; `--json` prints the plan. It changes
 existing files only at the marker lines `// fox:gen:modules` and
 `// fox:gen:register` in `src/lib.rs` (keep them, once each), the
 `fox-framework` line of `Cargo.toml` (to enable `plugins` or `health`) and
-`[dev-dependencies]`. A refusal has a `FOX-G` code and a hint. After
+`[dev-dependencies]`. The first adapter also mounts `GET /healthz` and
+`GET /readyz` with one `app.health_endpoints(...)` line; `/readyz` answers
+503 until each adapter's `Client::ping` is written. A refusal has a `FOX-G`
+code and a hint. After
 writing, run the build, test, fmt and clippy commands above and `fox inspect`.
 
 ## Fox over MCP

@@ -776,9 +776,12 @@ fn fox_gen_plan_returns_the_dry_run_and_never_writes() {
     assert_eq!(plan["kind"], "fox.gen.plan");
     assert_eq!(plan["mode"], "dry_run");
     assert_eq!(plan["written"], false);
+    // The command names the project, since the agent may run it anywhere.
+    let canonical = project.canonicalize().unwrap();
+    let canonical = canonical.to_str().unwrap();
     assert_eq!(
         plan["command"],
-        "fox gen route users --method POST --path /users/:id"
+        format!("fox gen route users --method POST --path /users/:id --project {canonical}")
     );
     assert_eq!(plan["registers"]["path"], "/users/:id");
     let paths: Vec<_> = plan["files"]
@@ -806,6 +809,8 @@ fn fox_gen_plan_returns_the_dry_run_and_never_writes() {
             "POST",
             "--path",
             "/users/:id",
+            "--project",
+            canonical,
             "--json",
         ])
         .current_dir(&project)

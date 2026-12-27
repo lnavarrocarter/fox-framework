@@ -75,6 +75,12 @@ const MAX_SCANNED_BYTES: u64 = 1024 * 1024;
 /// The marker lines.
 pub(crate) const MODULES_MARKER: &str = "// fox:gen:modules";
 pub(crate) const REGISTER_MARKER: &str = "// fox:gen:register";
+/// The line the first adapter adds above the register marker, so its
+/// readiness check is served; and the paths it mounts.
+pub(crate) const HEALTH_LINE: &str =
+    "let app = app.health_endpoints(fox_framework::health::HealthConfig::default())?;";
+const HEALTH_LIVENESS: &str = "/healthz";
+const HEALTH_READINESS: &str = "/readyz";
 /// The dev-dependencies the generated route and plugin tests use.
 const TEST_DEPENDENCIES: [(&str, &str); 2] = [("http", "\"1\""), ("http-body-util", "\"0.1\"")];
 
@@ -167,6 +173,10 @@ pub(crate) struct Request {
     pub(crate) depends_on: Vec<String>,
     pub(crate) timeout_ms: Option<u64>,
     pub(crate) force: bool,
+    /// The project directory as the caller named it, repeated as
+    /// `--project` in the plan's `command`; `None` for the current
+    /// directory.
+    pub(crate) project: Option<String>,
 }
 
 impl Request {
@@ -179,6 +189,7 @@ impl Request {
             depends_on: Vec::new(),
             timeout_ms: None,
             force: false,
+            project: None,
         }
     }
 }
@@ -498,7 +509,8 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Option<Parsed>, String>
     }
     parsed.request.name = name.ok_or_else(|| format!("fox gen {} needs a name", kind.word()))?;
     if let Some(project) = project {
-        parsed.project = PathBuf::from(project);
+        parsed.project = PathBuf::from(&project);
+        parsed.request.project = Some(project);
     }
     Ok(Some(parsed))
 }
@@ -773,31 +785,48 @@ fn resolve(request: &Request) -> Result<Resolved, Vec<Diagnostic>> {
     }
 }
 
-/// The canonical command for a request, every option explicit.
+/// The canonical command for a request, every option explicit (the
+/// project too, when one was named), each value quoted for a POSIX shell
+/// when it needs it.
 fn command(request: &Request, resolved: &Resolved) -> String {
-    let mut command = format!("fox gen {} {}", request.kind.word(), request.name);
+    let mut command = format!("fox gen {} {}", request.kind.word(), quote(&request.name));
     match request.kind {
         Kind::Route => {
             let _ = write!(
                 command,
                 " --method {} --path {}",
-                resolved.method, resolved.path
+                quote(&resolved.method),
+                quote(&resolved.path)
             );
         }
         Kind::Plugin => {
-            let _ = write!(command, " --path {}", resolved.path);
+            let _ = write!(command, " --path {}", quote(&resolved.path));
             for dependency in &resolved.depends_on {
-                let _ = write!(command, " --depends-on {dependency}");
+                let _ = write!(command, " --depends-on {}", quote(dependency));
             }
         }
         Kind::Adapter => {
             let _ = write!(command, " --timeout-ms {}", resolved.timeout_ms);
         }
     }
+    if let Some(project) = &request.project {
+        let _ = write!(command, " --project {}", quote(project));
+    }
     if request.force {
         command.push_str(" --force");
     }
     command
+}
+
+/// `text` as one POSIX shell word: unchanged when it has only characters
+/// no shell treats specially, otherwise in single quotes.
+pub(crate) fn quote(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-./:=,@+%".contains(c);
+    if !text.is_empty() && !text.starts_with('-') && text.chars().all(plain) {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
 }
 
 /// The project files a plan reads and changes, loaded and confined.
@@ -918,17 +947,18 @@ fn build(root: &Path, request: &Request) -> Result<Plan, Vec<Diagnostic>> {
         );
     }
     if kind == Kind::Plugin {
+        let registered = registrations(&library);
         for dependency in &resolved.depends_on {
-            let registered = format!("plugins::{dependency}::register(");
+            let line = format!("let app = plugins::{dependency}::register(app)?;");
             let exists = project
                 .exists(&format!("src/plugins/{dependency}.rs"))
                 .map_err(one)?;
-            if !exists || !library.contains(&registered) {
+            if !exists || !registered.contains(&line.as_str()) {
                 diagnostics.push(
                     Diagnostic::new(
                         "FOX-G0007",
                         format!(
-                            "--depends-on {dependency}: no plugin made by `fox gen plugin {dependency}` is registered in src/lib.rs (src/plugins/{dependency}.rs and `plugins::{dependency}::register(app)`); generate it first"
+                            "--depends-on {dependency}: no plugin made by `fox gen plugin {dependency}` is registered in src/lib.rs (src/plugins/{dependency}.rs and `let app = plugins::{dependency}::register(app)?;` above `{REGISTER_MARKER}`); generate it first"
                         ),
                     )
                     .in_file("src/lib.rs"),
@@ -954,6 +984,44 @@ fn build(root: &Path, request: &Request) -> Result<Plan, Vec<Diagnostic>> {
                 )
                 .in_file(file),
             );
+        }
+    }
+    let mounts_health = mounts_health(&library);
+    let health_paths = [HEALTH_LIVENESS, HEALTH_READINESS];
+    if kind == Kind::Adapter && !mounts_health {
+        for path in health_paths {
+            if let Some((file, existing)) = route_taken(root, "GET", path, None) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "FOX-G0006",
+                        format!(
+                            "the adapter mounts the health endpoints, and GET {path} conflicts with GET {existing}, already registered in {file}"
+                        ),
+                    )
+                    .in_file(file),
+                );
+            }
+        }
+    }
+    if kind != Kind::Adapter && mounts_health {
+        let method = if kind == Kind::Route {
+            resolved.method.as_str()
+        } else {
+            "GET"
+        };
+        for path in health_paths {
+            if method == "GET" && route_shape(path) == route_shape(&resolved.path) {
+                diagnostics.push(
+                    Diagnostic::new(
+                        "FOX-G0006",
+                        format!(
+                            "GET {} conflicts with the health endpoint GET {path}, mounted in src/lib.rs",
+                            resolved.path
+                        ),
+                    )
+                    .in_file("src/lib.rs"),
+                );
+            }
         }
     }
     if !diagnostics.is_empty() {
@@ -1026,6 +1094,10 @@ fn build(root: &Path, request: &Request) -> Result<Plan, Vec<Diagnostic>> {
     let registration = format!("let app = {module}::{name}::register(app)?;");
     changed_library =
         insert_registration(&changed_library, "src/lib.rs", &registration).map_err(one)?;
+    if kind == Kind::Adapter && !mounts_health {
+        changed_library =
+            insert_registration(&changed_library, "src/lib.rs", HEALTH_LINE).map_err(one)?;
+    }
     if changed_library != library {
         files.push(PlannedFile::new(
             "src/lib.rs",
@@ -1183,16 +1255,12 @@ fn insert_module(text: &str, file: &str, name: &str) -> Result<String, Refusal> 
         MODULES_MARKER,
         "on its own line where `pub mod` declarations go (after the `use` lines)",
     )?;
-    if lines.iter().any(|line| line.trim() == declaration) {
+    if code_lines(&lines).any(|line| declared_module(line) == Some(name)) {
         return Ok(text.to_owned());
     }
     let mut at = marker;
     while at > 0 {
-        let above = lines[at - 1].trim();
-        let Some(existing) = above
-            .strip_prefix("pub mod ")
-            .and_then(|rest| rest.strip_suffix(';'))
-        else {
+        let Some(existing) = declared_module(lines[at - 1]) else {
             break;
         };
         if existing <= name {
@@ -1201,6 +1269,73 @@ fn insert_module(text: &str, file: &str, name: &str) -> Result<String, Refusal> 
         at -= 1;
     }
     Ok(insert_line(text, at, &format!("{indent}{declaration}")))
+}
+
+/// The module a line declares, with any visibility: `mod x;`,
+/// `pub mod x;`, `pub(crate) mod x;`, or the start of an inline `mod x {`.
+fn declared_module(line: &str) -> Option<&str> {
+    let mut rest = line.trim();
+    if let Some(after) = rest.strip_prefix("pub") {
+        let after = match after.strip_prefix('(') {
+            Some(inside) => inside.split_once(')')?.1,
+            None => after,
+        };
+        if !after.starts_with(char::is_whitespace) {
+            return None;
+        }
+        rest = after.trim_start();
+    }
+    let rest = rest.strip_prefix("mod ")?.trim_start();
+    let end = rest
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(rest.len());
+    let (name, tail) = rest.split_at(end);
+    let tail = tail.trim_start();
+    (!name.is_empty() && (tail.starts_with(';') || tail.starts_with('{'))).then_some(name)
+}
+
+/// The lines of `lines` outside `/* ... */` comments and not `//`
+/// comments, trimmed.
+fn code_lines<'a>(lines: &[&'a str]) -> impl Iterator<Item = &'a str> {
+    let mut in_block = false;
+    lines.iter().filter_map(move |line| {
+        let line = line.trim();
+        if in_block {
+            if line.contains("*/") {
+                in_block = false;
+            }
+            return None;
+        }
+        if line.starts_with("/*") {
+            in_block = !line.contains("*/");
+            return None;
+        }
+        (!line.is_empty() && !line.starts_with("//")).then_some(line)
+    })
+}
+
+/// The statements of `pub fn app` above the register marker of a
+/// `src/lib.rs`, trimmed, without comments: where `fox gen` puts the
+/// registration lines.
+fn registrations(library: &str) -> Vec<&str> {
+    let lines = split_lines(library);
+    let Some(marker) = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with(REGISTER_MARKER))
+    else {
+        return Vec::new();
+    };
+    let start = lines[..marker]
+        .iter()
+        .rposition(|line| line.trim_start().starts_with("pub fn app("))
+        .unwrap_or(0);
+    code_lines(&lines[start..marker]).collect()
+}
+
+/// Whether `src/lib.rs` already mounts the health endpoints: the line
+/// `fox gen adapter` adds, or a `health_endpoints(` call outside comments.
+fn mounts_health(library: &str) -> bool {
+    code_lines(&split_lines(library)).any(|line| line.contains("health_endpoints("))
 }
 
 /// Add `line` above the register marker of `text`, unless it is there.
@@ -1212,7 +1347,7 @@ fn insert_registration(text: &str, file: &str, line: &str) -> Result<String, Ref
         REGISTER_MARKER,
         "inside `pub fn app`, after the last `let app = ...;` statement and before `Ok(app)`",
     )?;
-    if lines.iter().any(|existing| existing.trim() == line) {
+    if registrations(text).contains(&line) {
         return Ok(text.to_owned());
     }
     Ok(insert_line(text, marker, &format!("{indent}{line}")))
@@ -1373,18 +1508,40 @@ fn features_key(inner: &str) -> Option<usize> {
         })
 }
 
+/// Whether a manifest line declares the key `key`, as `key = ...` or as a
+/// dotted key such as `key.workspace = true` (bare or quoted).
+fn declares_key(line: &str, key: &str) -> bool {
+    let line = line.trim_start();
+    let rest = line
+        .strip_prefix(key)
+        .or_else(|| line.strip_prefix(&format!("\"{key}\"")));
+    rest.is_some_and(|rest| {
+        let rest = rest.trim_start();
+        rest.starts_with('=') || rest.starts_with('.')
+    })
+}
+
 /// Add the `dependencies` missing from `[dev-dependencies]`, right after its
 /// header, or append the table.
 fn add_dev_dependencies(manifest: &str, dependencies: &[(&str, &str)]) -> String {
     let lines = split_lines(manifest);
     let range = table(&lines, "[dev-dependencies]");
+    let declared = |name: &str| {
+        // `name = ...`, `name.workspace = true` and the quoted forms in
+        // [dev-dependencies], or a `[dev-dependencies.name]` table.
+        let in_table = range.is_some_and(|(start, end)| {
+            (start + 1..end).any(|index| declares_key(lines[index], name))
+        });
+        in_table
+            || lines.iter().any(|line| {
+                let header = line.trim();
+                header == format!("[dev-dependencies.{name}]")
+                    || header == format!("[dev-dependencies.\"{name}\"]")
+            })
+    };
     let missing: Vec<String> = dependencies
         .iter()
-        .filter(|(name, _)| {
-            range.is_none_or(|(start, end)| {
-                !(start + 1..end).any(|index| sets_key(lines[index], name))
-            })
-        })
+        .filter(|(name, _)| !declared(name))
         .map(|(name, requirement)| format!("{name} = {requirement}"))
         .collect();
     if missing.is_empty() {
@@ -1523,8 +1680,30 @@ fn string_literal(text: &str) -> Option<String> {
 /// into place. If any step fails, the files already replaced are restored
 /// and the staged ones removed, so the project is as it was.
 pub(crate) fn write(root: &Path, plan: &Plan) -> Result<(), Refusal> {
+    write_with(root, plan, FileSystem::REAL)
+}
+
+/// The file operations [`write`] may fail at, replaceable in tests.
+#[derive(Clone, Copy)]
+struct FileSystem {
+    /// Link a staged file as a new target; must fail if the target exists.
+    link: fn(&Path, &Path) -> io::Result<()>,
+    /// Remove a staged file once its target is in place.
+    remove_staged: fn(&Path) -> io::Result<()>,
+}
+
+impl FileSystem {
+    const REAL: Self = Self {
+        link: |from, to| fs::hard_link(from, to),
+        remove_staged: |path| fs::remove_file(path),
+    };
+}
+
+fn write_with(root: &Path, plan: &Plan, file_system: FileSystem) -> Result<(), Refusal> {
     let failed = |message: String| -> Refusal { Box::new(Diagnostic::new("FOX-G0014", message)) };
-    // Check the project still matches the plan.
+    // Check the project still matches the plan, and resolve every target
+    // before anything is written.
+    let mut targets = Vec::with_capacity(plan.files.len());
     for file in &plan.files {
         let path = confined(root, &file.path)?;
         let current = match fs::read_to_string(&path) {
@@ -1544,66 +1723,30 @@ pub(crate) fn write(root: &Path, plan: &Plan) -> Result<(), Refusal> {
                 .in_file(&file.path),
             ));
         }
+        targets.push(path);
     }
-    let mut created_directories: Vec<PathBuf> = Vec::new();
-    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let cleanup = |staged: &[(PathBuf, PathBuf)], directories: &[PathBuf]| {
-        for (temporary, _) in staged {
-            let _ = fs::remove_file(temporary);
-        }
-        for directory in directories.iter().rev() {
-            let _ = fs::remove_dir(directory);
-        }
-    };
-    for file in &plan.files {
-        let target = confined(root, &file.path)?;
-        let parent = target.parent().expect("a file inside the root");
-        if let Err(error) = create_directories(root, parent, &mut created_directories) {
-            cleanup(&staged, &created_directories);
-            return Err(failed(format!(
-                "cannot create the directory of {}: {error}; nothing was written",
-                file.path
-            )));
-        }
-        let temporary = parent.join(format!(
-            ".{}.fox-gen-{}.tmp",
-            target
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            std::process::id()
-        ));
-        let result = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .and_then(|mut handle| {
-                io::Write::write_all(&mut handle, file.content.as_bytes())?;
-                handle.sync_all()
-            });
-        if let Err(error) = result {
-            let _ = fs::remove_file(&temporary);
-            cleanup(&staged, &created_directories);
-            return Err(failed(format!(
-                "cannot stage {}: {error}; nothing was written",
-                file.path
-            )));
-        }
-        staged.push((temporary, target));
+    let mut directories: Vec<PathBuf> = Vec::new();
+    let mut staged: Vec<PathBuf> = Vec::new();
+    if let Err(error) = stage(root, plan, &targets, &mut directories, &mut staged) {
+        cleanup(&staged, &directories);
+        return Err(failed(format!("{error}; nothing was written")));
     }
-    // Rename into place; on failure restore what was replaced.
+    // Put each file in place; on failure restore what was already written.
     let mut done: Vec<usize> = Vec::new();
-    for (index, (temporary, target)) in staged.iter().enumerate() {
+    for (index, (temporary, target)) in staged.iter().zip(&targets).enumerate() {
         let file = &plan.files[index];
         let result = if file.original.is_none() {
             // Never replace a file that appeared since the check.
-            fs::hard_link(temporary, target).and_then(|()| fs::remove_file(temporary))
+            create_new(temporary, target, file_system.link).and_then(|()| {
+                done.push(index);
+                (file_system.remove_staged)(temporary)
+            })
         } else {
-            fs::rename(temporary, target)
+            fs::rename(temporary, target).map(|()| done.push(index))
         };
         if let Err(error) = result {
             let restored = restore(root, plan, &done);
-            cleanup(&staged[index..], &created_directories);
+            cleanup(&staged, &directories);
             return Err(failed(format!(
                 "cannot write {}: {error}; {}",
                 file.path,
@@ -1614,9 +1757,89 @@ pub(crate) fn write(root: &Path, plan: &Plan) -> Result<(), Refusal> {
                 }
             )));
         }
-        done.push(index);
     }
     Ok(())
+}
+
+/// Write each planned file to a new temporary file beside its target,
+/// recording each one (and each directory) as soon as it exists.
+fn stage(
+    root: &Path,
+    plan: &Plan,
+    targets: &[PathBuf],
+    directories: &mut Vec<PathBuf>,
+    staged: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    for (file, target) in plan.files.iter().zip(targets) {
+        let parent = target.parent().expect("a file inside the root");
+        create_directories(root, parent, directories)
+            .map_err(|error| format!("cannot create the directory of {}: {error}", file.path))?;
+        let temporary = parent.join(format!(
+            ".{}.fox-gen-{}.tmp",
+            target
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            std::process::id()
+        ));
+        let mut handle = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|error| format!("cannot stage {}: {error}", file.path))?;
+        staged.push(temporary);
+        io::Write::write_all(&mut handle, file.content.as_bytes())
+            .and_then(|()| handle.sync_all())
+            .map_err(|error| format!("cannot stage {}: {error}", file.path))?;
+    }
+    Ok(())
+}
+
+/// Remove the staged files left and the directories `write` created.
+fn cleanup(staged: &[PathBuf], directories: &[PathBuf]) {
+    for temporary in staged {
+        let _ = fs::remove_file(temporary);
+    }
+    for directory in directories.iter().rev() {
+        let _ = fs::remove_dir(directory);
+    }
+}
+
+/// Put the staged file `temporary` at `target`, which must not exist:
+/// a hard link, or where the file system has none (exFAT, CIFS, some
+/// FUSE file systems), a copy into a file created with `create_new`. Both
+/// fail if `target` appeared, so nothing is ever overwritten.
+fn create_new(
+    temporary: &Path,
+    target: &Path,
+    link: fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match link(temporary, target) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            copy_new(temporary, target)
+        }
+        result => result,
+    }
+}
+
+fn copy_new(temporary: &Path, target: &Path) -> io::Result<()> {
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    let result = fs::File::open(temporary)
+        .and_then(|mut input| io::copy(&mut input, &mut output))
+        .and_then(|_| output.sync_all());
+    if result.is_err() {
+        // The file is ours: create_new made it.
+        let _ = fs::remove_file(target);
+    }
+    result
 }
 
 /// Put back the files of `plan` at `indexes`: remove created ones, rewrite
@@ -2661,6 +2884,304 @@ mod tests {
             add_dev_dependencies(partial, &TEST_DEPENDENCIES),
             "[dev-dependencies]\nhttp-body-util = \"0.1\"\nhttp = \"1.1\"\n\n[features]\n"
         );
+    }
+
+    #[test]
+    fn dotted_keys_and_tables_count_as_declared_dev_dependencies() {
+        for manifest in [
+            "[dev-dependencies]\nhttp.workspace = true\nhttp-body-util = { workspace = true }\n",
+            "[dev-dependencies]\n\"http\".version = \"1\"\n\"http-body-util\" = \"0.1\"\n",
+            "[dev-dependencies.http]\nversion = \"1\"\n\n[dev-dependencies.\"http-body-util\"]\nversion = \"0.1\"\n",
+        ] {
+            assert_eq!(
+                add_dev_dependencies(manifest, &TEST_DEPENDENCIES),
+                manifest,
+                "{manifest}"
+            );
+        }
+        // A table for one, and the other missing: only the other is added,
+        // in a [dev-dependencies] table.
+        let table = "[dev-dependencies.http]\nversion = \"1\"\n";
+        assert_eq!(
+            add_dev_dependencies(table, &TEST_DEPENDENCIES),
+            "[dev-dependencies.http]\nversion = \"1\"\n\n[dev-dependencies]\nhttp-body-util = \"0.1\"\n"
+        );
+        // `http-body-util` is not `http`.
+        assert!(!declares_key("http-body-util = \"0.1\"", "http"));
+        assert!(declares_key("  http . workspace = true", "http"));
+    }
+
+    #[test]
+    fn module_declarations_with_any_visibility_are_recognised() {
+        for line in [
+            "mod routes;",
+            "pub mod routes;",
+            "pub(crate) mod routes;",
+            "pub(super) mod routes;",
+            "pub(in crate::x) mod routes;",
+            "    pub mod routes ;",
+            "mod routes {",
+        ] {
+            assert_eq!(declared_module(line), Some("routes"), "{line}");
+        }
+        for line in [
+            "// pub mod routes;",
+            "pubmod routes;",
+            "mod ;",
+            "let mod_x = 1;",
+        ] {
+            assert_eq!(declared_module(line), None, "{line}");
+        }
+        for declaration in ["mod routes;", "pub(crate) mod routes;"] {
+            let text = format!("use x;\n\n{declaration}\n{MODULES_MARKER}\n");
+            assert_eq!(insert_module(&text, "src/lib.rs", "routes").unwrap(), text);
+        }
+        // A commented-out declaration is not one.
+        let commented = format!("// pub mod routes;\n{MODULES_MARKER}\n");
+        assert_eq!(
+            insert_module(&commented, "src/lib.rs", "routes").unwrap(),
+            format!("// pub mod routes;\npub mod routes;\n{MODULES_MARKER}\n")
+        );
+        // Sorting looks past any visibility.
+        let mixed = format!("mod b;\npub(crate) mod d;\n{MODULES_MARKER}\n");
+        assert_eq!(
+            insert_module(&mixed, "src/lib.rs", "c").unwrap(),
+            format!("mod b;\npub mod c;\npub(crate) mod d;\n{MODULES_MARKER}\n")
+        );
+    }
+
+    #[test]
+    fn a_dependency_must_be_registered_by_its_generated_line() {
+        let root = project("depends");
+        let audit = Request::new(Kind::Plugin, "audit_log");
+        write(&root, &plan(&root, &audit)).unwrap();
+        let mut metrics = Request::new(Kind::Plugin, "metrics");
+        metrics.depends_on = vec!["audit_log".into()];
+        assert!(!plan(&root, &metrics).is_refused());
+        let library = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+        let line = "    let app = plugins::audit_log::register(app)?;\n";
+        assert!(library.contains(line));
+        let elsewhere = library.replace(line, "")
+            + "\nfn unused(app: fox_framework::App) -> Result<(), Box<dyn std::error::Error>> {\n    let app = plugins::audit_log::register(app)?;\n    drop(app);\n    Ok(())\n}\n";
+        for edited in [
+            library.replace(
+                line,
+                "    // let app = plugins::audit_log::register(app)?;\n",
+            ),
+            library.replace(
+                line,
+                "    /*\n    let app = plugins::audit_log::register(app)?;\n    */\n",
+            ),
+            library.replace(
+                line,
+                "    let app = plugins::audit_log::register(app)?.x();\n",
+            ),
+            elsewhere,
+        ] {
+            fs::write(root.join("src/lib.rs"), &edited).unwrap();
+            let refused = plan(&root, &metrics);
+            let codes: Vec<_> = refused
+                .diagnostics
+                .iter()
+                .map(|d| d.code.as_str())
+                .collect();
+            assert_eq!(codes, ["FOX-G0007"], "{edited}");
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn adapters_mount_the_health_endpoints_once() {
+        let root = project("health");
+        let billing = plan(&root, &Request::new(Kind::Adapter, "billing"));
+        let library = &billing
+            .files
+            .iter()
+            .find(|file| file.path == "src/lib.rs")
+            .unwrap()
+            .content;
+        assert!(
+            library.contains(&format!(
+                "    let app = adapters::billing::register(app)?;\n    {HEALTH_LINE}\n    {REGISTER_MARKER}"
+            )),
+            "{library}"
+        );
+        write(&root, &billing).unwrap();
+        write(&root, &plan(&root, &Request::new(Kind::Adapter, "search"))).unwrap();
+        let library = fs::read_to_string(root.join("src/lib.rs")).unwrap();
+        assert_eq!(library.matches("health_endpoints(").count(), 1, "{library}");
+        assert!(library.contains(&format!(
+            "    {HEALTH_LINE}\n    let app = adapters::search::register(app)?;\n"
+        )));
+        // Once mounted, a route cannot take a health path.
+        for path in ["/healthz", "/readyz"] {
+            let mut route = Request::new(Kind::Route, "probe");
+            route.path = Some(path.into());
+            let refused = plan(&root, &route);
+            let codes: Vec<_> = refused
+                .diagnostics
+                .iter()
+                .map(|d| d.code.as_str())
+                .collect();
+            assert_eq!(codes, ["FOX-G0006"], "{path}");
+        }
+        let mut post = Request::new(Kind::Route, "probe");
+        post.method = Some("POST".into());
+        post.path = Some("/readyz".into());
+        assert!(!plan(&root, &post).is_refused());
+        fs::remove_dir_all(&root).unwrap();
+
+        // Mounted by hand: not added again. A route on a health path: refused.
+        let root = project("health-hand");
+        let library = fs::read_to_string(root.join("src/lib.rs")).unwrap().replace(
+            &format!("    {REGISTER_MARKER}"),
+            &format!("    let app = app.health_endpoints(HealthConfig::default())?;\n    {REGISTER_MARKER}"),
+        );
+        fs::write(root.join("src/lib.rs"), &library).unwrap();
+        let planned = plan(&root, &Request::new(Kind::Adapter, "billing"));
+        let changed = &planned
+            .files
+            .iter()
+            .find(|file| file.path == "src/lib.rs")
+            .unwrap()
+            .content;
+        assert_eq!(changed.matches("health_endpoints(").count(), 1, "{changed}");
+        // Not mounted, but a route takes /readyz: refused.
+        let scaffold = include_str!("../../scaffold/lib.rs");
+        fs::write(
+            root.join("src/lib.rs"),
+            scaffold.replace("\"/\"", "\"/readyz\""),
+        )
+        .unwrap();
+        let refused = plan(&root, &Request::new(Kind::Adapter, "billing"));
+        let codes: Vec<_> = refused
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_str())
+            .collect();
+        assert_eq!(codes, ["FOX-G0006"]);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_command_names_the_project_and_is_quoted_for_a_shell() {
+        assert_eq!(quote("/users/:id"), "/users/:id");
+        assert_eq!(quote("../my-app"), "../my-app");
+        assert_eq!(quote("my app"), "'my app'");
+        assert_eq!(quote("it's"), "'it'\\''s'");
+        assert_eq!(quote("$(rm -rf x)"), "'$(rm -rf x)'");
+        assert_eq!(quote(""), "''");
+        let root = project("command");
+        let mut request = Request::new(Kind::Route, "users");
+        assert_eq!(
+            plan(&root, &request).command.as_deref(),
+            Some("fox gen route users --method GET --path /users")
+        );
+        request.project = Some("projects/my app".into());
+        request.force = true;
+        assert_eq!(
+            plan(&root, &request).command.as_deref(),
+            Some(
+                "fox gen route users --method GET --path /users --project 'projects/my app' --force"
+            )
+        );
+        let parsed = parse(
+            ["route", "users", "--project", "projects/my app"]
+                .iter()
+                .map(OsString::from),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(parsed.request.project.as_deref(), Some("projects/my app"));
+        let shown = plan(&root, &parsed.request).to_human();
+        assert!(
+            shown.contains("Apply with: fox gen route users --method GET --path /users --project 'projects/my app' --write\n"),
+            "{shown}"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A file system without hard links.
+    fn no_links(error: io::ErrorKind) -> FileSystem {
+        FileSystem {
+            link: match error {
+                io::ErrorKind::Unsupported => |_, _| Err(io::ErrorKind::Unsupported.into()),
+                _ => |_, _| Err(io::ErrorKind::PermissionDenied.into()),
+            },
+            ..FileSystem::REAL
+        }
+    }
+
+    #[test]
+    fn without_hard_links_new_files_are_copied_without_overwriting() {
+        for error in [io::ErrorKind::Unsupported, io::ErrorKind::PermissionDenied] {
+            let root = project("copy");
+            let planned = plan(&root, &Request::new(Kind::Route, "users"));
+            write_with(&root, &planned, no_links(error)).unwrap();
+            for file in &planned.files {
+                assert_eq!(
+                    fs::read_to_string(root.join(&file.path)).unwrap(),
+                    file.content
+                );
+            }
+            // No staged file is left.
+            let left: Vec<_> = contents(&root)
+                .into_iter()
+                .filter(|(path, _)| path.to_string_lossy().contains(".fox-gen-"))
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+            fs::remove_dir_all(&root).unwrap();
+        }
+        // A target that appears after the check is never overwritten.
+        let root = project("copy-race");
+        let planned = plan(&root, &Request::new(Kind::Route, "users"));
+        let before = contents(&root);
+        let link: fn(&Path, &Path) -> io::Result<()> = |_, target| {
+            fs::write(target, "appeared\n")?;
+            Err(io::ErrorKind::Unsupported.into())
+        };
+        let raced = FileSystem {
+            link,
+            ..FileSystem::REAL
+        };
+        let error = write_with(&root, &planned, raced).unwrap_err();
+        assert_eq!(error.code, "FOX-G0014");
+        let created = planned
+            .files
+            .iter()
+            .position(|file| file.original.is_none())
+            .unwrap();
+        let target = root.join(&planned.files[created].path);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "appeared\n");
+        fs::remove_file(&target).unwrap();
+        let after: Vec<_> = contents(&root)
+            .into_iter()
+            .filter(|(path, _)| path.is_file())
+            .collect();
+        let before: Vec<_> = before
+            .into_iter()
+            .filter(|(path, _)| path.is_file())
+            .collect();
+        assert_eq!(after, before);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_target_written_before_a_later_failure_is_restored() {
+        // The link works but the staged file cannot be removed: the target
+        // already exists, so it must be undone with the rest.
+        let root = project("unremovable");
+        let planned = plan(&root, &Request::new(Kind::Adapter, "billing"));
+        let before = contents(&root);
+        let stuck = FileSystem {
+            remove_staged: |_| Err(io::ErrorKind::PermissionDenied.into()),
+            ..FileSystem::REAL
+        };
+        let error = write_with(&root, &planned, stuck).unwrap_err();
+        assert_eq!(error.code, "FOX-G0014");
+        assert!(error.message.contains("were restored"), "{}", error.message);
+        assert_eq!(contents(&root), before);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     /// A minimal project made like `fox new`'s, in a fresh directory.
