@@ -84,8 +84,10 @@ because examples are never installed or deployed.
   workspace (`-p name`, `-pname`, `--package=name`, `name@version` and
   globs such as `-p 'svc-*'` all work; a `-p` that matches no package is an
   error that lists the packages). When you give no `-p`, `fox inspect`
-  adds `-p <package>` for the package it found, so a package outside a
-  virtual workspace's `default-members` is built. Two exceptions:
+  adds `-p <package>` for the package it found, also for a target named
+  with `--example` or `--bin`, so a package outside a virtual workspace's
+  `default-members` is built; when several packages have a target of that
+  name it asks for `-p`. Two exceptions:
   `--manifest-path` and `--message-format` are set by `fox inspect` itself
   and refused after `--`; pass the project's directory as
   `fox inspect <directory>` instead.

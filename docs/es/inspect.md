@@ -85,9 +85,10 @@ nombre, porque los ejemplos nunca se instalan ni se despliegan.
   workspace (`-p name`, `-pname`, `--package=name`, `name@version` y
   patrones como `-p 'svc-*'` funcionan; un `-p` que no coincide con ningún
   paquete es un error que lista los paquetes). Si no das `-p`,
-  `fox inspect` añade `-p <package>` para el paquete que encontró, así que
-  se compila un paquete fuera de los `default-members` de un workspace
-  virtual. Dos excepciones: `--manifest-path` y `--message-format` los
+  `fox inspect` añade `-p <package>` para el paquete que encontró, también
+  para un target nombrado con `--example` o `--bin`, así que se compila un
+  paquete fuera de los `default-members` de un workspace virtual; si varios
+  paquetes tienen un target con ese nombre, pide `-p`. Dos excepciones: `--manifest-path` y `--message-format` los
   pone el propio `fox inspect` y se rechazan tras `--`; pasa el directorio
   del proyecto como `fox inspect <directory>`.
 - `-- --example <name>` ejecuta otro ejemplo en lugar de `fox-describe`.

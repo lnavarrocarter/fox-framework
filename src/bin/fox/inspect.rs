@@ -306,8 +306,11 @@ fn describe_example(library: Option<&str>) -> String {
 }
 
 /// Choose the target: the user's `--example`, the user's `--bin` with
-/// `--assume-opt-in`, or the selected package's `fox-describe` target,
-/// located with `cargo metadata` (no dependency resolution, no build).
+/// `--assume-opt-in`, or the selected package's `fox-describe` target.
+/// Packages are read with `cargo metadata` (no dependency resolution, no
+/// build), so that without the user's `-p` the package that owns the target
+/// is named: `--example`/`--bin` alone only search a virtual workspace's
+/// default-members.
 fn choose_target(
     manifest: &Path,
     directory: &Path,
@@ -317,31 +320,20 @@ fn choose_target(
     let args = &options.cargo_args;
     let bins = cargo_values(args, "--bin", None);
     let examples = cargo_values(args, "--example", None);
-    match (bins.as_slice(), examples.as_slice()) {
-        ([], [example]) => {
-            return Ok(Target {
-                kind: "example",
-                name: example.clone(),
-                added: Vec::new(),
-            });
-        }
-        ([bin], []) if options.assume_opt_in => {
-            return Ok(Target {
-                kind: "bin",
-                name: bin.clone(),
-                added: Vec::new(),
-            });
-        }
+    // The target the user named, if any.
+    let explicit: Option<(&'static str, &str)> = match (bins.as_slice(), examples.as_slice()) {
+        ([], [example]) => Some(("example", example)),
+        ([bin], []) if options.assume_opt_in => Some(("bin", bin)),
         ([bin], []) => {
             return Err(format!(
                 "fox inspect runs `--bin {bin}` only with --assume-opt-in, because it may serve instead of describing; nothing was built or run.\n{RISK}\nThe safe default is an examples/{DESCRIBE_TARGET}.rs target."
             )
             .into());
         }
-        ([], []) => {}
+        ([], []) => None,
         _ => return Err("pass at most one --bin or --example after --".into()),
-    }
-    if options.assume_opt_in {
+    };
+    if options.assume_opt_in && explicit.is_none() {
         return Err("--assume-opt-in needs the binary to run: pass `-- --bin <name>`".into());
     }
     let output = run_bounded(
@@ -406,6 +398,35 @@ fn choose_target(
         packages.iter().collect()
     };
     let has_kind = |target: &Value, kind: &str| list(&target["kind"]).iter().any(|k| k == kind);
+    if let Some((kind, name)) = explicit {
+        let target = |added| Target {
+            kind,
+            name: name.to_owned(),
+            added,
+        };
+        if !specs.is_empty() {
+            return Ok(target(Vec::new()));
+        }
+        let owners: Vec<&str> = candidates
+            .iter()
+            .filter(|package| {
+                list(&package["targets"])
+                    .iter()
+                    .any(|target| target["name"] == name && has_kind(target, kind))
+            })
+            .filter_map(|package| package["name"].as_str())
+            .collect();
+        return match owners.as_slice() {
+            [package] => Ok(target(vec!["-p".to_owned(), (*package).to_owned()])),
+            // No package has it: cargo reports the missing target.
+            [] => Ok(target(Vec::new())),
+            many => Err(format!(
+                "several packages have a `{name}` {kind} ({}); choose one with `-- -p <package>`",
+                many.join(", ")
+            )
+            .into()),
+        };
+    }
     let mut found = Vec::new();
     for package in &candidates {
         let targets = list(&package["targets"]);

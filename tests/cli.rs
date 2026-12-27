@@ -432,6 +432,103 @@ fn inspect_finds_the_describe_target_outside_default_members() {
     );
 }
 
+#[test]
+fn inspect_finds_an_explicit_example_or_bin_outside_default_members() {
+    let temp = Temp::new();
+    // A virtual workspace whose default-members leave out `server`, which
+    // owns the named targets: `--example other` alone would not find it.
+    fs::write(
+        temp.0.join("Cargo.toml"),
+        "[workspace]\nresolver = \"3\"\nmembers = [\"core\", \"server\"]\ndefault-members = [\"core\"]\n",
+    )
+    .unwrap();
+    let package = |name: &str, files: &[(&str, &str)]| {
+        let directory = temp.0.join(name);
+        for (path, text) in files {
+            let path = directory.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        fs::write(
+            directory.join("Cargo.toml"),
+            format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"),
+        )
+        .unwrap();
+    };
+    package(
+        "core",
+        &[
+            ("src/lib.rs", "pub fn answer() -> u32 { 42 }\n"),
+            ("examples/shared.rs", DESCRIBER),
+        ],
+    );
+    package(
+        "server",
+        &[
+            ("src/main.rs", SERVER_MAIN),
+            ("src/bin/describer.rs", DESCRIBER),
+            ("examples/other.rs", DESCRIBER),
+            ("examples/shared.rs", DESCRIBER),
+        ],
+    );
+    for args in [
+        &["--json", "--", "--offline", "--example", "other"][..],
+        &[
+            "--json",
+            "--",
+            "--offline",
+            "-p",
+            "server",
+            "--example",
+            "other",
+        ],
+        &[
+            "--json",
+            "--assume-opt-in",
+            "--",
+            "--offline",
+            "--bin",
+            "describer",
+        ],
+    ] {
+        let output = inspect_crate(&temp, args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let description: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(description["format_version"], 1);
+    }
+    assert!(!temp.0.join("server/server-started").exists());
+    // Two packages own `shared`: fox inspect asks which one.
+    let both = inspect_crate(&temp, &["--", "--offline", "--example", "shared"]);
+    let stderr = String::from_utf8(both.stderr).unwrap();
+    assert!(
+        stderr.contains(
+            "several packages have a `shared` example (core, server); choose one with `-- -p <package>`"
+        ),
+        "{stderr}"
+    );
+    let chosen = inspect_crate(
+        &temp,
+        &[
+            "--json",
+            "--",
+            "--offline",
+            "-p",
+            "core",
+            "--example",
+            "shared",
+        ],
+    );
+    assert!(
+        chosen.status.success(),
+        "{}",
+        String::from_utf8_lossy(&chosen.stderr)
+    );
+}
+
 /// A crate whose `fox-describe` example serves instead of describing: it
 /// starts `sleep 300` inheriting stdout, records both process ids, then
 /// blocks. Built already.
@@ -756,6 +853,8 @@ fn inspect_stops_cargo_and_everything_it_started_on_a_build_timeout() {
     fs::write(
         &cargo,
         r#"#!/bin/sh
+# fox inspect reads the packages first: list none, so it adds no `-p`.
+[ "$1" = metadata ] && { echo '{"packages":[]}'; exit 0; }
 sleep 300 &
 echo $! > "$FAKE_CARGO_DIR/grandchild.pid"
 echo $$ > "$FAKE_CARGO_DIR/app.pid"
@@ -890,6 +989,8 @@ fn inspect_fails_fast_when_the_build_stops_for_terminal_input() {
     let cargo = fake_cargo(
         &temp,
         r#"#!/bin/sh
+# fox inspect reads the packages first: list none, so it adds no `-p`.
+[ "$1" = metadata ] && { echo '{"packages":[]}'; exit 0; }
 echo "$GIT_TERMINAL_PROMPT" > "$FAKE_CARGO_DIR/prompt.env"
 sleep 300 &
 echo $! > "$FAKE_CARGO_DIR/grandchild.pid"
@@ -952,6 +1053,8 @@ fn inspect_lets_the_build_finish_cleaning_up_before_killing_it() {
     let cargo = fake_cargo(
         &temp,
         r#"#!/bin/sh
+# fox inspect reads the packages first: list none, so it adds no `-p`.
+[ "$1" = metadata ] && { echo '{"packages":[]}'; exit 0; }
 sh -c 'trap "sleep 1; echo cleaned > \"$FAKE_CARGO_DIR/marker\"; exit 0" TERM
 while :; do sleep 0.1; done' &
 trap 'exit 143' TERM
