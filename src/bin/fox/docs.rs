@@ -77,6 +77,7 @@ guides!(
     "http-adapters",
     "index",
     "inspect",
+    "islands",
     "lambda",
     "llms",
     "mcp",

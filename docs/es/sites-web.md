@@ -19,6 +19,9 @@ schemas/helpers registrados y datos explícitos. Descubrir archivos, convertir
 Markdown, HTTP, proxies, secretos e invocar modelos no son capacidades de plantillas.
 No se añaden JavaScript general, imports dinámicos, componentes recursivos, valores
 HTML crudos, consultas implícitas a red/datos, hidratación ni estado cliente.
+La hidratación y el estado en el cliente se diseñan ahora aparte, como
+[islas](islands.md) para H14 ([#166](https://github.com/lnavarrocarter/fox-framework/issues/166)),
+todavía sin entregar; este contrato no cambia.
 
 ## H3-A: composición tipada
 

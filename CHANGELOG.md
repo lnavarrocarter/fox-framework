@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Docs: design ADR for interactive islands hydrated with WASM
+  ([#166](https://github.com/lnavarrocarter/fox-framework/issues/166), H14),
+  `docs/{en,es}/islands.md`, status design: island modules with typed
+  `State::` fields, a closed set of `fox:on-*`/`fox:bind` events, pure
+  `Action::` updates, a versioned JSON data block, hydration checked against
+  the server DOM, precompiled plans, a CSP without `unsafe-inline` or
+  `unsafe-eval`, proposed diagnostic codes, inspect/MCP exposure and stages
+  I1–I5. Nothing is implemented; `vision.md` and `sites-web.md` now say so.
+  The guide is listed in `llms.txt` as design and embedded for `fox mcp`.
 - README: status badges, a "beta, not for production" notice, the problem
   Fox solves, what 2.0.0-beta.1 does, what comes in beta.2 and before 2.0.0
   stable, and a short summary in Spanish.

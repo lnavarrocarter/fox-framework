@@ -66,6 +66,7 @@ Leerla antes de las referencias históricas de diseño siguientes.
 - [Roadmap y milestones de GitHub](roadmap.md)
 - [ADR: estructura de crates de adaptadores (H8–H12)](adapters.md)
 - [ADR (aceptado, fase 1 implementada): sistema de plugins](plugins.md)
+- [ADR (diseño, propuesto para H14): islas interactivas hidratadas con WASM](islands.md)
 
 ## Estados de lectura
 

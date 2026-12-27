@@ -19,6 +19,9 @@ schemas/helpers and explicit data. Filesystem discovery, Markdown conversion,
 HTTP, proxies, secrets and model invocation are not template capabilities.
 No general JavaScript, runtime imports, recursive components, raw HTML values,
 implicit network/data lookup, hydration or client-side state system is added.
+Hydration and client-side state are now designed separately as
+[islands](islands.md) for H14 ([#166](https://github.com/lnavarrocarter/fox-framework/issues/166)),
+not yet delivered; this contract does not change.
 
 ## H3-A: typed composition
 
