@@ -95,6 +95,12 @@ impl Client {
         assert_eq!(result["serverInfo"]["name"], "fox");
         assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
         assert!(result["capabilities"]["tools"].is_object(), "{initialized}");
+        let instructions = result["instructions"].as_str().unwrap_or_default();
+        assert!(
+            instructions.contains("only implemented guides describe this version")
+                && instructions.contains("Design, not implemented in this fox version"),
+            "{instructions}"
+        );
         client.notify("notifications/initialized", json!({}));
         client
     }
@@ -458,6 +464,69 @@ fn the_guides_are_searched_and_read_in_both_languages() {
     );
     assert_tool_error(&unknown, "unknown_section");
     assert!(text(&unknown).contains(&heading), "{unknown}");
+    client.finish();
+}
+
+/// A guide that describes a design this fox version does not implement
+/// carries its status and the marker on every hit and read, so an agent does
+/// not write code that the compiler rejects.
+#[test]
+fn guides_that_are_not_implemented_carry_the_marker() {
+    const MARKER: &str = "Design, not implemented in this fox version";
+    let mut client = Client::start(Path::new(FIXTURES));
+    let tools = list_tools(&mut client);
+    let found = client.call(
+        "fox_docs_search",
+        json!({"query": "hydration", "limit": 20}),
+    );
+    assert_valid_output(&tools, "fox_docs_search", &found);
+    let results = found["structuredContent"]["results"].as_array().unwrap();
+    let islands: Vec<_> = results
+        .iter()
+        .filter(|hit| hit["guide"] == "islands")
+        .collect();
+    assert!(!islands.is_empty(), "{found}");
+    for hit in &islands {
+        assert_eq!(hit["status"], "design", "{hit}");
+        assert_eq!(hit["implemented"], false, "{hit}");
+        assert_eq!(hit["notice"], MARKER, "{hit}");
+    }
+    for hit in results.iter().filter(|hit| hit["guide"] != "islands") {
+        assert_eq!(hit["implemented"], true, "{hit}");
+        assert_eq!(hit["notice"], Value::Null, "{hit}");
+    }
+    assert!(
+        summary(&found).contains(&format!("guide \"islands\" [design; {MARKER}]")),
+        "{}",
+        summary(&found)
+    );
+
+    for (lang, section) in [
+        ("en", "5. Hydration and DOM updates"),
+        ("es", "5. Hidratación y actualizaciones del DOM"),
+    ] {
+        let read = client.call(
+            "fox_docs_read",
+            json!({"guide": "islands", "lang": lang, "section": section}),
+        );
+        assert_valid_output(&tools, "fox_docs_read", &read);
+        let content = &read["structuredContent"];
+        assert_eq!(content["section"], section, "{content}");
+        assert_eq!(content["status"], "design");
+        assert_eq!(content["implemented"], false);
+        assert_eq!(content["notice"], MARKER);
+        assert!(
+            summary(&read).starts_with(&format!("[{MARKER}: the \"islands\" guide")),
+            "{}",
+            summary(&read)
+        );
+    }
+
+    let implemented = client.call("fox_docs_read", json!({"guide": "inspect"}));
+    assert_valid_output(&tools, "fox_docs_read", &implemented);
+    assert_eq!(implemented["structuredContent"]["implemented"], true);
+    assert_eq!(implemented["structuredContent"]["notice"], Value::Null);
+    assert!(!summary(&implemented).contains(MARKER));
     client.finish();
 }
 

@@ -136,6 +136,29 @@ consulta, y luego los títulos pesan más que el texto; los empates conservan
 el orden de las guías, así que la misma consulta da siempre el mismo
 resultado.
 
+### Estado de las guías
+
+Cada resultado de la búsqueda y cada resultado de `fox_docs_read` lleva el
+`status`, `implemented` y `notice` de la guía. El estado viene del catálogo
+revisado `website/llms.json`, la fuente de `llms.txt`: `available`,
+`experimental`, `design`, `planned` o `reference` para una guía listada,
+`unlisted` para una guía interna que el catálogo deja fuera. Una prueba
+falla si la tabla incluida en `fox` y el catálogo difieren.
+
+La regla de "no implementada" es la marca `"full": false` del catálogo, que
+solo se permite en una guía `design` (ver [llms.txt](llms.md)). Esa guía,
+hoy el [ADR de islas](islands.md), es un diseño aceptado que esta versión
+de fox no implementa: sus resultados y lecturas tienen `implemented: false`
+y `notice: "Design, not implemented in this fox version"`, el resumen de la
+búsqueda muestra el aviso junto a la guía y el texto de una lectura empieza
+con él. El código escrito a partir de ella no compilaría, así que un agente
+debe leer las guías implementadas para saber qué hace esta versión. Todas
+las demás guías tienen `implemented: true` y `notice: null`.
+
+```json
+{"guide": "islands", "status": "design", "implemented": false, "notice": "Design, not implemented in this fox version", "section": "5. Hydration and DOM updates"}
+```
+
 ### `fox_docs_read {guide, lang?, section?}`
 
 Devuelve una guía en Markdown, o una sección con sus subsecciones (por

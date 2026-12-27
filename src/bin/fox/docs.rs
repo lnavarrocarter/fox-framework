@@ -7,16 +7,39 @@
 //! a stale set. Search is deterministic: sections are ranked by how many
 //! query terms they contain, then by a score that weighs heading matches
 //! over text matches, then by their order in the guides.
+//!
+//! Each guide also carries its status from the reviewed catalog
+//! `website/llms.json` (the source of `llms.txt`): the catalog's status for a
+//! listed guide, `unlisted` for a guide the catalog excludes. A guide the
+//! catalog marks `"full": false` is a design that this fox version does not
+//! implement, and every search hit and read of it carries [`NOT_IMPLEMENTED`].
+//! The `the_guide_statuses_match_the_llms_catalog` test fails when this table
+//! and the catalog differ.
 
 /// One guide, in English and Spanish.
 pub(crate) struct Guide {
     /// The file name without `.md`, such as `getting-started`.
     pub(crate) name: &'static str,
+    /// The status in `website/llms.json`: `available`, `experimental`,
+    /// `design`, `planned` or `reference`; `unlisted` for an excluded guide.
+    pub(crate) status: &'static str,
+    /// False for a design this fox version does not implement (`"full":
+    /// false` in the catalog).
+    pub(crate) implemented: bool,
     pub(crate) en: &'static str,
     pub(crate) es: &'static str,
 }
 
+/// The marker on every search hit and read of a guide that is not
+/// implemented.
+pub(crate) const NOT_IMPLEMENTED: &str = "Design, not implemented in this fox version";
+
 impl Guide {
+    /// [`NOT_IMPLEMENTED`] for a guide this fox version does not implement.
+    pub(crate) fn notice(&self) -> Option<&'static str> {
+        (!self.implemented).then_some(NOT_IMPLEMENTED)
+    }
+
     pub(crate) fn text(&self, lang: Lang) -> &'static str {
         match lang {
             Lang::En => self.en,
@@ -44,10 +67,14 @@ impl Lang {
 }
 
 macro_rules! guides {
-    ($($name:literal),* $(,)?) => {
+    (@implemented) => { true };
+    (@implemented not_implemented) => { false };
+    ($($name:literal => $status:literal $([$flag:ident])?),* $(,)?) => {
         /// Every guide of `docs/en` and `docs/es`, sorted by name.
         pub(crate) const GUIDES: &[Guide] = &[$(Guide {
             name: $name,
+            status: $status,
+            implemented: guides!(@implemented $($flag)?),
             en: include_str!(concat!("../../../docs/en/", $name, ".md")),
             es: include_str!(concat!("../../../docs/es/", $name, ".md")),
         }),*];
@@ -55,58 +82,58 @@ macro_rules! guides {
 }
 
 guides!(
-    "adapters",
-    "agents",
-    "ai",
-    "architecture",
-    "auth",
-    "composition",
-    "deploy",
-    "diagnostics",
-    "documents",
-    "engine",
-    "events",
-    "examples",
-    "expressions",
-    "fox-language",
-    "fuzzing",
-    "getting-started",
-    "health",
-    "helpers",
-    "home",
-    "http-adapters",
-    "index",
-    "inspect",
-    "islands",
-    "lambda",
-    "llms",
-    "mcp",
-    "migration",
-    "mobile-acceptance",
-    "mobile-h5-h7",
-    "models",
-    "plugin-api",
-    "plugins",
-    "press-kit",
-    "realtime",
-    "redis",
-    "release-notes",
-    "release-readiness",
-    "resilience",
-    "resources",
-    "roadmap",
-    "rooms",
-    "security",
-    "sites",
-    "sites-web",
-    "sql",
-    "stack-review",
-    "telemetry",
-    "types",
-    "vectors",
-    "vision",
-    "wasm",
-    "web-controls",
+    "adapters" => "design",
+    "agents" => "available",
+    "ai" => "available",
+    "architecture" => "reference",
+    "auth" => "available",
+    "composition" => "experimental",
+    "deploy" => "available",
+    "diagnostics" => "experimental",
+    "documents" => "available",
+    "engine" => "experimental",
+    "events" => "available",
+    "examples" => "available",
+    "expressions" => "design",
+    "fox-language" => "design",
+    "fuzzing" => "reference",
+    "getting-started" => "available",
+    "health" => "available",
+    "helpers" => "design",
+    "home" => "unlisted",
+    "http-adapters" => "available",
+    "index" => "unlisted",
+    "inspect" => "experimental",
+    "islands" => "design" [not_implemented],
+    "lambda" => "available",
+    "llms" => "available",
+    "mcp" => "experimental",
+    "migration" => "reference",
+    "mobile-acceptance" => "unlisted",
+    "mobile-h5-h7" => "unlisted",
+    "models" => "available",
+    "plugin-api" => "experimental",
+    "plugins" => "design",
+    "press-kit" => "unlisted",
+    "realtime" => "available",
+    "redis" => "available",
+    "release-notes" => "reference",
+    "release-readiness" => "unlisted",
+    "resilience" => "available",
+    "resources" => "design",
+    "roadmap" => "reference",
+    "rooms" => "available",
+    "security" => "design",
+    "sites" => "available",
+    "sites-web" => "unlisted",
+    "sql" => "available",
+    "stack-review" => "unlisted",
+    "telemetry" => "available",
+    "types" => "design",
+    "vectors" => "available",
+    "vision" => "reference",
+    "wasm" => "experimental",
+    "web-controls" => "available",
 );
 
 /// The guide called `name` (`.md` may be included).
@@ -244,6 +271,11 @@ pub(crate) fn terms(query: &str) -> Vec<String> {
 #[derive(Debug, serde::Serialize)]
 pub(crate) struct Hit {
     pub(crate) guide: &'static str,
+    /// The guide's status (see [`Guide::status`]).
+    pub(crate) status: &'static str,
+    pub(crate) implemented: bool,
+    /// [`NOT_IMPLEMENTED`] for a guide that is not implemented, else `None`.
+    pub(crate) notice: Option<&'static str>,
     /// The heading of the matching section; empty for a guide's preamble.
     pub(crate) section: &'static str,
     pub(crate) anchor: String,
@@ -305,6 +337,9 @@ pub(crate) fn search(terms: &[String], lang: Lang, limit: usize) -> Vec<Hit> {
                 section_index,
                 Hit {
                     guide: guide.name,
+                    status: guide.status,
+                    implemented: guide.implemented,
+                    notice: guide.notice(),
                     section: section.heading,
                     anchor: section.anchor.clone(),
                     snippet: snippet(body, section.heading, terms),
@@ -400,6 +435,78 @@ mod tests {
                 "docs/{lang} and GUIDES in src/bin/fox/docs.rs differ: add or remove the guide in the guides! list"
             );
         }
+    }
+
+    /// Every guide's status and implemented flag in `website/llms.json`,
+    /// the source of `llms.txt`.
+    fn catalog() -> std::collections::BTreeMap<String, (String, bool)> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("website/llms.json");
+        let catalog: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut statuses = std::collections::BTreeMap::new();
+        for section in catalog["sections"].as_array().unwrap() {
+            for entry in section["guides"].as_array().unwrap() {
+                let name = entry["guide"]
+                    .as_str()
+                    .unwrap()
+                    .strip_suffix(".md")
+                    .unwrap();
+                let status = entry["status"].as_str().unwrap().to_owned();
+                let full = entry
+                    .get("full")
+                    .is_none_or(|full| full.as_bool().unwrap());
+                statuses.insert(name.to_owned(), (status, full));
+            }
+        }
+        for name in catalog["excluded"].as_object().unwrap().keys() {
+            let name = name.strip_suffix(".md").unwrap();
+            statuses.insert(name.to_owned(), ("unlisted".to_owned(), true));
+        }
+        statuses
+    }
+
+    #[test]
+    fn the_guide_statuses_match_the_llms_catalog() {
+        let embedded: std::collections::BTreeMap<String, (String, bool)> = GUIDES
+            .iter()
+            .map(|guide| {
+                (
+                    guide.name.to_owned(),
+                    (guide.status.to_owned(), guide.implemented),
+                )
+            })
+            .collect();
+        assert_eq!(
+            embedded,
+            catalog(),
+            "the statuses in the guides! list of src/bin/fox/docs.rs and website/llms.json differ: \
+             copy the catalog's status (unlisted for an excluded guide) and mark \
+             [not_implemented] exactly the guides with \"full\": false"
+        );
+        let islands = guide("islands").unwrap();
+        assert_eq!(
+            (islands.status, islands.notice()),
+            ("design", Some(NOT_IMPLEMENTED))
+        );
+        assert_eq!(guide("inspect").unwrap().notice(), None);
+    }
+
+    #[test]
+    fn search_hits_of_a_design_that_is_not_implemented_carry_the_marker() {
+        let hits = search(&terms("hydration"), Lang::En, 20);
+        let islands: Vec<_> = hits.iter().filter(|hit| hit.guide == "islands").collect();
+        assert!(!islands.is_empty(), "{hits:#?}");
+        for hit in &hits {
+            let guide = guide(hit.guide).unwrap();
+            assert_eq!(hit.status, guide.status);
+            assert_eq!(hit.implemented, guide.implemented);
+            assert_eq!(hit.notice, guide.notice());
+        }
+        assert!(
+            islands
+                .iter()
+                .all(|hit| hit.notice == Some(NOT_IMPLEMENTED) && !hit.implemented)
+        );
     }
 
     #[test]

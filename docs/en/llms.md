@@ -57,8 +57,11 @@ descriptions and statuses. Every English guide must be listed there or
 excluded with a reason, so the build fails when a new guide has not been
 classified. A listed guide with `"full": false` appears in `llms.txt` as a
 link marked "not in llms-full.txt", but its text is left out of
-`llms-full.txt`; it is for long design records an agent does not need to
-write Fox code today, such as the [islands ADR](islands.md). Internal pages are excluded: the press kit, release-readiness
+`llms-full.txt`. The flag means "a design this fox version does not
+implement", so it is only allowed on a `design` guide, such as the
+[islands ADR](islands.md): an agent does not need it to write Fox code
+today, and `fox mcp` marks every hit and read of it "Design, not
+implemented in this fox version" (see [the MCP server](mcp.md#guide-status)). Internal pages are excluded: the press kit, release-readiness
 policy, mobile acceptance procedures and historical reviews. The landing page
 and the guide index are excluded because `llms.txt` replaces them.
 

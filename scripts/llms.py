@@ -61,6 +61,10 @@ def load_catalog(root):
             one_line(entry.get("description"), f"{name} description")
             if not isinstance(entry.get("full", True), bool):
                 website.fail(f"llms catalog: {name}: full must be true or false")
+            # "full": false means "a design this fox version does not
+            # implement": fox mcp marks every hit and read of the guide.
+            if not in_full(entry) and entry["status"] != "design":
+                website.fail(f"llms catalog: {name}: only a design guide may be \"full\": false")
             listed.append(name)
     excluded = catalog.get("excluded", {})
     for name, reason in excluded.items():

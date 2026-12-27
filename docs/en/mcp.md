@@ -129,6 +129,29 @@ Matching is by whole words and word prefixes, ignoring case. Sections with
 more of the query's words rank first, then headings count more than text;
 ties keep the guides' order, so the same query always gives the same result.
 
+### Guide status
+
+Every hit and every `fox_docs_read` result carries the guide's `status`,
+`implemented` and `notice`. The status comes from the reviewed catalog
+`website/llms.json`, the source of `llms.txt`: `available`, `experimental`,
+`design`, `planned` or `reference` for a listed guide, `unlisted` for an
+internal guide the catalog leaves out. A test fails when the table built into
+`fox` and the catalog differ.
+
+The rule for "not implemented" is the catalog's `"full": false` flag, which
+is only allowed on a `design` guide (see [llms.txt](llms.md)). Such a guide,
+today the [islands ADR](islands.md), is an accepted design that this fox
+version does not implement: its hits and reads have `implemented: false`
+and `notice: "Design, not implemented in this fox version"`, the search
+summary shows the notice next to the guide, and the text of a read starts
+with it. Code written from it would not compile, so an agent should read
+the implemented guides for what this version does. Every other guide has
+`implemented: true` and `notice: null`.
+
+```json
+{"guide": "islands", "status": "design", "implemented": false, "notice": "Design, not implemented in this fox version", "section": "5. Hydration and DOM updates"}
+```
+
 ### `fox_docs_read {guide, lang?, section?}`
 
 Returns a guide as Markdown, or one section with its subsections (by heading

@@ -114,9 +114,15 @@ class LlmsTests(unittest.TestCase):
     def test_link_only_guides_are_indexed_but_left_out_of_the_full_text(self):
         self.catalog["sections"][1]["guides"][0]["full"] = False
         self.write_catalog()
+        # Only a design guide may be link-only: the flag means "not
+        # implemented in this fox version".
+        with self.assertRaisesRegex(ValueError, "only a design guide"):
+            self.generate()
+        self.catalog["sections"][1]["guides"][0]["status"] = "design"
+        self.write_catalog()
         files = self.generate()
         self.assertIn(f"- [Guide one]({BASE}en/one.html): Not built yet "
-                      "(planned; not in llms-full.txt)\n", files[llms.INDEX_ROUTE])
+                      "(design; not in llms-full.txt)\n", files[llms.INDEX_ROUTE])
         self.assertNotIn("# Guide one", files[llms.FULL_ROUTE])
         self.assertIn("# Guide two", files[llms.FULL_ROUTE])
         self.catalog["sections"][1]["guides"][0]["full"] = "no"

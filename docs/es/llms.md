@@ -64,8 +64,11 @@ descripciones y los estados. Cada guía en inglés debe aparecer en él o quedar
 excluida con un motivo, así que el build falla si una guía nueva no se ha
 clasificado. Una guía listada con `"full": false` aparece en `llms.txt` como
 enlace marcado "not in llms-full.txt", pero su texto no entra en
-`llms-full.txt`; sirve para registros de diseño largos que un agente no
-necesita para escribir código Fox hoy, como el [ADR de islas](islands.md). Las páginas internas quedan fuera: el kit de prensa, la política
+`llms-full.txt`. La marca significa "un diseño que esta versión de fox no
+implementa", así que solo se permite en una guía `design`, como el
+[ADR de islas](islands.md): un agente no lo necesita para escribir código
+Fox hoy, y `fox mcp` marca cada resultado y lectura suya "Design, not
+implemented in this fox version" (ver [el servidor MCP](mcp.md#estado-de-las-guías)). Las páginas internas quedan fuera: el kit de prensa, la política
 de preparación de releases, los procedimientos de aceptación móvil y las
 revisiones históricas. La portada y el índice de guías también, porque
 `llms.txt` los sustituye.

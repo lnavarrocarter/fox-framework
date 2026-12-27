@@ -15,8 +15,18 @@
   only, and embedded for `fox mcp`.
 - Docs tooling: an entry of `website/llms.json` may set `"full": false` to
   appear in `llms.txt` as a link marked "not in llms-full.txt" while its text
-  is left out of `llms-full.txt`; the islands ADR uses it. Documented in
-  `docs/{en,es}/llms.md` and tested in `scripts/test_llms.py`.
+  is left out of `llms-full.txt`; the islands ADR uses it. The flag means "a
+  design this fox version does not implement" and is only allowed on a
+  `design` guide. Documented in `docs/{en,es}/llms.md` and tested in
+  `scripts/test_llms.py`.
+- `fox mcp`: every `fox_docs_search` hit and `fox_docs_read` result carries
+  the guide's `status`, `implemented` and `notice`, from a table a test checks
+  against `website/llms.json` (`unlisted` for an excluded guide). A guide
+  marked `"full": false` (today the islands ADR) has `implemented: false` and
+  the notice "Design, not implemented in this fox version" in the result, the
+  search summary and at the start of the text read; the server instructions
+  say only implemented guides describe this version. The output schemas pin
+  the new fields. Documented in `docs/{en,es}/mcp.md`.
 - README: status badges, a "beta, not for production" notice, the problem
   Fox solves, what 2.0.0-beta.1 does, what comes in beta.2 and before 2.0.0
   stable, and a short summary in Spanish.
