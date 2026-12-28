@@ -1221,10 +1221,13 @@ dependencies = [
 name = "fox-deploy-example"
 version = "2.0.0-beta.1"
 dependencies = [
+ "fox-events",
  "fox-framework",
  "fox-otel",
  "fox-redis",
  "fox-sql",
+ "http",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",

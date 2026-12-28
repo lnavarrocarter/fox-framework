@@ -5,19 +5,29 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The service the deploy/ templates (Docker, Helm, systemd, LXC) build and run"
+description = "The service the deploy/ templates (Docker, Helm, systemd, LXC) build and run, built from plugins"
 publish = false
+
+[lib]
+name = "fox_deploy_example"
+path = "src/lib.rs"
 
 [[bin]]
 name = "fox-app"
 path = "src/main.rs"
 
 [dependencies]
-fox-framework = { path = "../..", features = ["health"] }
-fox-otel = { path = "../../crates/fox-otel" }
-fox-redis = { path = "../../crates/fox-redis" }
-fox-sql = { path = "../../crates/fox-sql" }
+fox-events = { path = "../../crates/fox-events", features = ["plugin"] }
+fox-framework = { path = "../..", features = ["health", "plugins"] }
+fox-otel = { path = "../../crates/fox-otel", features = ["plugin"] }
+fox-redis = { path = "../../crates/fox-redis", features = ["plugin"] }
+fox-sql = { path = "../../crates/fox-sql", features = ["plugin"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[dev-dependencies]
+http = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

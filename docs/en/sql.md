@@ -201,6 +201,39 @@ unready. Only the check name reaches the readiness response; the error is
 logged. Call `close()` after the server's graceful shutdown to close every
 connection.
 
+## As a plugin
+
+With the `plugin` feature, `fox_sql::plugin::SqlPlugin<D>` (`sql`) opens,
+migrates, checks and closes the pool as a [plugin](plugin-api.md#plugins-for-the-integration-crates):
+
+```rust,ignore
+use fox_framework::plugins::Started;
+use fox_sql::{PgDatabase, SqlConfig, plugin::{Migrations, SqlPlugin, SqlPluginConfig}, sqlx::Postgres};
+
+let mut sql = SqlPluginConfig::new(SqlConfig::new(database_url));
+sql.migrations = Some(Migrations::Dir("migrations".into()));
+let app = FoxFactory::create(config)?
+    .plugin(SqlPlugin::<Postgres>::new(sql)?)?
+    .route(Method::GET, "/users/count", |request| async move {
+        let db = request.service::<Started<PgDatabase>>()?.get()?.clone();
+        let count: i64 = db
+            .run_idempotent("count_users", |pool| async move {
+                sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(&pool).await
+            })
+            .await
+            .map_err(|_| HttpError::internal("database unavailable"))?;
+        Ok(text(count.to_string()))
+    })?;
+```
+
+`SqlPluginConfig` holds the `SqlConfig`; `start_timeout` (default 30 s, at
+most 10 min, migrations included); `connect`: `Eager` (retry transient
+failures with backoff until a connection opens) or `Lazy` (serve while the
+database is down, reported unready); `migrations` (`Dir` or `Embedded`,
+`Eager` only); and `readiness` (`Required`, `Optional` or `Off`). `shutdown`
+closes the pool within the deadline. The plugin is always `sql`: open a
+second database yourself.
+
 ## Telemetry
 
 Each call runs inside a span with target `fox::db` (`fox_sql::TARGET`):
@@ -227,6 +260,8 @@ FOX_IT_POSTGRES=1 FOX_IT_POSTGRES_URL=postgres://postgres:fox@127.0.0.1:5432/fox
   cargo test -p fox-sql --all-features --test postgres
 FOX_IT_MYSQL=1 FOX_IT_MYSQL_URL=mysql://root:fox@127.0.0.1:3306/fox \
   cargo test -p fox-sql --all-features --test mysql
+FOX_IT_POSTGRES=1 FOX_IT_POSTGRES_URL=postgres://postgres:fox@127.0.0.1:5432/fox \
+  cargo test -p fox-sql --all-features --test plugin postgres
 ```
 
 CI runs them in the `sql` job against PostgreSQL 16, MariaDB 11 and MySQL 8.4

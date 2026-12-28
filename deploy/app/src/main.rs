@@ -1,6 +1,8 @@
 //! The service the `deploy/` templates build and run (docs/en/deploy.md).
 //!
-//! Configuration comes from the environment, so the same binary runs under
+//! `main` is the only place that reads the environment: it builds the
+//! [`Settings`] and [`ServerConfig`], and `fox_deploy_example::app` builds
+//! the app from plugins (see `src/lib.rs`). The same binary runs under
 //! Docker Compose, Kubernetes, systemd and LXC:
 //!
 //! | Variable | Default | Meaning |
@@ -9,29 +11,24 @@
 //! | `FOX_SERVICE_NAME` | `fox-app` | Service name in telemetry |
 //! | `FOX_SHUTDOWN_GRACE_SECONDS` | `5` | Readiness fails this long before the listener closes |
 //! | `FOX_SHUTDOWN_TIMEOUT_SECONDS` | `10` | Then connections get this long to finish |
-//! | `DATABASE_URL` | unset | PostgreSQL; adds the `postgres` readiness check |
-//! | `REDIS_URL` | unset | Redis; adds the `redis` readiness check |
-//! | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | OTLP/HTTP collector base URL, e.g. `http://otel-collector:4318` |
+//! | `DATABASE_URL` | unset | PostgreSQL; adds the `sql` plugin and the `postgres` readiness check |
+//! | `REDIS_URL` | unset | Redis; adds the `redis` plugin and the `redis` readiness check |
+//! | `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | OTLP/HTTP collector base URL, e.g. `http://otel-collector:4318`; adds the `otel` plugin |
 //! | `RUST_LOG` | `info` | Log filter |
 //!
 //! `fox-app probe <path>` sends `GET <path>` to the local server and exits 0
 //! on a 2xx answer, so images without a shell or curl can run health checks.
 
-use fox_framework::{
-    FoxFactory, Method, ServerConfig, health::HealthConfig, json, middleware, shutdown_signal,
-};
-use serde_json::json;
+use fox_deploy_example::{BoxError, Settings, app};
+use fox_framework::{ServerConfig, shutdown_signal};
 use std::{
     env,
-    error::Error,
     io::{IsTerminal, Read, Write},
     net::{SocketAddr, TcpStream},
     process::ExitCode,
     time::Duration,
 };
 use tracing_subscriber::{EnvFilter, prelude::*};
-
-type BoxError = Box<dyn Error + Send + Sync>;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:8080";
 
@@ -125,6 +122,10 @@ fn serve() -> Result<(), BoxError> {
     runtime.block_on(run())
 }
 
+/// Read the environment, build the app with its plugins and serve until
+/// `SIGTERM` or `SIGINT`. Binding starts the plugins (a failure stops them
+/// again and exits); after the drain they stop in reverse order within
+/// `FOX_SHUTDOWN_TIMEOUT_SECONDS`.
 async fn run() -> Result<(), BoxError> {
     let service = var("FOX_SERVICE_NAME")?.unwrap_or_else(|| "fox-app".into());
     let otel = match var("OTEL_EXPORTER_OTLP_ENDPOINT")? {
@@ -148,75 +149,15 @@ async fn run() -> Result<(), BoxError> {
         shutdown_timeout: seconds("FOX_SHUTDOWN_TIMEOUT_SECONDS", 10, 3600)?,
         ..ServerConfig::default()
     };
-    let mut app = FoxFactory::create(config)?
-        .middleware(middleware::request_logging)
-        .middleware(middleware::security_headers);
-    if let Some(otel) = &otel {
-        app = app.telemetry(otel.telemetry());
-    }
-
-    let database = match var("DATABASE_URL")? {
-        Some(url) => {
-            let mut config = fox_sql::SqlConfig::new(url);
-            config.health_check_name = Some("postgres".into());
-            // Lazy: the app starts and reports unready until PostgreSQL answers.
-            let db = fox_sql::Database::<fox_sql::sqlx::Postgres>::connect_lazy(config)?;
-            app = app.health_check(db.health_check())?;
-            Some(db)
-        }
-        None => None,
+    let settings = Settings {
+        database_url: var("DATABASE_URL")?,
+        redis_url: var("REDIS_URL")?,
+        otel,
+        shutdown_grace: seconds("FOX_SHUTDOWN_GRACE_SECONDS", 5, 300)?,
     };
-    let redis = match var("REDIS_URL")? {
-        Some(url) => {
-            let redis = connect_redis(url).await?;
-            app = app.health_check(redis.health_check())?;
-            Some(redis)
-        }
-        None => None,
-    };
-
-    let app = app
-        .health_endpoints(HealthConfig {
-            shutdown_grace: seconds("FOX_SHUTDOWN_GRACE_SECONDS", 5, 300)?,
-            ..HealthConfig::default()
-        })?
-        .route(Method::GET, "/", move |_| async move {
-            json(&json!({ "service": "fox-app", "message": "Hello Fox!" }))
-        })?;
-
-    let server = app.bind().await?;
+    let server = app(config, settings)?.bind().await?;
     tracing::info!(address = %server.local_addr()?, %service, "fox-app is ready");
     server.serve_until(shutdown_signal()).await?;
     tracing::info!("server drained");
-
-    if let Some(db) = database {
-        db.close().await;
-    }
-    if let Some(redis) = redis {
-        redis.close();
-    }
-    if let Some(otel) = otel {
-        // The exporter blocks while it flushes; keep it off the runtime threads.
-        tokio::task::spawn_blocking(move || otel.shutdown()).await??;
-    }
     Ok(())
-}
-
-/// Redis connects eagerly; retry for up to 30 s so the app survives starting
-/// alongside Redis (Compose, a fresh pod) without a crash loop.
-async fn connect_redis(url: String) -> Result<fox_redis::Redis, BoxError> {
-    let mut wait = Duration::from_millis(250);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        let config = fox_redis::RedisConfig::new(url.clone(), "fox-app:");
-        match fox_redis::Redis::connect(config).await {
-            Ok(redis) => return Ok(redis),
-            Err(error) if tokio::time::Instant::now() + wait < deadline => {
-                tracing::warn!(%error, retry_in = ?wait, "redis not reachable yet");
-                tokio::time::sleep(wait).await;
-                wait = (wait * 2).min(Duration::from_secs(4));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    }
 }

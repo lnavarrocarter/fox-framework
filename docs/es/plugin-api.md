@@ -5,9 +5,10 @@
 La feature opt-in `plugins` implementa la fase 1 del
 [ADR de plugins](plugins.md) ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137)).
 Un plugin empaqueta rutas, middleware, health checks, un hook de telemetría y
-servicios tipados como una unidad, con un arranque y un apagado ordenados. Los
-envoltorios para los crates existentes (`fox-otel`, `fox-redis`, `fox-sql`,
-`fox-events`) son la fase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)).
+servicios tipados como una unidad, con un arranque y un apagado ordenados. La
+fase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138))
+añade plugins para `fox-otel`, `fox-redis`, `fox-sql` y `fox-events`; ver
+[más abajo](#plugins-para-los-crates-de-integración).
 
 **Modelo de confianza.** Un plugin es una dependencia Rust normal, compilada
 dentro de la app. Corre en el mismo proceso con los mismos permisos y nada
@@ -126,6 +127,7 @@ falla en el acto, con un `PluginError` que nombra el plugin:
 | `Failed` | Error propio del plugin (`PluginError::new`). |
 
 En ejecución: `MissingService` (ningún plugin proporcionó ese tipo),
+`NotStarted` (un `Started<T>` leído antes de que su plugin lo fijara),
 `AlreadyStarted`, `StartTimeout`, `StartPanicked`, `StartCancelled` y
 `ShutdownIncomplete`.
 
@@ -146,6 +148,35 @@ leen con `request.service::<T>()` y los plugins en `start` con
 en un handler, un servicio ausente se convierte en un `500` registrado en el
 log. No hay fábricas scoped ni transient: el estado por petición se queda en el
 handler.
+
+**Valores abiertos en `start`.** `register` no hace E/S, así que un plugin
+que abre una conexión proporciona un `Started<T>` vacío y lo fija una vez en
+`start`; los handlers leen `request.service::<Started<T>>()?.get()?`. Antes de
+fijarlo, `get` falla con `NotStarted` (las peticiones solo se atienden cuando
+todos los plugins están en marcha); un segundo `set` falla con
+`AlreadyStarted`. Un valor que ya existe al construir el plugin se proporciona
+tal cual.
+
+## Plugins para los crates de integración
+
+La fase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138))
+añade una feature `plugin`, con un módulo `plugin`, a cuatro crates. Cada
+constructor comprueba una config tipada y devuelve el tipo de error del crate;
+`register` no hace E/S; nada de la config (URLs, contraseñas, cabeceras de
+exportación) llega al snapshot. Las demás APIs de los crates no cambian.
+
+| Crate | Plugin (nombre) | Proporciona | `start` / `shutdown` | `depends_on` |
+| --- | --- | --- | --- | --- |
+| `fox-otel` | `OtelPlugin` (`otel`) | `FoxOtel`; el hook de telemetría, ruta de Prometheus opcional | nada / vacía y detiene los exportadores | ninguna |
+| `fox-sql` | `SqlPlugin<D>` (`sql`) | `Started<Database<D>>`, check de readiness | conecta (reintentando) y migra, o un pool perezoso / cierra | ninguna |
+| `fox-redis` | `RedisPlugin` (`redis`) | `Started<Redis>`, check de readiness | conecta (reintentando) / cierra | ninguna |
+| `fox-events` | `EventsPlugin` (`events`) | `EventBus`; `Started<Outbox<D>>` con el relay | suscribe, arranca relay y consumidores / los detiene, drena el bus | `sql` con `relay_outbox`, `redis` con `consume_redis_stream` |
+
+Registra `otel` primero para que se detenga el último.
+[`deploy/app`](../../deploy/app/src/lib.rs) es la app de referencia; las guías
+de [telemetría](telemetry.md#como-plugin), [SQL](sql.md#como-plugin),
+[Redis](redis.md#como-plugin) y [eventos](events.md#como-plugin) describen cada
+config.
 
 ## Transportes sin servidor
 
@@ -216,3 +247,7 @@ diagnóstico.
   `has_plugins` y `plugins`, y responde `503` mientras los plugins no están en
   marcha. `fox-lambda` arranca los plugins durante el init y los apaga con
   `SIGTERM`.
+- La fase 2 añade `Started<T>` y `PluginErrorKind::NotStarted` para los valores
+  que un plugin abre en `start`; `provide(Arc<T>)` del ADR no basta, porque
+  `register` no hace E/S. El [ADR](plugins.md#crates-existentes-como-plugins)
+  lista en qué difieren los envoltorios de crates de su tabla.

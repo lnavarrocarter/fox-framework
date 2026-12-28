@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- Plugins phase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)):
+  a `plugin` feature in `fox-otel`, `fox-redis`, `fox-sql` and `fox-events`,
+  each a `plugin` module with a typed config checked by its constructor and
+  nothing from the config in the plugin snapshot.
+  `fox_otel::plugin::OtelPlugin` (`otel`) installs the request hook, provides
+  the `FoxOtel`, optionally serves Prometheus metrics and flushes the
+  exporters on shutdown. `fox_redis::plugin::RedisPlugin` (`redis`) and
+  `fox_sql::plugin::SqlPlugin<D>` (`sql`) connect in `start` (retrying until
+  the start deadline; `sql` can also build a lazy pool and apply migrations),
+  add their readiness check and close on shutdown.
+  `fox_events::plugin::EventsPlugin` (`events`) provides the `EventBus`,
+  subscribes declared handlers in `start`, can run the outbox relay
+  (`relay_outbox`, depends on `sql`) and Redis Streams consumers
+  (`consume_redis_stream`, depends on `redis`), and stops them before
+  draining the bus. Integration tests serve real apps against the CI
+  PostgreSQL, MariaDB, MySQL and Redis containers.
+- New `plugins::Started<T>` and `PluginErrorKind::NotStarted`: a service a
+  plugin provides empty in `register` and sets once in `start`, read by
+  handlers with `request.service::<Started<T>>()?.get()?`.
+- `deploy/app` is built from plugins (`otel`, `sql`, `redis`, `events`) as
+  the reference example: `src/main.rs` reads the environment, `pub fn app` in
+  the new `src/lib.rs` builds the app without I/O, and
+  `examples/fox-describe.rs` lets `fox inspect deploy/app` describe it. Its
+  environment variables and the Docker, Compose, Helm and systemd templates
+  are unchanged.
 - New `fox gen route|plugin|adapter <name>`
   ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147),
   experimental): generators for projects made by `fox new`. A route

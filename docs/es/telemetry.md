@@ -91,3 +91,27 @@ de cabecera (claves de API) nunca aparecen en `Debug` ni en los errores.
 
 Llama a `force_flush()` o `shutdown()` cuando `serve_until` termine, para que
 los spans y métricas pendientes se exporten antes de que el proceso salga.
+
+## Como plugin
+
+Con la feature `plugin`, `fox_otel::plugin::OtelPlugin` (`otel`) hace el
+cableado de arriba como un [plugin](plugin-api.md#plugins-para-los-crates-de-integración):
+
+```rust,ignore
+use fox_otel::{FoxOtel, plugin::{OtelPlugin, OtelPluginConfig}};
+
+let otel = FoxOtel::builder("checkout")
+    .endpoint("http://otel-collector:4318")
+    .build()?;
+tracing_subscriber::registry().with(otel.layer()).init();
+let app = FoxFactory::create(config)?
+    .plugin(OtelPlugin::new(otel, OtelPluginConfig::default())?)?;
+// serve_until flushes and stops the exporters after the drain.
+```
+
+Instala el hook de petición (el `App::telemetry` de la propia app sigue
+ganando), proporciona el `FoxOtel` como servicio, sirve texto de Prometheus en
+`OtelPluginConfig::prometheus_path` (feature `prometheus`; necesita
+`prometheus(true)` en el builder) y al apagar ejecuta `FoxOtel::shutdown` en el
+pool bloqueante dentro del plazo de apagado. Instala antes `FoxOtel::layer`:
+Fox no tiene un subscriber global.

@@ -205,6 +205,39 @@ no listo. Solo el nombre del check llega a la respuesta de readiness; el error
 se registra en el log. Llama a `close()` después del apagado ordenado del
 servidor para cerrar todas las conexiones.
 
+## Como plugin
+
+Con la feature `plugin`, `fox_sql::plugin::SqlPlugin<D>` (`sql`) abre, migra,
+comprueba y cierra el pool como un [plugin](plugin-api.md#plugins-para-los-crates-de-integración):
+
+```rust,ignore
+use fox_framework::plugins::Started;
+use fox_sql::{PgDatabase, SqlConfig, plugin::{Migrations, SqlPlugin, SqlPluginConfig}, sqlx::Postgres};
+
+let mut sql = SqlPluginConfig::new(SqlConfig::new(database_url));
+sql.migrations = Some(Migrations::Dir("migrations".into()));
+let app = FoxFactory::create(config)?
+    .plugin(SqlPlugin::<Postgres>::new(sql)?)?
+    .route(Method::GET, "/users/count", |request| async move {
+        let db = request.service::<Started<PgDatabase>>()?.get()?.clone();
+        let count: i64 = db
+            .run_idempotent("count_users", |pool| async move {
+                sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(&pool).await
+            })
+            .await
+            .map_err(|_| HttpError::internal("database unavailable"))?;
+        Ok(text(count.to_string()))
+    })?;
+```
+
+`SqlPluginConfig` contiene el `SqlConfig`; `start_timeout` (30 s por defecto,
+como mucho 10 min, migraciones incluidas); `connect`: `Eager` (reintenta los
+fallos transitorios con backoff hasta abrir una conexión) o `Lazy` (atiende
+con la base caída, declarada no lista); `migrations` (`Dir` o `Embedded`, solo
+con `Eager`); y `readiness` (`Required`, `Optional` u `Off`). `shutdown` cierra
+el pool dentro del plazo. El plugin siempre es `sql`: abre tú una segunda base
+de datos.
+
 ## Telemetría
 
 Cada llamada corre dentro de un span con target `fox::db` (`fox_sql::TARGET`):
@@ -232,6 +265,8 @@ FOX_IT_POSTGRES=1 FOX_IT_POSTGRES_URL=postgres://postgres:fox@127.0.0.1:5432/fox
   cargo test -p fox-sql --all-features --test postgres
 FOX_IT_MYSQL=1 FOX_IT_MYSQL_URL=mysql://root:fox@127.0.0.1:3306/fox \
   cargo test -p fox-sql --all-features --test mysql
+FOX_IT_POSTGRES=1 FOX_IT_POSTGRES_URL=postgres://postgres:fox@127.0.0.1:5432/fox \
+  cargo test -p fox-sql --all-features --test plugin postgres
 ```
 
 El CI los ejecuta en el job `sql` contra contenedores de servicio de

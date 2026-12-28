@@ -6,7 +6,13 @@
 La fase 1 ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137))
 está implementada tras la feature `plugins`; ver la [guía de plugins](plugin-api.md),
 que también indica dónde la implementación difiere de la API propuesta aquí.
-Las fases 2 y 3 no están implementadas.
+La fase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138))
+está implementada: `fox-otel`, `fox-redis`, `fox-sql` y `fox-events` tienen una
+feature `plugin`, y `deploy/app` se construye con plugins (ver
+[plugins para los crates de integración](plugin-api.md#plugins-para-los-crates-de-integración)
+y las diferencias [más abajo](#crates-existentes-como-plugins)). La fase 3
+(plugins como componentes WASM) no está implementada y sigue necesitando su
+propia decisión.
 
 ## Contexto
 
@@ -142,6 +148,21 @@ de una feature `plugin`, así las apps que no usan plugins no pagan nada:
 | crates de modelos y vectores | cliente como servicio, health check del proveedor | ninguno |
 | `fox-lambda` | no es plugin: es un transporte (`Dispatcher`), no una función de la app | — |
 
+**Tal como se implementó en la fase 2.** Los cuatro crates requeridos siguen
+la tabla, salvo:
+
+- El cliente de Redis y el pool SQL se abren en `start`, después de
+  `register`, así que se proporcionan como `plugins::Started<Redis>` y
+  `Started<Database<D>>` (fijados una vez en `start`). `EventBus` y `FoxOtel` se
+  proporcionan tal cual.
+- `OtelPlugin::new` recibe el `FoxOtel` ya construido: la app instala antes su
+  capa de `tracing`, porque Fox no tiene un subscriber global.
+- `EventsPlugin` deduce `depends_on` de lo que ejecuta (`relay_outbox` añade
+  `sql`, `consume_redis_stream` añade `redis`) y suscribe los handlers
+  declarados en `start`.
+- `fox-mongo`, `fox-dynamodb`, los crates de modelos y vectores y NATS aún no
+  tienen envoltorio; nada en su diseño lo impide.
+
 ## Migración desde los plugins TS
 
 | TypeScript | Rust |
@@ -174,7 +195,7 @@ Seguimiento bajo #55: P1 en [#137](https://github.com/lnavarrocarter/fox-framewo
    resto opcional) con tests que los arrancan y paran en una app real (los
    jobs de integración reutilizan los contenedores de servicio existentes);
    `deploy/app` reescrita con plugins como ejemplo de referencia; matriz de
-   migración actualizada.
+   migración actualizada. **Hecho** en #138.
 3. **P3 (opcional, decisión aparte): plugins como componentes WASM.**
    Aceptación: un crate `fox-wasm-plugins` con un mundo WIT versionado para
    filtros de petición, concesión explícita de capacidades, límites de fuel y

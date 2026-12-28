@@ -6,7 +6,12 @@
 Phase 1 ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137))
 is implemented behind the `plugins` feature; see the [plugin guide](plugin-api.md),
 which also lists where the implementation differs from the API proposed here.
-Phases 2 and 3 are not implemented.
+Phase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138))
+is implemented: `fox-otel`, `fox-redis`, `fox-sql` and `fox-events` have a
+`plugin` feature, and `deploy/app` is built from plugins (see
+[plugins for the integration crates](plugin-api.md#plugins-for-the-integration-crates)
+and the differences [below](#existing-crates-as-plugins)). Phase 3 (WASM
+component plugins) is not implemented and still needs its own decision.
 
 ## Context
 
@@ -137,6 +142,20 @@ Each crate keeps its current API and adds a thin `…Plugin` wrapper behind a
 | model and vector crates | client as a service, provider health check | none |
 | `fox-lambda` | not a plugin: it is a transport (`Dispatcher`), not an app feature | — |
 
+**As implemented in phase 2.** The four required crates follow the table,
+except:
+
+- The Redis client and the SQL pool open in `start`, after `register`, so
+  they are provided as `plugins::Started<Redis>` and `Started<Database<D>>`
+  (set once in `start`). `EventBus` and `FoxOtel` are provided as themselves.
+- `OtelPlugin::new` takes the built `FoxOtel`: the app installs its
+  `tracing` layer first, since Fox has no global subscriber.
+- `EventsPlugin` derives `depends_on` from what it runs (`relay_outbox` adds
+  `sql`, `consume_redis_stream` adds `redis`) and subscribes the declared
+  handlers in `start`.
+- `fox-mongo`, `fox-dynamodb`, the model and vector crates and NATS are not
+  wrapped yet; nothing in their design prevents it.
+
 ## Migration from TS plugins
 
 | TypeScript | Rust |
@@ -168,7 +187,7 @@ Tracked under #55: P1 in [#137](https://github.com/lnavarrocarter/fox-framework/
    in `fox-otel`, `fox-redis`, `fox-sql`, `fox-events` (others optional) with
    tests that start and stop them in a real app (integration jobs reuse the
    existing service containers); `deploy/app` rewritten with plugins as the
-   reference example; migration matrix updated.
+   reference example; migration matrix updated. **Done** in #138.
 3. **P3 (optional, separate decision): WASM component plugins.** Acceptance:
    a `fox-wasm-plugins` crate with a versioned WIT world for request filters,
    explicit capability grants, fuel and memory limits, and tests that a

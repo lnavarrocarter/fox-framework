@@ -89,3 +89,27 @@ values (API keys) never appear in `Debug` output or errors.
 
 Call `force_flush()` or `shutdown()` after `serve_until` returns so buffered
 spans and metrics are exported before the process exits.
+
+## As a plugin
+
+With the `plugin` feature, `fox_otel::plugin::OtelPlugin` (`otel`) does the
+wiring above as a [plugin](plugin-api.md#plugins-for-the-integration-crates):
+
+```rust,ignore
+use fox_otel::{FoxOtel, plugin::{OtelPlugin, OtelPluginConfig}};
+
+let otel = FoxOtel::builder("checkout")
+    .endpoint("http://otel-collector:4318")
+    .build()?;
+tracing_subscriber::registry().with(otel.layer()).init();
+let app = FoxFactory::create(config)?
+    .plugin(OtelPlugin::new(otel, OtelPluginConfig::default())?)?;
+// serve_until flushes and stops the exporters after the drain.
+```
+
+It installs the request hook (the app's own `App::telemetry` still wins),
+provides the `FoxOtel` as a service, serves Prometheus text at
+`OtelPluginConfig::prometheus_path` (feature `prometheus`; needs the
+builder's `prometheus(true)`), and on shutdown runs `FoxOtel::shutdown` on
+the blocking pool within the shutdown deadline. Install `FoxOtel::layer`
+first: Fox has no global subscriber.

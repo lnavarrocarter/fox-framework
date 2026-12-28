@@ -5,9 +5,10 @@
 The opt-in `plugins` feature implements phase 1 of the
 [plugin ADR](plugins.md) ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137)).
 A plugin packages routes, middleware, health checks, a telemetry hook and
-typed services as one unit, with an ordered start and shutdown. Wrappers for
-the existing crates (`fox-otel`, `fox-redis`, `fox-sql`, `fox-events`) are
-phase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)).
+typed services as one unit, with an ordered start and shutdown. Phase 2
+([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)) adds
+plugins for `fox-otel`, `fox-redis`, `fox-sql` and `fox-events`; see
+[below](#plugins-for-the-integration-crates).
 
 **Trust model.** A plugin is an ordinary Rust dependency, compiled into the
 app. It runs in the same process with the same rights, and nothing restricts
@@ -121,7 +122,8 @@ dependency order, and it is the start order. Every check fails at once, with a
 | `DuplicateService` | A service of the same type was already provided. |
 | `Failed` | The plugin's own error (`PluginError::new`). |
 
-At runtime: `MissingService` (no plugin provided that type), `AlreadyStarted`,
+At runtime: `MissingService` (no plugin provided that type), `NotStarted`
+(a `Started<T>` read before its plugin set it), `AlreadyStarted`,
 `StartTimeout`, `StartPanicked`, `StartCancelled` and `ShutdownIncomplete`.
 
 ## What a plugin may register
@@ -140,6 +142,33 @@ with `request.service::<T>()` and plugins in `start` with
 `ctx.service::<T>()`. Both return `Result<Arc<T>, PluginError>`; with `?` in a
 handler a missing service becomes a logged `500`. There are no scoped or
 transient factories: per-request state stays in the handler.
+
+**Values opened in `start`.** `register` does no I/O, so a plugin that opens
+a connection provides an empty `Started<T>` and sets it once in `start`;
+handlers read `request.service::<Started<T>>()?.get()?`. Before it is set,
+`get` fails with `NotStarted` (requests are only served once every plugin
+runs); a second `set` fails with `AlreadyStarted`. A value that exists when
+the plugin is built is provided as itself.
+
+## Plugins for the integration crates
+
+Phase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138))
+adds a `plugin` feature, with a `plugin` module, to four crates. Each
+constructor checks a typed config and returns the crate's error type;
+`register` does no I/O; nothing from the config (URLs, passwords, export
+headers) reaches the snapshot. The crates' other APIs are unchanged.
+
+| Crate | Plugin (name) | Provides | `start` / `shutdown` | `depends_on` |
+| --- | --- | --- | --- | --- |
+| `fox-otel` | `OtelPlugin` (`otel`) | `FoxOtel`; the telemetry hook, optional Prometheus route | nothing / flush and stop the exporters | none |
+| `fox-sql` | `SqlPlugin<D>` (`sql`) | `Started<Database<D>>`, readiness check | connect (retrying) and migrate, or a lazy pool / close | none |
+| `fox-redis` | `RedisPlugin` (`redis`) | `Started<Redis>`, readiness check | connect (retrying) / close | none |
+| `fox-events` | `EventsPlugin` (`events`) | `EventBus`; `Started<Outbox<D>>` with the relay | subscribe, start relay and consumers / stop them, drain the bus | `sql` with `relay_outbox`, `redis` with `consume_redis_stream` |
+
+Register `otel` first so it stops last. [`deploy/app`](../../deploy/app/src/lib.rs)
+is the reference app; the [telemetry](telemetry.md#as-a-plugin),
+[SQL](sql.md#as-a-plugin), [Redis](redis.md#as-a-plugin) and
+[events](events.md#as-a-plugin) guides describe each config.
 
 ## Transports without a server
 
@@ -208,3 +237,7 @@ fields may appear within a version. Service type names come from
 - `Dispatcher` gains `start`, `start_until`, `shutdown`, `shutdown_until`,
   `has_plugins` and `plugins`, and answers `503` while plugins are not
   running. `fox-lambda` starts plugins during init and stops them on `SIGTERM`.
+- Phase 2 adds `Started<T>` and `PluginErrorKind::NotStarted` for values a
+  plugin opens in `start`; the ADR's `provide(Arc<T>)` alone cannot carry
+  them, because `register` does no I/O. The [ADR](plugins.md#existing-crates-as-plugins)
+  lists how the crate wrappers differ from its table.

@@ -261,9 +261,37 @@ todas las suscripciones. Los comandos en curso terminan, y la conexión se
 cierra cuando se suelta el último clon del cliente. Llámalo cuando
 `serve_until` haya terminado.
 
+## Como plugin
+
+Con la feature `plugin`, `fox_redis::plugin::RedisPlugin` (`redis`) abre,
+comprueba y cierra el cliente como un [plugin](plugin-api.md#plugins-para-los-crates-de-integración):
+
+```rust,ignore
+use fox_framework::plugins::Started;
+use fox_redis::{Redis, RedisConfig, plugin::{RedisPlugin, RedisPluginConfig}};
+
+let redis = RedisPluginConfig::new(RedisConfig::new(redis_url, "app:"));
+let app = FoxFactory::create(config)?
+    .plugin(RedisPlugin::new(redis)?)?
+    .route(Method::GET, "/greeting", |request| async move {
+        let redis = request.service::<Started<Redis>>()?.get()?.clone();
+        let greeting: Option<String> = redis
+            .get("greeting")
+            .await
+            .map_err(|_| HttpError::internal("cache unavailable"))?;
+        Ok(text(greeting.unwrap_or_default()))
+    })?;
+```
+
+`RedisPluginConfig` contiene el `RedisConfig`, un `start_timeout` (30 s por
+defecto, como mucho 10 min) durante el que `start` reintenta la conexión con
+backoff, y `readiness` (`Required`, `Optional` u `Off`) para el check `redis`.
+`shutdown` llama a `close()`. Los errores nunca incluyen la URL.
+
 ## Pruebas
 
 Los tests unitarios no usan red. Los tests de integración de
 `crates/fox-redis/tests` solo corren con `FOX_IT_REDIS=1` (y
 `FOX_IT_REDIS_URL`, por defecto `redis://127.0.0.1:6379`); el CI los ejecuta
-en el job `redis` contra un contenedor de servicio Redis 7.
+en el job `redis` contra un contenedor de servicio Redis 7; `tests/plugin.rs` sirve
+allí una app con el plugin.
