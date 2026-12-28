@@ -12,7 +12,9 @@ applications:
   relay that claims bounded batches with `SKIP LOCKED`;
 - Redis Streams with consumer groups (feature `redis`) through `fox-redis`;
 - NATS JetStream with durable pull consumers (feature `nats`) through
-  `async-nats` (rustls, no OpenSSL).
+  `async-nats` (rustls, no OpenSSL);
+- (feature `plugin`) `plugin::EventsPlugin`, which runs the bus, the outbox
+  relay and Redis Streams consumers as a Fox plugin.
 
 Delivery is **at least once** everywhere: handlers must be idempotent.
 

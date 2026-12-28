@@ -32,6 +32,10 @@
 //! returns a serializable [`PluginSnapshot`] of every plugin, its state and
 //! what it registered, without config values.
 //!
+//! A connection or pool cannot exist during `register`, which does no I/O:
+//! provide an empty [`Started<T>`], set it in `start`, and read it in
+//! handlers with `request.service::<Started<T>>()?.get()?`.
+//!
 //! ```
 //! use fox_framework::plugins::{Plugin, PluginError, PluginRegistrar};
 //! use fox_framework::{FoxFactory, Method, ServerConfig, text};

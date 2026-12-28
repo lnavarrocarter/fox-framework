@@ -11,7 +11,9 @@ Redis for [Fox](https://github.com/lnavarrocarter/fox-framework) applications:
 - Redis Streams with consumer groups (`stream_add`, `stream_consumer`,
   acknowledgement and stale-entry claiming);
 - a `PING` readiness check, core resilience policies on every command and
-  `db.redis` tracing spans without keys or values.
+  `db.redis` tracing spans without keys or values;
+- (feature `plugin`) `plugin::RedisPlugin`, which connects in a Fox plugin's
+  `start` and closes the client on shutdown.
 
 Configuration is explicit (`RedisConfig`); nothing is read from the
 environment, and credentials are redacted from `Debug`.

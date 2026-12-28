@@ -45,6 +45,8 @@ so metric cardinality is bounded by the number of routes.
 - `logs`: export `tracing` events through [`FoxOtel::logs_layer`].
 - `prometheus`: [`FoxOtel::mount_prometheus`] serves the metrics in Prometheus
   text format on a Fox route.
+- `plugin`: `plugin::OtelPlugin`, the same wiring as a Fox plugin (request
+  hook, optional Prometheus route, exporter shutdown after the drain).
 
 ## Configuration and the environment
 
