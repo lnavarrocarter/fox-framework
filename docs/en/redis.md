@@ -250,9 +250,37 @@ subscription. Commands already running finish, and the connection closes when
 the last clone of the client is dropped. Call it after
 `serve_until` returns.
 
+## As a plugin
+
+With the `plugin` feature, `fox_redis::plugin::RedisPlugin` (`redis`) opens,
+checks and closes the client as a [plugin](plugin-api.md#plugins-for-the-integration-crates):
+
+```rust,ignore
+use fox_framework::plugins::Started;
+use fox_redis::{Redis, RedisConfig, plugin::{RedisPlugin, RedisPluginConfig}};
+
+let redis = RedisPluginConfig::new(RedisConfig::new(redis_url, "app:"));
+let app = FoxFactory::create(config)?
+    .plugin(RedisPlugin::new(redis)?)?
+    .route(Method::GET, "/greeting", |request| async move {
+        let redis = request.service::<Started<Redis>>()?.get()?.clone();
+        let greeting: Option<String> = redis
+            .get("greeting")
+            .await
+            .map_err(|_| HttpError::internal("cache unavailable"))?;
+        Ok(text(greeting.unwrap_or_default()))
+    })?;
+```
+
+`RedisPluginConfig` holds the `RedisConfig`, a `start_timeout` (default 30 s,
+at most 10 min) during which `start` retries the connection with backoff, and
+`readiness` (`Required`, `Optional` or `Off`) for the `redis` check.
+`shutdown` calls `close()`. Errors never include the URL.
+
 ## Tests
 
 Unit tests run without a network. The integration tests in
 `crates/fox-redis/tests` run only with `FOX_IT_REDIS=1` (and
 `FOX_IT_REDIS_URL`, default `redis://127.0.0.1:6379`); CI runs them in the
-`redis` job against a Redis 7 service container.
+`redis` job against a Redis 7 service container; `tests/plugin.rs` serves an
+app with the plugin there.

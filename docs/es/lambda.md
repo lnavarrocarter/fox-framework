@@ -159,16 +159,19 @@ Después `run` escucha `SIGTERM` con `fox_framework::shutdown_signal` y, al
 recibirlo, apaga los plugins en orden inverso dentro de
 `LambdaConfig::shutdown_timeout` antes de volver. Lambda solo envía `SIGTERM`
 si hay al menos una extensión registrada (por ejemplo una capa de
-telemetría). Sin ninguna, el entorno se congela y luego se termina sin señal,
-así que el apagado de plugins no puede ejecutarse: los plugins no deben
-depender de él para ser correctos (vacía los datos en cada invocación si no se
-pueden perder). Las apps sin plugins no instalan ningún manejador de señales.
+telemetría). Sin ninguna, el entorno se congela y se termina sin señal, así
+que los plugins no deben depender del apagado (vacía los datos en cada
+invocación si no se pueden perder). Las apps sin plugins no instalan ningún
+manejador de señales. `FoxLambda::new` exige que los `shutdown_floor` sumen
+menos que `shutdown_timeout`. Con
+`OtelPlugin`, vacía en cada invocación: exportar métricas puede tardar 5 s sea
+cual sea `flush_timeout`.
 
 ## Errores
 
 `LambdaError` es `Config` (`LambdaConfig` inválida), `UnsupportedEvent`,
-`Runtime` (falló el cliente del runtime) y `Plugin` (un plugin no pudo arrancar
-o apagarse). Los errores de función se informan a Lambda con los tipos
+`Runtime` (falló el cliente del runtime), `Plugin` (un plugin no pudo arrancar
+o apagarse) y `ShutdownFloor` (informado como `Fox.Config`). Los errores de función se informan a Lambda con los tipos
 `Fox.Config`, `Fox.UnsupportedEvent`, `Fox.Runtime` y `Fox.Plugin`. Los
 errores de los handlers no son errores de función: son respuestas HTTP (`500`
 con el cuerpo genérico habitual para `HttpError::internal`).

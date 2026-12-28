@@ -12,11 +12,13 @@ crates. AWS Lambda es [#117](https://github.com/lnavarrocarter/fox-framework/iss
 
 Todas las plantillas ejecutan el mismo servicio, `deploy/app` (paquete
 `fox-deploy-example`, binario `fox-app`): una app Fox con
-[endpoints de salud](health.md), comprobaciones de readiness de PostgreSQL y
-Redis cuando están configurados ([SQL](sql.md), [Redis](redis.md)) y
-exportación OpenTelemetry ([telemetría](telemetry.md)). Cópialo como punto de
-partida de tu servicio, o conserva las plantillas y cambia los nombres de
-paquete y binario.
+[endpoints de salud](health.md), y el ejemplo de referencia de una app
+construida con [plugins](plugin-api.md#plugins-para-los-crates-de-integración):
+`otel`, `sql`, `redis` (cada uno cuando su variable de abajo está definida) y
+`events` (un bus en proceso). Solo `src/main.rs` lee el entorno; `pub fn app`
+en `src/lib.rs` construye la app sin E/S, así que `fox inspect deploy/app`
+lista sus plugins sin conectarse. Cópialo como punto de partida de tu servicio,
+o conserva las plantillas y cambia los nombres de paquete y binario.
 
 ## Configuración
 
@@ -29,14 +31,16 @@ todas partes:
 | `FOX_SERVICE_NAME` | `fox-app` | Nombre del servicio en la telemetría |
 | `FOX_SHUTDOWN_GRACE_SECONDS` | `5` | Readiness falla durante este tiempo antes de cerrar el listener (0–300) |
 | `FOX_SHUTDOWN_TIMEOUT_SECONDS` | `10` | Después, las conexiones abiertas tienen este tiempo para terminar (≤ 3600) |
-| `DATABASE_URL` | sin definir | PostgreSQL; añade la comprobación `postgres` |
-| `REDIS_URL` | sin definir | Redis; añade la comprobación `redis` |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | sin definir | URL base del colector OTLP/HTTP |
+| `DATABASE_URL` | sin definir | PostgreSQL; añade el plugin `sql` y la comprobación `postgres` |
+| `REDIS_URL` | sin definir | Redis; añade el plugin `redis` y la comprobación `redis` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | sin definir | URL base del colector OTLP/HTTP; añade el plugin `otel` |
 | `RUST_LOG` | `info` | Filtro de logs |
 
-PostgreSQL se conecta de forma diferida: la app arranca y sigue sin estar
-lista hasta que la base responde. Redis se conecta al arrancar y se reintenta
-durante hasta 30 s.
+PostgreSQL se conecta de forma diferida (`Connect::Lazy`): la app arranca y
+sigue sin estar lista hasta que la base responde. Redis se conecta cuando el
+servidor hace bind y se reintenta durante hasta 30 s; si nunca responde, los
+plugins arrancados se detienen en orden inverso y el proceso sale con un
+error.
 
 ## Apagado ordenado
 
@@ -50,10 +54,14 @@ inicia el drenado descrito en [salud](health.md#apagado-ordenado):
    los balanceadores lo noten y dejen de enviar peticiones nuevas.
 3. El listener se cierra y las conexiones abiertas tienen
    `FOX_SHUTDOWN_TIMEOUT_SECONDS` para terminar.
-4. La app cierra sus pools y vacía la telemetría, y sale con estado 0.
+4. Los plugins se detienen en orden inverso dentro de lo que queda de
+   `FOX_SHUTDOWN_TIMEOUT_SECONDS`: el bus de eventos se drena, Redis y el pool
+   de PostgreSQL se cierran y la telemetría se vacía al final, con al menos
+   5 s propios. Después la app sale con estado 0, o distinto de 0 si un
+   plugin (como el flush) falló.
 
-Todo orquestador debe esperar más que gracia + timeout antes de matar el
-proceso: Compose `stop_grace_period: 20s`, el `terminationGracePeriodSeconds`
+Todo orquestador debe esperar más que gracia + timeout + 5 s antes de matar
+el proceso: Compose `stop_grace_period: 25s`, el `terminationGracePeriodSeconds`
 del chart (calculado), systemd `TimeoutStopSec=30`.
 
 ## Docker

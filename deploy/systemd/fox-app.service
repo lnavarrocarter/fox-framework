@@ -27,8 +27,9 @@ Environment=FOX_ADDR=127.0.0.1:8080
 Environment=RUST_LOG=info
 
 # SIGTERM starts the drain: readiness fails for FOX_SHUTDOWN_GRACE_SECONDS,
-# then connections get FOX_SHUTDOWN_TIMEOUT_SECONDS. Keep TimeoutStopSec above
-# their sum; systemd sends SIGKILL after it.
+# then connections get FOX_SHUTDOWN_TIMEOUT_SECONDS, and the telemetry flush
+# up to 5 s more. Keep TimeoutStopSec above their sum; systemd sends SIGKILL
+# after it.
 KillSignal=SIGTERM
 KillMode=mixed
 TimeoutStopSec=30

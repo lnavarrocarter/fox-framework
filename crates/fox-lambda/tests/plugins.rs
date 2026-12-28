@@ -63,9 +63,10 @@ impl Plugin for Probe {
         })
     }
 
-    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
+    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             self.log.lock().unwrap().push(format!("stop {}", self.name));
+            Ok(())
         })
     }
 }
@@ -218,4 +219,123 @@ fn lambda_plugin_timeouts_are_validated() {
     ] {
         assert!(matches!(config.validate(), Err(LambdaError::Config(_))));
     }
+}
+
+fn otel_plugin(flush_timeout: Option<Duration>) -> fox_otel::plugin::OtelPlugin {
+    use opentelemetry_sdk::{metrics::InMemoryMetricExporter, trace::InMemorySpanExporterBuilder};
+    let otel = fox_otel::FoxOtel::builder("fox-lambda-test")
+        .span_exporter(InMemorySpanExporterBuilder::new().build())
+        .metric_exporter(InMemoryMetricExporter::default())
+        .build()
+        .unwrap();
+    let mut config = fox_otel::plugin::OtelPluginConfig::default();
+    if let Some(flush_timeout) = flush_timeout {
+        config.flush_timeout = flush_timeout;
+    }
+    fox_otel::plugin::OtelPlugin::new(otel, config).unwrap()
+}
+
+#[test]
+fn a_shutdown_floor_beyond_the_lambda_window_is_refused() {
+    let app = FoxFactory::create(ServerConfig::default())
+        .unwrap()
+        .plugin(otel_plugin(None))
+        .unwrap();
+    let Err(error) = FoxLambda::new(app, LambdaConfig::default()) else {
+        panic!("the default 10 s flush floor was accepted");
+    };
+    assert!(
+        matches!(&error, LambdaError::ShutdownFloor { plugin, .. } if plugin == "otel"),
+        "{error}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("`otel`") && message.contains("flush_timeout"),
+        "{message}"
+    );
+
+    // Within the window, it is accepted.
+    let app = FoxFactory::create(ServerConfig::default())
+        .unwrap()
+        .plugin(otel_plugin(Some(Duration::from_millis(200))))
+        .unwrap();
+    assert!(FoxLambda::new(app, LambdaConfig::default()).is_ok());
+}
+
+/// Shuts down using everything it is given: all of its shared time when it
+/// has no floor, or its floor.
+struct Greedy {
+    name: &'static str,
+    floor: Duration,
+}
+
+impl Plugin for Greedy {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn version(&self) -> &'static str {
+        "1.0.0"
+    }
+
+    fn shutdown_floor(&self) -> Duration {
+        self.floor
+    }
+
+    fn register(&self, _app: &mut PluginRegistrar<'_>) -> Result<(), PluginError> {
+        Ok(())
+    }
+
+    fn shutdown<'a>(&'a self, ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            // Stop just short of the deadline, so it is not cancelled.
+            let left = ctx.remaining().saturating_sub(Duration::from_millis(20));
+            tokio::time::sleep(left).await;
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn shared_time_and_floors_together_fit_the_shutdown_window() {
+    let app = FoxFactory::create(ServerConfig::default())
+        .unwrap()
+        .plugin(Greedy {
+            name: "flusher",
+            floor: Duration::from_millis(400),
+        })
+        .unwrap()
+        .plugin(Greedy {
+            name: "pool",
+            floor: Duration::ZERO,
+        })
+        .unwrap();
+    let config = LambdaConfig {
+        shutdown_timeout: Duration::from_secs(1),
+        ..LambdaConfig::default()
+    };
+    let lambda = FoxLambda::new(app, config).unwrap();
+    lambda.start().await.unwrap();
+    let begun = std::time::Instant::now();
+    // `pool` stops first and uses all the shared time, then `flusher` its
+    // whole floor: together still within `shutdown_timeout`.
+    lambda.shutdown().await.unwrap();
+    let elapsed = begun.elapsed();
+    assert!(elapsed <= Duration::from_millis(1050), "{elapsed:?}");
+    assert!(elapsed >= Duration::from_millis(900), "{elapsed:?}");
+}
+
+#[test]
+fn floors_must_leave_shared_shutdown_time() {
+    let app = FoxFactory::create(ServerConfig::default())
+        .unwrap()
+        .plugin(Greedy {
+            name: "flusher",
+            floor: LambdaConfig::default().shutdown_timeout,
+        })
+        .unwrap();
+    assert!(matches!(
+        FoxLambda::new(app, LambdaConfig::default()),
+        Err(LambdaError::ShutdownFloor { .. })
+    ));
 }

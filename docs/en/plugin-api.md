@@ -5,9 +5,10 @@
 The opt-in `plugins` feature implements phase 1 of the
 [plugin ADR](plugins.md) ([#137](https://github.com/lnavarrocarter/fox-framework/issues/137)).
 A plugin packages routes, middleware, health checks, a telemetry hook and
-typed services as one unit, with an ordered start and shutdown. Wrappers for
-the existing crates (`fox-otel`, `fox-redis`, `fox-sql`, `fox-events`) are
-phase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)).
+typed services as one unit, with an ordered start and shutdown. Phase 2
+([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)) adds
+plugins for `fox-otel`, `fox-redis`, `fox-sql` and `fox-events`; see
+[below](#plugins-for-the-integration-crates).
 
 **Trust model.** A plugin is an ordinary Rust dependency, compiled into the
 app. It runs in the same process with the same rights, and nothing restricts
@@ -69,7 +70,7 @@ cargo test --locked --features plugins --test plugins
 | Configure | The plugin's constructor | A typed config with `validate()`. Fox never passes plugins a config map or the environment. |
 | Register | `App::plugin(…)` | Name, version, start timeout and dependency checks, then `Plugin::register` at once. |
 | Start | `App::bind`, after the listener is bound; or `Dispatcher::start` | `Plugin::start` in registration order, one at a time, each within `Plugin::start_timeout` (30 s by default). |
-| Shutdown | `Server::serve_until`, after connections drain; or `Dispatcher::shutdown` | `Plugin::shutdown` in reverse order, within what is left of `ServerConfig::shutdown_timeout`. |
+| Shutdown | `Server::serve_until`, after connections drain; or `Dispatcher::shutdown` | `Plugin::shutdown` in reverse order, within what is left of `ServerConfig::shutdown_timeout`, but at least `Plugin::shutdown_floor` (0 to 60 s). |
 
 If a start fails, times out or panics, the plugins already started are shut
 down in reverse order (within `shutdown_timeout`) and the error is returned:
@@ -77,11 +78,12 @@ down in reverse order (within `shutdown_timeout`) and the error is returned:
 listener is closed. Start runs once per app; a second call fails with
 `AlreadyStarted`.
 
-Shutdown is called only for plugins that started. Every one is called, even
-when an earlier one used up the deadline; a shutdown still running at the
-deadline is cancelled and reported in `ShutdownIncomplete`, and
-`serve_until` then returns `TimedOut`. Plugins stop after the connections
-drain, so in-flight requests can still use their services.
+Shutdown is called only for plugins that started, every one even when an
+earlier one used up the deadline. An error, or a shutdown still running at
+its deadline (cancelled), is reported in `ShutdownIncomplete` (first error
+as `source`), and `serve_until` returns `Other` or `TimedOut`. Floors can
+make shutdown end later by at most their sum. Plugins stop after the
+connections drain, so in-flight requests can still use their services.
 
 If the `bind` future is cancelled while plugins start, or a `Server` is
 dropped, or its `serve_until` future is cancelled, while plugins run, a
@@ -112,6 +114,7 @@ dependency order, and it is the start order. Every check fails at once, with a
 | `InvalidName` | Not 1 to 48 bytes of lowercase ASCII letters, digits and `-`. |
 | `InvalidVersion` | Not 1 to 64 printable ASCII characters without spaces. |
 | `InvalidStartTimeout` | Zero, or too large for the clock. |
+| `InvalidShutdownFloor` | Over 60 s. |
 | `DuplicatePlugin` | Another plugin has the same name. |
 | `UnknownDependency` | A dependency is not registered yet; register it first. |
 | `DependencyCycle` | The plugin depends on itself. Longer cycles cannot be built: one side is always an unknown dependency. |
@@ -121,7 +124,8 @@ dependency order, and it is the start order. Every check fails at once, with a
 | `DuplicateService` | A service of the same type was already provided. |
 | `Failed` | The plugin's own error (`PluginError::new`). |
 
-At runtime: `MissingService` (no plugin provided that type), `AlreadyStarted`,
+At runtime: `MissingService` (no plugin provided that type), `NotStarted`
+(a `Started<T>` read before its plugin set it), `AlreadyStarted`,
 `StartTimeout`, `StartPanicked`, `StartCancelled` and `ShutdownIncomplete`.
 
 ## What a plugin may register
@@ -141,14 +145,39 @@ with `request.service::<T>()` and plugins in `start` with
 handler a missing service becomes a logged `500`. There are no scoped or
 transient factories: per-request state stays in the handler.
 
+**Values opened in `start`.** `register` does no I/O, so a plugin that opens
+a connection provides an empty `Started<T>` and sets it once in `start`;
+handlers read `request.service::<Started<T>>()?.get()?`. Before it is set,
+`get` fails with `NotStarted` (requests are only served once every plugin
+runs); a second `set` fails with `AlreadyStarted`.
+
+## Plugins for the integration crates
+
+Phase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138))
+adds a `plugin` feature and module to four crates. Each constructor checks a
+typed config; `register` does no I/O; no config value (URLs, passwords,
+export headers) reaches the snapshot.
+
+| Crate | Plugin (name) | Provides | `start` / `shutdown` | `depends_on` |
+| --- | --- | --- | --- | --- |
+| `fox-otel` | `OtelPlugin` (`otel`) | `FoxOtel`; the telemetry hook, optional Prometheus route | nothing / flush and stop the exporters | none |
+| `fox-sql` | `SqlPlugin<D>` (`sql`) | `Started<Database<D>>`, readiness check | connect (retrying) or a lazy pool / close; never migrates | none |
+| `fox-redis` | `RedisPlugin` (`redis`) | `Started<Redis>`, readiness check | connect (retrying) / close | none |
+| `fox-events` | `EventsPlugin` (`events`) | `EventBus`; `Started<Outbox<D>>` with the relay | subscribe, start relay and consumers / stop them, drain the bus | `sql` with `relay_outbox`, `redis` with `consume_redis_stream` |
+
+Register `otel` first so it stops last. [`deploy/app`](../../deploy/app/src/lib.rs)
+is the reference app; the [telemetry](telemetry.md#as-a-plugin),
+[SQL](sql.md#as-a-plugin), [Redis](redis.md#as-a-plugin) and
+[events](events.md#as-a-plugin) guides describe each config.
+
 ## Transports without a server
 
 `Dispatcher` (used by `fox-lambda`) has no listener to bind, so it starts and
 stops plugins explicitly. With plugins registered, every request is answered
 with `503` until `Dispatcher::start` succeeds, and again after
 `Dispatcher::shutdown`. An app without plugins needs neither call.
-`start_until` (a start deadline and a rollback deadline) and `shutdown_until`
-take explicit deadlines for transports that bound initialization or shutdown; `fox-lambda` uses them (see
+`start_until` (start and rollback deadlines) and `shutdown_until` take
+explicit deadlines for transports that bound them; `fox-lambda` uses them (see
 [AWS Lambda](lambda.md#plugins)).
 
 ```rust,ignore
@@ -208,3 +237,7 @@ fields may appear within a version. Service type names come from
 - `Dispatcher` gains `start`, `start_until`, `shutdown`, `shutdown_until`,
   `has_plugins` and `plugins`, and answers `503` while plugins are not
   running. `fox-lambda` starts plugins during init and stops them on `SIGTERM`.
+- Phase 2 adds `Started<T>` and `PluginErrorKind::NotStarted` for values a
+  plugin opens in `start`; the ADR's `provide(Arc<T>)` alone cannot carry
+  them, because `register` does no I/O. `shutdown` returns `Result`. The [ADR](plugins.md#existing-crates-as-plugins)
+  lists how the crate wrappers differ from its table.

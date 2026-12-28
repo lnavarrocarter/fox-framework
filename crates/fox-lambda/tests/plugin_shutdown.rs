@@ -47,10 +47,11 @@ impl Plugin for GreetingPlugin {
         })
     }
 
-    fn shutdown<'a>(&'a self, ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
+    fn shutdown<'a>(&'a self, ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             assert!(ctx.remaining() <= Duration::from_millis(300));
             self.log.lock().unwrap().push("stop");
+            Ok(())
         })
     }
 }

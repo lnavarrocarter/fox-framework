@@ -39,15 +39,16 @@ close historical npm updates.
 | Chat models (Anthropic, Ollama, GitHub Models/Copilot, OpenAI-compatible) | Optional `models`/`ai` contract plus `fox-anthropic`, `fox-ollama`, `fox-github-models` crates: tools, streaming, typed errors | [Model providers](models.md) |
 | Tool-using agents | `fox-agents` crate: bounded loop with validated tools, approval hook and limits | [Agents](agents.md) |
 | Events (bus, outbox, brokers) | `fox-events` crate: typed bus with retries and dead letters, transactional outbox over `fox-sql`, Redis Streams, NATS JetStream | [Events](events.md) (NATS: [#129](https://github.com/lnavarrocarter/fox-framework/issues/129)) |
-| Deployment (Docker, Compose, Kubernetes/Helm, systemd, LXC) | Templates in `deploy/` running one example service; `shutdown_signal()` drains on SIGTERM | [Deployment](deploy.md) |
+| Deployment (Docker, Compose, Kubernetes/Helm, systemd, LXC) | Templates in `deploy/` running one example service built from plugins; `shutdown_signal()` drains on SIGTERM | [Deployment](deploy.md) |
 | Serverless (AWS Lambda) | `fox-lambda` crate: API Gateway REST and HTTP APIs and Function URLs through the normal pipeline, SAM template | [AWS Lambda](lambda.md) |
-| Plugins | Optional `plugins`: `Plugin` trait, ordered start/shutdown, typed services and an inspectable snapshot | [Plugins](plugin-api.md), [ADR](plugins.md); crate wrappers in [#138](https://github.com/lnavarrocarter/fox-framework/issues/138) |
+| Plugins | Optional `plugins`: `Plugin` trait, ordered start/shutdown, typed services and an inspectable snapshot; a `plugin` feature in `fox-otel`, `fox-redis`, `fox-sql` and `fox-events` ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)), used by `deploy/app`. No runtime loading, manifests or permissions (TS `tsfox/core/plugins`) | [Plugins](plugin-api.md), [ADR](plugins.md); `fox-mongo`, `fox-dynamodb`, model and vector crates and NATS not wrapped |
 | TLS and HTTP/2 | No | Not promised by these milestones |
 | Next.js/Nextra website | Removed; real Fox-rendered bilingual guide/API website | [Build and publication gates](sites.md) |
 
 The first new local identity/SQLite and compatible-model adapters do not promise
-legacy API compatibility. Remaining DB/identity/provider/serverless and
-plugin integrations remain unported; resilience has its core policies
+legacy API compatibility. Remaining DB/identity/provider/serverless
+integrations remain unported, and plugins are compiled in rather than loaded
+at runtime; resilience has its core policies
 (`resilience`), Redis its `fox-redis` crate, vector stores the
 `fox-vectors` crates and events the `fox-events` crate, not the legacy API.
 A roadmap item is not implementation evidence.

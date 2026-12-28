@@ -38,8 +38,9 @@ services:
       timeout: 5s
       start_period: 15s
       retries: 3
-    # Grace (5 s) + drain (10 s) + margin, before the runtime sends SIGKILL.
-    stop_grace_period: 20s
+    # Grace (5 s) + drain (10 s) + telemetry flush floor (5 s) + margin,
+    # before the runtime sends SIGKILL.
+    stop_grace_period: 25s
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]

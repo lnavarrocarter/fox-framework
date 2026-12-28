@@ -1221,10 +1221,13 @@ dependencies = [
 name = "fox-deploy-example"
 version = "2.0.0-beta.1"
 dependencies = [
+ "fox-events",
  "fox-framework",
  "fox-otel",
  "fox-redis",
  "fox-sql",
+ "http",
+ "serde",
  "serde_json",
  "tokio",
  "tracing",
@@ -1255,6 +1258,7 @@ dependencies = [
  "fox-redis",
  "fox-sql",
  "futures-util",
+ "http",
  "serde",
  "serde_json",
  "tokio",
@@ -1311,9 +1315,11 @@ version = "2.0.0-beta.1"
 dependencies = [
  "base64 0.23.1",
  "fox-framework",
+ "fox-otel",
  "http",
  "http-body-util",
  "lambda_runtime",
+ "opentelemetry_sdk",
  "percent-encoding",
  "serde_json",
  "tokio",
@@ -1347,12 +1353,14 @@ name = "fox-otel"
 version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
+ "http",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
  "prometheus",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-opentelemetry",

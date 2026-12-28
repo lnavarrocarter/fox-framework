@@ -152,16 +152,18 @@ have started, every request gets 503.
 the signal, shuts plugins down in reverse order within
 `LambdaConfig::shutdown_timeout` before returning. Lambda only sends `SIGTERM`
 when at least one extension is registered (for example a telemetry layer).
-Without one, the environment is frozen and then killed without a signal, so
-plugin shutdown cannot run: plugins must not rely on it for correctness (flush
-per invocation if data must not be lost). Apps without plugins install no
-signal handler.
+Without one, the environment is frozen and killed without a signal, so
+plugins must not rely on shutdown (flush per invocation if data must not be
+lost). Apps without plugins install no signal handler. `FoxLambda::new`
+needs `shutdown_floor`s summing under `shutdown_timeout`. With `OtelPlugin`,
+flush per invocation: metric export can take 5 s whatever `flush_timeout`
+is.
 
 ## Errors
 
 `LambdaError` is `Config` (invalid `LambdaConfig`), `UnsupportedEvent`,
-`Runtime` (the runtime client failed) and `Plugin` (a plugin failed to start or
-stop). Function errors are reported to Lambda with the types `Fox.Config`,
+`Runtime` (the runtime client failed), `Plugin` (a plugin failed to start or
+stop) and `ShutdownFloor` (as `Fox.Config`). Function errors are reported to Lambda with the types `Fox.Config`,
 `Fox.UnsupportedEvent`, `Fox.Runtime` and `Fox.Plugin`.
 Handler errors are not function errors: they are HTTP responses (`500` with
 the usual generic body for `HttpError::internal`).

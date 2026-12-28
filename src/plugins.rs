@@ -26,11 +26,18 @@
 //!    has drained connections, or on
 //!    [`Dispatcher::shutdown`](crate::Dispatcher::shutdown),
 //!    [`Plugin::shutdown`] runs in reverse order within what is left of
-//!    [`ServerConfig::shutdown_timeout`](crate::ServerConfig::shutdown_timeout).
+//!    [`ServerConfig::shutdown_timeout`](crate::ServerConfig::shutdown_timeout),
+//!    but never with less than the plugin's [`Plugin::shutdown_floor`]. A
+//!    shutdown that fails, times out or panics is reported once every
+//!    plugin has been called.
 //!
 //! [`App::plugins`](crate::App::plugins) (also on `Server` and `Dispatcher`)
 //! returns a serializable [`PluginSnapshot`] of every plugin, its state and
 //! what it registered, without config values.
+//!
+//! A connection or pool cannot exist during `register`, which does no I/O:
+//! provide an empty [`Started<T>`], set it in `start`, and read it in
+//! handlers with `request.service::<Started<T>>()?.get()?`.
 //!
 //! ```
 //! use fox_framework::plugins::{Plugin, PluginError, PluginRegistrar};
@@ -81,7 +88,7 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -91,6 +98,9 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Default value of [`Plugin::start_timeout`].
 pub const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Largest [`Plugin::shutdown_floor`] accepted: 60 seconds.
+pub const MAX_SHUTDOWN_FLOOR: Duration = Duration::from_secs(60);
 
 /// Maximum length of a plugin name in bytes.
 pub const MAX_NAME_BYTES: usize = 48;
@@ -138,12 +148,24 @@ pub trait Plugin: Send + Sync + 'static {
         Box::pin(async { Ok(()) })
     }
 
+    /// The least time [`Plugin::shutdown`] is given, even when the shared
+    /// deadline is nearer or has already passed (long in-flight requests can
+    /// use it all). For work that must not be skipped, such as a final
+    /// telemetry flush. At most [`MAX_SHUTDOWN_FLOOR`]; default zero. The
+    /// whole shutdown can then end after its deadline by at most the sum of
+    /// the floors.
+    fn shutdown_floor(&self) -> Duration {
+        Duration::ZERO
+    }
+
     /// During graceful shutdown, in reverse start order, before
     /// [`ShutdownContext::deadline`]. A shutdown still running at the deadline
-    /// is cancelled. Only called if [`Plugin::start`] succeeded. Defaults to
-    /// doing nothing.
-    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+    /// is cancelled. Only called if [`Plugin::start`] succeeded. An error,
+    /// like a timeout or a panic, marks the plugin `Failed` and is reported in
+    /// [`PluginErrorKind::ShutdownIncomplete`] after the other plugins have
+    /// been shut down. Defaults to doing nothing.
+    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -371,6 +393,8 @@ impl ShutdownContext {
 pub struct PluginError {
     plugin: Option<String>,
     kind: PluginErrorKind,
+    /// For `ShutdownIncomplete`: the first error a plugin's shutdown returned.
+    cause: Option<Arc<PluginError>>,
 }
 
 /// The cause of a [`PluginError`].
@@ -388,6 +412,11 @@ pub enum PluginErrorKind {
     InvalidStartTimeout {
         /// The rejected timeout.
         timeout: Duration,
+    },
+    /// [`Plugin::shutdown_floor`] is above [`MAX_SHUTDOWN_FLOOR`].
+    InvalidShutdownFloor {
+        /// The rejected floor.
+        floor: Duration,
     },
     /// A plugin with the same name is already registered.
     DuplicatePlugin,
@@ -423,6 +452,11 @@ pub enum PluginErrorKind {
         /// Rust type name of the requested service (for diagnostics only).
         type_name: &'static str,
     },
+    /// A [`Started`] value was read before its plugin's start set it.
+    NotStarted {
+        /// Rust type name of the value (for diagnostics only).
+        type_name: &'static str,
+    },
     /// Plugins were already started, or a start already failed. Start runs
     /// once per app.
     AlreadyStarted,
@@ -437,9 +471,10 @@ pub enum PluginErrorKind {
     /// being started was cancelled and the others were shut down.
     StartCancelled,
     /// Some plugins did not finish [`Plugin::shutdown`] before the deadline,
-    /// or panicked in it. Every other plugin was still shut down.
+    /// panicked in it or returned an error. Every other plugin was still shut
+    /// down. The first returned error is the [`Error::source`].
     ShutdownIncomplete {
-        /// The plugins whose shutdown timed out or panicked, in shutdown order.
+        /// The plugins whose shutdown timed out, panicked or failed, in shutdown order.
         plugins: Vec<String>,
     },
     /// An error reported by the plugin itself.
@@ -453,6 +488,7 @@ impl PluginError {
         Self {
             plugin: None,
             kind: PluginErrorKind::Failed(error.into()),
+            cause: None,
         }
     }
 
@@ -470,11 +506,16 @@ impl PluginError {
         Self {
             plugin: Some(plugin.to_owned()),
             kind,
+            cause: None,
         }
     }
 
     fn without_plugin(kind: PluginErrorKind) -> Self {
-        Self { plugin: None, kind }
+        Self {
+            plugin: None,
+            kind,
+            cause: None,
+        }
     }
 
     /// Name the plugin if the error does not name one yet.
@@ -489,7 +530,11 @@ impl fmt::Display for PluginError {
         if let Some(plugin) = &self.plugin {
             write!(f, "plugin `{plugin}`: ")?;
         }
-        fmt::Display::fmt(&self.kind, f)
+        fmt::Display::fmt(&self.kind, f)?;
+        if let Some(cause) = &self.cause {
+            write!(f, "; first error: {cause}")?;
+        }
+        Ok(())
     }
 }
 
@@ -507,6 +552,10 @@ impl fmt::Display for PluginErrorKind {
             Self::InvalidStartTimeout { timeout } => write!(
                 f,
                 "invalid start timeout {timeout:?}: it must be positive and fit the clock range"
+            ),
+            Self::InvalidShutdownFloor { floor } => write!(
+                f,
+                "invalid shutdown floor {floor:?}: it must be at most {MAX_SHUTDOWN_FLOOR:?}"
             ),
             Self::DuplicatePlugin => f.write_str("already registered; plugin names must be unique"),
             Self::UnknownDependency { dependency } => write!(
@@ -530,6 +579,10 @@ impl fmt::Display for PluginErrorKind {
                 f,
                 "no service of type `{type_name}` was provided; a plugin must call PluginRegistrar::provide"
             ),
+            Self::NotStarted { type_name } => write!(
+                f,
+                "the `{type_name}` value is not set yet: the plugin that provides it sets it in Plugin::start"
+            ),
             Self::AlreadyStarted => f.write_str(
                 "plugins were already started, or start already failed; start runs once",
             ),
@@ -545,7 +598,7 @@ impl fmt::Display for PluginErrorKind {
             ),
             Self::ShutdownIncomplete { plugins } => write!(
                 f,
-                "shutdown timed out or panicked for: {}",
+                "shutdown timed out, panicked or failed for: {}",
                 plugins.join(", ")
             ),
             Self::Failed(error) => fmt::Display::fmt(error, f),
@@ -559,6 +612,9 @@ impl Error for PluginError {
             PluginErrorKind::Route(error) => Some(error),
             PluginErrorKind::Config(error) => Some(error),
             PluginErrorKind::Failed(error) => Some(error.as_ref()),
+            PluginErrorKind::ShutdownIncomplete { .. } => {
+                self.cause.as_deref().map(|cause| cause as _)
+            }
             _ => None,
         }
     }
@@ -569,6 +625,80 @@ impl Error for PluginError {
 impl From<PluginError> for HttpError {
     fn from(error: PluginError) -> Self {
         HttpError::internal(error.to_string())
+    }
+}
+
+/// A value that a plugin opens in [`Plugin::start`], provided as a service
+/// at registration.
+///
+/// `register` does no I/O, so a connection or pool cannot exist yet when the
+/// plugin calls [`PluginRegistrar::provide`]. The plugin provides an empty
+/// `Started<T>` instead, sets it once in `start`, and handlers read it like
+/// any other service:
+///
+/// ```
+/// use fox_framework::plugins::Started;
+///
+/// let pool: Started<String> = Started::new();
+/// assert!(pool.get().is_err()); // before start: `NotStarted`
+/// pool.set("connected".to_owned())?;
+/// assert_eq!(pool.get()?, "connected");
+/// assert!(pool.set("again".to_owned()).is_err()); // set once
+/// # Ok::<(), fox_framework::plugins::PluginError>(())
+/// ```
+///
+/// In a handler: `request.service::<Started<T>>()?.get()?`. Requests are
+/// only served once every plugin is running, so a handler never sees an
+/// unset value. The value stays set after shutdown; a closed client
+/// reports its own error. `Debug` prints whether it is set, never the value.
+pub struct Started<T> {
+    value: OnceLock<T>,
+}
+
+impl<T> Started<T> {
+    /// An unset value.
+    pub const fn new() -> Self {
+        Self {
+            value: OnceLock::new(),
+        }
+    }
+
+    /// Set the value, once. A second call fails with
+    /// [`PluginErrorKind::AlreadyStarted`] and keeps the first value.
+    pub fn set(&self, value: T) -> Result<(), PluginError> {
+        self.value
+            .set(value)
+            .map_err(|_| PluginError::without_plugin(PluginErrorKind::AlreadyStarted))
+    }
+
+    /// The value, or [`PluginErrorKind::NotStarted`] before
+    /// [`Started::set`].
+    pub fn get(&self) -> Result<&T, PluginError> {
+        self.value.get().ok_or_else(|| {
+            PluginError::without_plugin(PluginErrorKind::NotStarted {
+                type_name: std::any::type_name::<T>(),
+            })
+        })
+    }
+
+    /// Whether [`Started::set`] has been called.
+    pub fn is_set(&self) -> bool {
+        self.value.get().is_some()
+    }
+}
+
+impl<T> Default for Started<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> fmt::Debug for Started<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Started")
+            .field("type", &std::any::type_name::<T>())
+            .field("set", &self.is_set())
+            .finish()
     }
 }
 
@@ -589,7 +719,7 @@ pub enum PluginState {
     /// Shut down, including after a rollback, or whose start was cancelled
     /// by a shutdown request.
     Stopped,
-    /// Start failed, timed out or panicked, or shutdown timed out or panicked.
+    /// Start failed, timed out or panicked, or shutdown failed, timed out or panicked.
     Failed,
 }
 
@@ -628,8 +758,15 @@ pub struct PluginInfo {
     pub state: PluginState,
     /// [`Plugin::start_timeout`] in milliseconds.
     pub start_timeout_ms: u64,
+    /// [`Plugin::shutdown_floor`] in milliseconds; omitted when zero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shutdown_floor_ms: u64,
     /// What the plugin added while registering.
     pub registered: Registered,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// What a plugin added through its [`PluginRegistrar`].
@@ -706,6 +843,7 @@ struct Entry {
     plugin: Box<dyn Plugin>,
     name: &'static str,
     start_timeout: Duration,
+    shutdown_floor: Duration,
     registered: Registered,
     state: Mutex<PluginState>,
 }
@@ -757,8 +895,10 @@ pub(crate) struct Registry {
     /// Earliest deadline any shutdown asked for. A start in progress stops
     /// early, and every plugin shutdown (including a rollback) ends by it.
     shutdown_request: watch::Sender<Option<Instant>>,
-    /// Plugins whose shutdown timed out or panicked.
+    /// Plugins whose shutdown timed out, panicked or failed.
     incomplete: Mutex<Vec<&'static str>>,
+    /// The first error a plugin's shutdown returned.
+    shutdown_error: Mutex<Option<Arc<PluginError>>>,
 }
 
 impl Default for Registry {
@@ -771,6 +911,7 @@ impl Default for Registry {
             phase: watch::channel(IDLE).0,
             shutdown_request: watch::channel(None).0,
             incomplete: Mutex::default(),
+            shutdown_error: Mutex::default(),
         }
     }
 }
@@ -808,7 +949,7 @@ impl Drop for PhaseGuard<'_> {
     }
 }
 
-enum Started {
+enum StartOutcome {
     Done(Result<Result<Result<(), PluginError>, ()>, tokio::time::error::Elapsed>),
     ShutdownRequested,
 }
@@ -832,6 +973,10 @@ impl Registry {
         let timeout = plugin.start_timeout();
         if timeout.is_zero() || Instant::now().checked_add(timeout).is_none() {
             return error(PluginErrorKind::InvalidStartTimeout { timeout });
+        }
+        let floor = plugin.shutdown_floor();
+        if floor > MAX_SHUTDOWN_FLOOR {
+            return error(PluginErrorKind::InvalidShutdownFloor { floor });
         }
         if self.entries.iter().any(|entry| entry.name == name) {
             return error(PluginErrorKind::DuplicatePlugin);
@@ -907,6 +1052,8 @@ impl Registry {
                         state: entry.state(),
                         start_timeout_ms: u64::try_from(entry.start_timeout.as_millis())
                             .unwrap_or(u64::MAX),
+                        shutdown_floor_ms: u64::try_from(entry.shutdown_floor.as_millis())
+                            .unwrap_or(u64::MAX),
                         registered,
                     }
                 })
@@ -967,27 +1114,27 @@ impl Registry {
             let start = async { entry.plugin.start(&context).await };
             let started = tokio::select! {
                 biased;
-                _ = requested.wait_for(Option::is_some) => Started::ShutdownRequested,
+                _ = requested.wait_for(Option::is_some) => StartOutcome::ShutdownRequested,
                 started = tokio::time::timeout_at(
                     tokio::time::Instant::from_std(deadline),
                     crate::server::CatchPanic(Box::pin(start)),
-                ) => Started::Done(started),
+                ) => StartOutcome::Done(started),
             };
             let error = match started {
-                Started::ShutdownRequested => {
+                StartOutcome::ShutdownRequested => {
                     entry.set_state(PluginState::Stopped);
                     return self.cancel_start(index, rollback_deadline(), guard).await;
                 }
-                Started::Done(Ok(Ok(Ok(())))) => {
+                StartOutcome::Done(Ok(Ok(Ok(())))) => {
                     entry.set_state(PluginState::Running);
                     tracing::info!(plugin = entry.name, "plugin started");
                     continue;
                 }
-                Started::Done(Ok(Ok(Err(error)))) => error.attributed(entry.name),
-                Started::Done(Ok(Err(()))) => {
+                StartOutcome::Done(Ok(Ok(Err(error)))) => error.attributed(entry.name),
+                StartOutcome::Done(Ok(Err(()))) => {
                     PluginError::for_plugin(entry.name, PluginErrorKind::StartPanicked)
                 }
-                Started::Done(Err(_)) => PluginError::for_plugin(
+                StartOutcome::Done(Err(_)) => PluginError::for_plugin(
                     entry.name,
                     PluginErrorKind::StartTimeout {
                         timeout: deadline.saturating_duration_since(begun),
@@ -1017,7 +1164,8 @@ impl Registry {
     }
 
     /// Shut down every running plugin in reverse order before `deadline`,
-    /// and return by then.
+    /// and return by then, plus the shutdown floors of the plugins still to
+    /// stop.
     ///
     /// While plugins are starting, the start is asked to stop and roll back,
     /// and this waits for it. Before any start, the registry is closed so a
@@ -1047,8 +1195,11 @@ impl Registry {
                     }
                 }
                 STARTING | STOPPING => {
+                    // The start or shutdown in progress may run past `deadline`
+                    // by the floors of the plugins it has yet to stop.
+                    let until = deadline.max(Instant::now()) + self.pending_floors();
                     let changed = tokio::time::timeout_at(
-                        tokio::time::Instant::from_std(deadline),
+                        tokio::time::Instant::from_std(until),
                         phase.wait_for(|phase| *phase != current),
                     )
                     .await;
@@ -1059,6 +1210,20 @@ impl Registry {
                 _ => return self.outcome(),
             }
         }
+    }
+
+    /// The sum of the shutdown floors of the plugins not stopped yet.
+    fn pending_floors(&self) -> Duration {
+        self.entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.state(),
+                    PluginState::Starting | PluginState::Running | PluginState::Stopping
+                )
+            })
+            .map(|entry| entry.shutdown_floor)
+            .sum()
     }
 
     /// `Ok` if no plugin runs or is between states and every shutdown so far
@@ -1088,9 +1253,16 @@ impl Registry {
         if plugins.is_empty() {
             Ok(())
         } else {
-            Err(PluginError::without_plugin(
-                PluginErrorKind::ShutdownIncomplete { plugins },
-            ))
+            let mut error =
+                PluginError::without_plugin(PluginErrorKind::ShutdownIncomplete { plugins });
+            // Cloned, not taken: every caller (a second or concurrent
+            // shutdown, `serve_until`) gets the same cause.
+            error.cause = self
+                .shutdown_error
+                .lock()
+                .expect("plugin shutdown poisoned")
+                .clone();
+            Err(error)
         }
     }
 
@@ -1107,8 +1279,12 @@ impl Registry {
                 continue;
             }
             entry.set_state(PluginState::Stopping);
+            // The plugin's floor holds even past the shared deadline.
+            let floor = Instant::now() + entry.shutdown_floor;
             let effective = |requested: Option<Instant>| {
-                requested.map_or(deadline, |requested| requested.min(deadline))
+                requested
+                    .map_or(deadline, |requested| requested.min(deadline))
+                    .max(floor)
             };
             let context = ShutdownContext {
                 plugin: entry.name,
@@ -1129,16 +1305,27 @@ impl Registry {
                 }
             };
             let failure = match stopped {
-                Some(Ok(())) => {
+                Some(Ok(Ok(()))) => {
                     entry.set_state(PluginState::Stopped);
                     tracing::info!(plugin = entry.name, "plugin stopped");
                     continue;
                 }
-                Some(Err(())) => "plugin shutdown panicked",
-                None => "plugin shutdown exceeded the deadline",
+                Some(Ok(Err(error))) => {
+                    let error = error.attributed(entry.name);
+                    tracing::warn!(plugin = entry.name, %error, "plugin shutdown failed");
+                    self.shutdown_error
+                        .lock()
+                        .expect("plugin shutdown poisoned")
+                        .get_or_insert_with(|| Arc::new(error));
+                    None
+                }
+                Some(Err(())) => Some("plugin shutdown panicked"),
+                None => Some("plugin shutdown exceeded the deadline"),
             };
             entry.set_state(PluginState::Failed);
-            tracing::warn!(plugin = entry.name, failure);
+            if let Some(failure) = failure {
+                tracing::warn!(plugin = entry.name, failure);
+            }
             let mut incomplete = self.incomplete.lock().expect("plugin shutdown poisoned");
             if !incomplete.contains(&entry.name) {
                 incomplete.push(entry.name);
@@ -1211,10 +1398,12 @@ impl App {
             .register(&mut registrar)
             .map_err(|error| error.attributed(name))?;
         let start_timeout = plugin.start_timeout();
+        let shutdown_floor = plugin.shutdown_floor();
         self.plugins.entries.push(Entry {
             plugin: Box::new(plugin),
             name,
             start_timeout,
+            shutdown_floor,
             registered,
             state: Mutex::new(PluginState::Registered),
         });
@@ -1282,8 +1471,9 @@ impl crate::Dispatcher {
     /// start then fails with [`PluginErrorKind::StartCancelled`]). Called
     /// before any start, it closes the app: a later start fails with
     /// [`PluginErrorKind::AlreadyStarted`]. Returns `Ok` only when no plugin
-    /// is left running. It returns by its deadline: a plugin still stopping
-    /// then is reported in [`PluginErrorKind::ShutdownIncomplete`].
+    /// is left running. It returns by its deadline (plus the
+    /// [`Plugin::shutdown_floor`]s of plugins still to stop): a plugin still
+    /// stopping then is reported in [`PluginErrorKind::ShutdownIncomplete`].
     pub async fn shutdown(&self) -> Result<(), PluginError> {
         self.shutdown_until(Instant::now() + self.app.config.shutdown_timeout)
             .await
@@ -1292,8 +1482,9 @@ impl crate::Dispatcher {
     /// Like [`Dispatcher::shutdown`](crate::Dispatcher::shutdown), with an
     /// explicit deadline, for transports that allow less time than
     /// `shutdown_timeout` (Lambda gives a few hundred milliseconds after
-    /// `SIGTERM`). It returns by `deadline`, also when a start or another
-    /// shutdown is in progress: both are asked to finish by then.
+    /// `SIGTERM`). It returns by `deadline` (plus the floors of plugins
+    /// still to stop), also when a start or another shutdown is in progress:
+    /// both are asked to finish by then.
     pub async fn shutdown_until(&self, deadline: Instant) -> Result<(), PluginError> {
         self.app.plugins.shutdown(deadline).await
     }

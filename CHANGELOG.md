@@ -2,6 +2,55 @@
 
 ## Unreleased
 
+- Plugins phase 2 ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)):
+  a `plugin` feature in `fox-otel`, `fox-redis`, `fox-sql` and `fox-events`,
+  each a `plugin` module with a typed config checked by its constructor and
+  nothing from the config in the plugin snapshot.
+  `fox_otel::plugin::OtelPlugin` (`otel`) installs the request hook, provides
+  the `FoxOtel`, optionally serves Prometheus metrics and flushes the
+  exporters on shutdown. `fox_redis::plugin::RedisPlugin` (`redis`) and
+  `fox_sql::plugin::SqlPlugin<D>` (`sql`) connect in `start` (retrying until
+  the start deadline; `sql` can also build a lazy pool; it never migrates: `fox_sql::plugin::migrate` applies migrations before serving, waiting only to connect and never cancelled by a plugin deadline),
+  add their readiness check and close on shutdown.
+  `fox_events::plugin::EventsPlugin` (`events`) provides the `EventBus`,
+  subscribes declared handlers in `start`, can run the outbox relay
+  (`relay_outbox`, depends on `sql`) and Redis Streams consumers
+  (`consume_redis_stream`, depends on `redis`), and stops them before
+  draining the bus. Integration tests serve real apps against the CI
+  PostgreSQL, MariaDB, MySQL and Redis containers.
+- **Breaking (plugins):** `Plugin::shutdown` returns
+  `BoxFuture<'a, Result<(), PluginError>>`. A returned error marks the plugin
+  `Failed`, the other plugins still stop, and it is reported in
+  `ShutdownIncomplete` (as its `source`); `serve_until` then returns an
+  `Other` I/O error instead of `TimedOut`. New `Plugin::shutdown_floor`
+  (default zero, at most `MAX_SHUTDOWN_FLOOR`, 60 s, else
+  `InvalidShutdownFloor`): the least time a plugin's shutdown gets, even past
+  the shared deadline, so shutdown can exceed `shutdown_timeout` by at most
+  the sum of the floors. `OtelPlugin` uses it for its final flush
+  (`OtelPluginConfig::flush_timeout`, default 10 s, 100 ms to 60 s, never
+  under the OTLP export timeout) through the new `FoxOtel::shutdown_within`,
+  which bounds the work itself, and returns a failed or unfinished flush as an
+  error, so `deploy/app` exits non-zero again when telemetry is lost
+  (`deploy/app` uses a 5 s flush and export timeout, and ends its runtime with
+  `Runtime::shutdown_timeout`). A shutdown waiting on one in progress allows
+  for the floors still to run, and every caller gets the same error cause.
+  The `sql` and `events` plugins also report a pool, bus or worker that did
+  not stop cleanly (a panicking worker included). `PluginInfo` gains
+  `shutdown_floor_ms` (omitted when zero). `fox-lambda` refuses plugins whose
+  floors add up to `LambdaConfig::shutdown_timeout` or more
+  (`LambdaError::ShutdownFloor`) and shares only the rest, so shutdown and the
+  init rollback stay within it. Metrics are not bounded by `flush_timeout`:
+  `opentelemetry_sdk` 0.33 waits up to a fixed 5 s for the final metric
+  export.
+- New `plugins::Started<T>` and `PluginErrorKind::NotStarted`: a service a
+  plugin provides empty in `register` and sets once in `start`, read by
+  handlers with `request.service::<Started<T>>()?.get()?`.
+- `deploy/app` is built from plugins (`otel`, `sql`, `redis`, `events`) as
+  the reference example: `src/main.rs` reads the environment, `pub fn app` in
+  the new `src/lib.rs` builds the app without I/O, and
+  `examples/fox-describe.rs` lets `fox inspect deploy/app` describe it. Its
+  environment variables and the Docker, Compose, Helm and systemd templates
+  are unchanged.
 - New `fox gen route|plugin|adapter <name>`
   ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147),
   experimental): generators for projects made by `fox new`. A route

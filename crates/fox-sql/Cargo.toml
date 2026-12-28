@@ -17,6 +17,8 @@ postgres = ["sqlx/postgres"]
 mysql = ["sqlx/mysql"]
 # pgvector: a fox-vectors `VectorStore` over PostgreSQL (`fox_sql::pgvector`).
 pgvector = ["postgres", "dep:fox-vectors", "dep:serde_json"]
+# `plugin::SqlPlugin` for the core `plugins` feature (docs/en/plugin-api.md).
+plugin = ["fox-framework/plugins", "dep:tokio"]
 
 [dependencies]
 fox-framework = { path = "../..", version = "=2.0.0-beta.1", default-features = false, features = ["health", "resilience"] }
@@ -24,11 +26,17 @@ fox-vectors = { path = "../fox-vectors", version = "=2.0.0-beta.1", optional = t
 futures-core = "0.3"
 serde_json = { version = "1", optional = true }
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "migrate", "derive"] }
+tokio = { version = "1", default-features = false, features = ["time"], optional = true }
 tracing = "0.1"
 
 [dev-dependencies]
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+
+[[test]]
+name = "plugin"
+required-features = ["plugin"]
 
 [package.metadata.docs.rs]
 all-features = true

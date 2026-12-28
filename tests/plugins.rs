@@ -3,7 +3,7 @@
 
 use fox_framework::plugins::{
     BoxFuture, Plugin, PluginError, PluginErrorKind, PluginRegistrar, PluginSnapshot, PluginState,
-    ShutdownContext, StartContext,
+    ShutdownContext, StartContext, Started,
 };
 use fox_framework::{App, Bytes, FoxFactory, Method, ServerConfig, text};
 use http_body_util::BodyExt;
@@ -37,6 +37,10 @@ struct Probe {
     panic_early_on_shutdown: bool,
     /// Hang in the first shutdown only, so a retry can succeed.
     hang_first_shutdown: AtomicBool,
+    /// Return this error from shutdown.
+    fail_shutdown: Option<&'static str>,
+    /// Ask for this floor, and sleep half of it in shutdown.
+    shutdown_floor: Duration,
 }
 
 fn probe(name: &'static str, log: &Log) -> Probe {
@@ -48,6 +52,8 @@ fn probe(name: &'static str, log: &Log) -> Probe {
         hang_on_shutdown: false,
         panic_early_on_shutdown: false,
         hang_first_shutdown: AtomicBool::new(false),
+        fail_shutdown: None,
+        shutdown_floor: Duration::ZERO,
     }
 }
 
@@ -80,6 +86,10 @@ impl Plugin for Probe {
         Duration::from_secs(1)
     }
 
+    fn shutdown_floor(&self) -> Duration {
+        self.shutdown_floor
+    }
+
     fn register(&self, _app: &mut PluginRegistrar<'_>) -> Result<(), PluginError> {
         Ok(())
     }
@@ -107,7 +117,7 @@ impl Plugin for Probe {
         })
     }
 
-    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
+    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
         if self.panic_early_on_shutdown {
             self.log.lock().unwrap().push(format!("stop {}", self.name));
             panic!("shutdown panicked before returning a future");
@@ -116,6 +126,11 @@ impl Plugin for Probe {
             self.log.lock().unwrap().push(format!("stop {}", self.name));
             if self.hang_on_shutdown || self.hang_first_shutdown.swap(false, Ordering::SeqCst) {
                 std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(self.shutdown_floor / 2).await;
+            match self.fail_shutdown {
+                Some(error) => Err(PluginError::new(error)),
+                None => Ok(()),
             }
         })
     }
@@ -486,6 +501,148 @@ async fn a_panic_before_the_start_future_exists_rolls_back() {
     assert!(matches!(error.kind(), PluginErrorKind::StartPanicked));
     assert_eq!(error.plugin(), Some("c"));
     assert_rolled_back(&log, &snapshot);
+}
+
+#[tokio::test]
+async fn a_shutdown_error_is_returned_after_the_others_stop() {
+    let log = log();
+    let mut broken = probe("broken", &log);
+    broken.fail_shutdown = Some("export failed");
+    let dispatcher = app()
+        .plugin(probe("first", &log))
+        .unwrap()
+        .plugin(broken)
+        .unwrap()
+        .into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let error = dispatcher.shutdown().await.unwrap_err();
+    assert!(
+        matches!(error.kind(), PluginErrorKind::ShutdownIncomplete { plugins } if plugins == &["broken"]),
+        "{error}"
+    );
+    let source = std::error::Error::source(&error).expect("the plugin's error");
+    assert!(source.to_string().contains("export failed"), "{source}");
+    assert!(
+        error.to_string().contains("plugin `broken`: export failed"),
+        "{error}"
+    );
+    assert_eq!(
+        entries(&log),
+        ["start first", "start broken", "stop broken", "stop first"]
+    );
+    let snapshot = dispatcher.plugins();
+    assert_eq!(snapshot.plugins[0].state, PluginState::Stopped);
+    assert_eq!(snapshot.plugins[1].state, PluginState::Failed);
+
+    // Every later call reports the same cause.
+    for _ in 0..2 {
+        let again = dispatcher.shutdown().await.unwrap_err();
+        let source = std::error::Error::source(&again).expect("the cause is kept");
+        assert!(source.to_string().contains("export failed"), "{source}");
+    }
+}
+
+#[tokio::test]
+async fn concurrent_shutdowns_all_see_the_shutdown_error() {
+    let log = log();
+    let mut broken = probe("broken", &log);
+    broken.fail_shutdown = Some("export failed");
+    broken.shutdown_floor = Duration::from_millis(200);
+    let dispatcher = app().plugin(broken).unwrap().into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let (first, second) = tokio::join!(dispatcher.shutdown(), dispatcher.shutdown());
+    for error in [first.unwrap_err(), second.unwrap_err()] {
+        let source = std::error::Error::source(&error).expect("the cause is shared");
+        assert!(source.to_string().contains("export failed"), "{source}");
+    }
+}
+
+#[tokio::test]
+async fn a_shutdown_waiting_on_another_allows_for_its_floors() {
+    let log = log();
+    let mut flusher = probe("flusher", &log);
+    flusher.shutdown_floor = Duration::from_secs(2);
+    let dispatcher = app().plugin(flusher).unwrap().into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let first = tokio::spawn({
+        let dispatcher = dispatcher.clone();
+        async move { dispatcher.shutdown().await }
+    });
+    until_state(&dispatcher, "flusher", PluginState::Stopping).await;
+    // Nothing of this call's own deadline is left, but the flush in progress
+    // is within its floor: wait for it instead of reporting it incomplete.
+    let begun = std::time::Instant::now();
+    dispatcher.shutdown_until(begun).await.unwrap();
+    assert!(
+        begun.elapsed() >= Duration::from_millis(500),
+        "{:?}",
+        begun.elapsed()
+    );
+    first.await.unwrap().unwrap();
+    assert_eq!(dispatcher.plugins().plugins[0].state, PluginState::Stopped);
+}
+
+#[test]
+fn the_snapshot_reports_a_shutdown_floor() {
+    let log = log();
+    let mut flusher = probe("flusher", &log);
+    flusher.shutdown_floor = Duration::from_millis(1500);
+    let app = app()
+        .plugin(flusher)
+        .unwrap()
+        .plugin(probe("plain", &log))
+        .unwrap();
+    let json = serde_json::to_value(app.plugins()).unwrap();
+    assert_eq!(json["plugins"][0]["shutdown_floor_ms"], 1500);
+    assert!(json["plugins"][1].get("shutdown_floor_ms").is_none());
+}
+
+#[tokio::test]
+async fn a_served_app_returns_a_plugin_shutdown_error() {
+    let log = log();
+    let mut broken = probe("broken", &log);
+    broken.fail_shutdown = Some("export failed");
+    let server = FoxFactory::create(ServerConfig {
+        listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        ..ServerConfig::default()
+    })
+    .unwrap()
+    .plugin(broken)
+    .unwrap()
+    .bind()
+    .await
+    .unwrap();
+    let error = server.serve_until(async {}).await.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Other);
+    assert!(error.to_string().contains("export failed"), "{error}");
+}
+
+#[tokio::test]
+async fn the_shutdown_floor_holds_past_the_shared_deadline() {
+    let log = log();
+    let mut flusher = probe("flusher", &log);
+    flusher.shutdown_floor = Duration::from_millis(200);
+    let dispatcher = app().plugin(flusher).unwrap().into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let begun = std::time::Instant::now();
+    // The shared deadline has already passed: only the floor is left.
+    dispatcher.shutdown_until(begun).await.unwrap();
+    assert!(begun.elapsed() >= Duration::from_millis(100));
+    assert_eq!(dispatcher.plugins().plugins[0].state, PluginState::Stopped);
+}
+
+#[test]
+fn a_shutdown_floor_above_the_maximum_is_rejected() {
+    let log = log();
+    let mut greedy = probe("greedy", &log);
+    greedy.shutdown_floor = fox_framework::plugins::MAX_SHUTDOWN_FLOOR + Duration::from_millis(1);
+    let Err(error) = app().plugin(greedy) else {
+        panic!("accepted");
+    };
+    assert!(
+        matches!(error.kind(), PluginErrorKind::InvalidShutdownFloor { .. }),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -1011,6 +1168,64 @@ async fn dispatcher_serves_only_while_plugins_run() {
     dispatcher.shutdown().await.unwrap();
     let response = dispatcher.dispatch(request("/greet"), peer()).await;
     assert_eq!(response.status(), 503, "shut down");
+}
+
+/// Opens a value in `start` and shares it through `Started`.
+struct Opener;
+
+#[derive(Debug)]
+struct Connection(&'static str);
+
+impl Plugin for Opener {
+    fn name(&self) -> &'static str {
+        "opener"
+    }
+
+    fn version(&self) -> &'static str {
+        "1.0.0"
+    }
+
+    fn register(&self, app: &mut PluginRegistrar<'_>) -> Result<(), PluginError> {
+        app.provide(Arc::new(Started::<Connection>::new()))?.route(
+            Method::GET,
+            "/connection",
+            |request| async move {
+                let connection = request.service::<Started<Connection>>()?;
+                Ok(text(connection.get()?.0))
+            },
+        )?;
+        Ok(())
+    }
+
+    fn start<'a>(&'a self, ctx: &'a StartContext) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            let slot = ctx.service::<Started<Connection>>()?;
+            let early = slot.get().unwrap_err();
+            assert!(matches!(
+                early.kind(),
+                PluginErrorKind::NotStarted { type_name } if type_name.ends_with("Connection")
+            ));
+            slot.set(Connection("open"))?;
+            let again = slot.set(Connection("twice")).unwrap_err();
+            assert!(matches!(again.kind(), PluginErrorKind::AlreadyStarted));
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn started_values_are_set_in_start_and_read_by_handlers() {
+    let app = app().plugin(Opener).unwrap();
+    let services = &app.plugins().plugins[0].registered.services;
+    assert_eq!(services, &[std::any::type_name::<Started<Connection>>()]);
+    let dispatcher = app.into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let response = dispatcher.dispatch(request("/connection"), peer()).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(body(response).await, "open");
+    dispatcher.shutdown().await.unwrap();
+    let debug = format!("{:?}", Started::<String>::new());
+    assert!(debug.contains("set: false"), "{debug}");
 }
 
 #[tokio::test]

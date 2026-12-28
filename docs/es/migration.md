@@ -40,15 +40,16 @@ actualizaciones npm históricas.
 | Modelos de chat (Anthropic, Ollama, GitHub Models/Copilot, compatibles con OpenAI) | Contrato opcional `models`/`ai` más los crates `fox-anthropic`, `fox-ollama`, `fox-github-models`: herramientas, streaming, errores tipados | [Proveedores de modelos](models.md) |
 | Agentes con herramientas | Crate `fox-agents`: bucle acotado con herramientas validadas, hook de aprobación y límites | [Agentes](agents.md) |
 | Eventos (bus, outbox, brokers) | Crate `fox-events`: bus tipado con reintentos y dead letters, outbox transaccional sobre `fox-sql`, Redis Streams, NATS JetStream | [Eventos](events.md) (NATS: [#129](https://github.com/lnavarrocarter/fox-framework/issues/129)) |
-| Despliegue (Docker, Compose, Kubernetes/Helm, systemd, LXC) | Plantillas en `deploy/` que ejecutan un servicio de ejemplo; `shutdown_signal()` drena con SIGTERM | [Despliegue](deploy.md) |
+| Despliegue (Docker, Compose, Kubernetes/Helm, systemd, LXC) | Plantillas en `deploy/` que ejecutan un servicio de ejemplo construido con plugins; `shutdown_signal()` drena con SIGTERM | [Despliegue](deploy.md) |
 | Serverless (AWS Lambda) | Crate `fox-lambda`: APIs REST y HTTP de API Gateway y Function URLs por el pipeline normal, plantilla SAM | [AWS Lambda](lambda.md) |
-| Plugins | Opcional `plugins`: trait `Plugin`, arranque/apagado ordenados, servicios tipados y un snapshot inspeccionable | [Plugins](plugin-api.md), [ADR](plugins.md); envoltorios de crates en [#138](https://github.com/lnavarrocarter/fox-framework/issues/138) |
+| Plugins | Opcional `plugins`: trait `Plugin`, arranque/apagado ordenados, servicios tipados y un snapshot inspeccionable; una feature `plugin` en `fox-otel`, `fox-redis`, `fox-sql` y `fox-events` ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)), usada por `deploy/app`. Sin carga en tiempo de ejecución, manifiestos ni permisos (TS `tsfox/core/plugins`) | [Plugins](plugin-api.md), [ADR](plugins.md); sin envoltorio `fox-mongo`, `fox-dynamodb`, los crates de modelos y vectores y NATS |
 | TLS y HTTP/2 | No | No se prometen en estos hitos |
 | Sitio Next.js/Nextra | Retirado; guías/API bilingües renderizadas con Fox | [Build y publicación](sites.md) |
 
 Los primeros adaptadores nuevos de identidad local/SQLite y modelo compatible
 no prometen compatibilidad de API histórica. Los restantes adaptadores de
-datos/identidad/proveedor/serverless y plugins siguen sin portarse;
+datos/identidad/proveedor/serverless siguen sin portarse, y los plugins se
+compilan dentro en vez de cargarse en tiempo de ejecución;
 la resiliencia tiene sus políticas base (`resilience`), Redis su crate
 `fox-redis`, los almacenes vectoriales los crates `fox-vectors` y los
 eventos el crate `fox-events`, no la API heredada. El roadmap no demuestra implementación.

@@ -22,6 +22,9 @@ use std::{collections::HashMap, fmt, str::FromStr, sync::Arc, time::Duration};
 use tracing_opentelemetry::{OpenTelemetryLayer, OpenTelemetrySpanExt};
 use tracing_subscriber::registry::LookupSpan;
 
+#[cfg(feature = "plugin")]
+pub mod plugin;
+
 /// Instrumentation scope name for every span and metric emitted here.
 pub const SCOPE: &str = "fox";
 /// Histogram of request durations in seconds (OTel HTTP semantic conventions).
@@ -210,6 +213,8 @@ impl Builder {
             .with_attributes(std::mem::take(&mut self.attributes))
             .build();
 
+        // Some when an OTLP exporter (bounded by `timeout`) is built.
+        let mut export_timeout = None;
         let mut traces = SdkTracerProvider::builder().with_resource(resource.clone());
         traces = match self.traces.take() {
             Some(hook) => hook(traces),
@@ -222,6 +227,7 @@ impl Builder {
                     .with_headers(self.headers.clone())
                     .build()
                     .map_err(|error| invalid(format!("OTLP span exporter: {error}")))?;
+                export_timeout = Some(self.timeout);
                 traces.with_batch_exporter(exporter)
             }
         };
@@ -240,6 +246,7 @@ impl Builder {
                         .with_headers(self.headers.clone())
                         .build()
                         .map_err(|error| invalid(format!("OTLP metric exporter: {error}")))?;
+                    export_timeout = Some(self.timeout);
                     metrics.with_reader(
                         PeriodicReader::builder(exporter)
                             .with_interval(self.metric_interval)
@@ -276,6 +283,7 @@ impl Builder {
                     .with_headers(self.headers.clone())
                     .build()
                     .map_err(|error| invalid(format!("OTLP log exporter: {error}")))?;
+                export_timeout = Some(self.timeout);
                 Some(
                     opentelemetry_sdk::logs::SdkLoggerProvider::builder()
                         .with_resource(resource)
@@ -300,6 +308,7 @@ impl Builder {
                 .build(),
         });
         Ok(FoxOtel {
+            export_timeout,
             tracer: tracer_provider.tracer(SCOPE),
             tracer_provider,
             meter_provider,
@@ -319,6 +328,8 @@ struct Instruments {
 
 /// Installed OpenTelemetry pipelines for one Fox application.
 pub struct FoxOtel {
+    /// The OTLP exporters' per-export timeout, when any is built.
+    pub(crate) export_timeout: Option<Duration>,
     tracer: SdkTracer,
     tracer_provider: SdkTracerProvider,
     meter_provider: SdkMeterProvider,
@@ -393,30 +404,12 @@ impl FoxOtel {
         app: fox_framework::App,
         path: &str,
     ) -> Result<fox_framework::App, Error> {
-        use prometheus::Encoder as _;
         let registry = self
             .registry
             .clone()
             .ok_or_else(|| invalid("Prometheus is not enabled on the builder"))?;
         app.route(fox_framework::Method::GET, path, move |_| {
-            let registry = registry.clone();
-            async move {
-                let mut body = Vec::new();
-                prometheus::TextEncoder::new()
-                    .encode(&registry.gather(), &mut body)
-                    .map_err(|_| fox_framework::HttpError::internal("metrics encoding failed"))?;
-                let mut response =
-                    fox_framework::text(String::from_utf8(body).map_err(|_| {
-                        fox_framework::HttpError::internal("metrics encoding failed")
-                    })?);
-                response.headers_mut().insert(
-                    "content-type",
-                    "text/plain; version=0.0.4; charset=utf-8"
-                        .parse()
-                        .expect("static header value"),
-                );
-                Ok(response)
-            }
+            prometheus_response(registry.clone())
         })
         .map_err(|error| invalid(format!("cannot mount Prometheus route: {error}")))
     }
@@ -437,6 +430,37 @@ impl FoxOtel {
         Ok(())
     }
 
+    /// Like [`FoxOtel::shutdown`], within `timeout` where the SDK allows it:
+    /// the signals shut down side by side, the trace and log processors are
+    /// given `timeout`, and the OTLP exporters' own [`Builder::timeout`]
+    /// bounds each export. A custom exporter that ignores its timeout can
+    /// still run longer.
+    ///
+    /// **Metrics are not bounded by `timeout`.** `opentelemetry_sdk` 0.33
+    /// ignores the meter provider's shutdown timeout, and its periodic reader
+    /// waits for the final export (and for `force_flush`) up to a fixed 5 s.
+    /// So this call can take up to 5 s for metrics, whatever `timeout` is.
+    pub fn shutdown_within(&self, timeout: Duration) -> Result<(), Error> {
+        std::thread::scope(|scope| {
+            let traces = scope.spawn(|| self.tracer_provider.shutdown_with_timeout(timeout));
+            let metrics = scope.spawn(|| self.meter_provider.shutdown_with_timeout(timeout));
+            #[cfg(feature = "logs")]
+            if let Some(logs) = &self.logger_provider {
+                logs.shutdown_with_timeout(timeout)
+                    .map_err(|error| invalid(format!("log shutdown: {error}")))?;
+            }
+            let joined = |handle: std::thread::ScopedJoinHandle<'_, _>, signal: &str| {
+                handle
+                    .join()
+                    .map_err(|_| invalid(format!("{signal} shutdown panicked")))
+            };
+            let traces = joined(traces, "trace")?;
+            let metrics = joined(metrics, "metric")?;
+            traces.map_err(|error| invalid(format!("trace shutdown: {error}")))?;
+            metrics.map_err(|error| invalid(format!("metric shutdown: {error}")))
+        })
+    }
+
     /// Flush and stop every exporter. Call it after the server has drained.
     pub fn shutdown(&self) -> Result<(), Error> {
         let traces = self.tracer_provider.shutdown();
@@ -449,6 +473,29 @@ impl FoxOtel {
         traces.map_err(|error| invalid(format!("trace shutdown: {error}")))?;
         metrics.map_err(|error| invalid(format!("metric shutdown: {error}")))
     }
+}
+
+/// The Prometheus text exposition of `registry`, for the `/metrics` route.
+#[cfg(feature = "prometheus")]
+async fn prometheus_response(
+    registry: prometheus::Registry,
+) -> Result<fox_framework::Response, fox_framework::HttpError> {
+    use prometheus::Encoder as _;
+    let mut body = Vec::new();
+    prometheus::TextEncoder::new()
+        .encode(&registry.gather(), &mut body)
+        .map_err(|_| fox_framework::HttpError::internal("metrics encoding failed"))?;
+    let mut response = fox_framework::text(
+        String::from_utf8(body)
+            .map_err(|_| fox_framework::HttpError::internal("metrics encoding failed"))?,
+    );
+    response.headers_mut().insert(
+        "content-type",
+        "text/plain; version=0.0.4; charset=utf-8"
+            .parse()
+            .expect("static header value"),
+    );
+    Ok(response)
 }
 
 /// The [`Telemetry`] hook returned by [`FoxOtel::telemetry`].

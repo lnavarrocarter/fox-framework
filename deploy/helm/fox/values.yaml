@@ -42,7 +42,7 @@ existingSecret: ""
 # Shutdown, in seconds. On SIGTERM readiness fails at once and the listener
 # stays open for `grace` so endpoints stop routing to the pod; connections
 # then get `drain` to finish. terminationGracePeriodSeconds is grace + drain
-# + preStopSleep + 5.
+# + preStopSleep + 10 (5 for the telemetry flush floor, 5 of margin).
 shutdown:
   grace: 5
   drain: 10

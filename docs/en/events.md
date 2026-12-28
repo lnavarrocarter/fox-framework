@@ -325,6 +325,41 @@ four crates the workspace did not have (`async-nats`, `serde_nanos`,
 yet: `async-nats` 0.53 brings it through `nkeys` 0.4 and `curve25519-dalek`
 4, which has an open advisory (RUSTSEC-2026-0620).
 
+## As a plugin
+
+With the `plugin` feature, `fox_events::plugin::EventsPlugin` (`events`)
+runs the bus and its workers as a [plugin](plugin-api.md#plugins-for-the-integration-crates):
+
+```rust,ignore
+use fox_events::{EventBus, LogDeadLetters, outbox::{Outbox, OutboxConfig}, plugin::{EventsPlugin, EventsPluginConfig, OutboxTable}};
+use fox_framework::plugins::Started;
+use fox_sql::sqlx::Postgres;
+
+let events = EventsPlugin::new(EventsPluginConfig::default(), Arc::new(LogDeadLetters))?
+    .subscribe("billing", |order: OrderPlaced, _envelope| async move {
+        bill(order).await?;
+        Ok(())
+    })?
+    .relay_outbox::<Postgres>(OutboxConfig::default(), OutboxTable::Install)?;
+let app = FoxFactory::create(config)?
+    .plugin(SqlPlugin::<Postgres>::new(sql)?)? // `events` depends on `sql`
+    .plugin(events)?
+    .route(Method::POST, "/orders", |request| async move {
+        let db = request.service::<Started<PgDatabase>>()?.get()?.clone();
+        let outbox = request.service::<Started<Outbox<Postgres>>>()?.get()?.clone();
+        // db.transaction(…): write the order and outbox.enqueue(tx, &envelope)
+        Ok(text("placed"))
+    })?;
+```
+
+The bus is built by `EventsPlugin::new` (`EventsPluginConfig { bus,
+start_timeout }`), so handlers read `request.service::<EventBus>()?`.
+`subscribe` checks names when declared and subscribes in `start`.
+`relay_outbox::<D>` depends on `sql`, provides `Started<Outbox<D>>` and
+relays to the bus; `consume_redis_stream` depends on `redis`. Shutdown stops
+the relay and consumers, then drains the bus, within the deadline. NATS is
+not run by the plugin yet.
+
 ## Telemetry
 
 Spans use the `fox::events` target and the OpenTelemetry messaging
@@ -352,4 +387,5 @@ FOX_IT_POSTGRES=1 FOX_IT_POSTGRES_URL=postgres://postgres:fox@127.0.0.1:5432/fox
 FOX_IT_REDIS=1 cargo test -p fox-events --all-features --test redis
 podman run -d --rm --name nats -p 4222:4222 docker.io/library/nats:2.15 -js
 FOX_IT_NATS=1 cargo test -p fox-events --all-features --test nats
+FOX_IT_REDIS=1 cargo test -p fox-events --all-features --test plugin redis
 ```

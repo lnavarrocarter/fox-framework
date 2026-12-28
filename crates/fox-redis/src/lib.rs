@@ -49,6 +49,8 @@ use std::{
 use tokio::sync::{mpsc, watch};
 use tracing::Instrument;
 
+#[cfg(feature = "plugin")]
+pub mod plugin;
 #[cfg(feature = "rooms")]
 mod rooms;
 #[cfg(feature = "sessions")]

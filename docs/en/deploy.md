@@ -12,9 +12,12 @@ crates. AWS Lambda is [#117](https://github.com/lnavarrocarter/fox-framework/iss
 
 Every template runs the same service, `deploy/app` (package
 `fox-deploy-example`, binary `fox-app`): a Fox app with
-[health endpoints](health.md), PostgreSQL and Redis readiness checks when
-configured ([SQL](sql.md), [Redis](redis.md)) and OpenTelemetry export
-([telemetry](telemetry.md)). Copy it as the starting point for your own
+[health endpoints](health.md), and the reference example of an app built
+from [plugins](plugin-api.md#plugins-for-the-integration-crates): `otel`,
+`sql`, `redis` (each when its variable below is set) and `events` (an
+in-process bus). `src/main.rs` alone reads the environment; `pub fn app` in
+`src/lib.rs` builds the app without I/O, so `fox inspect deploy/app` lists
+its plugins without connecting. Copy it as the starting point for your own
 service, or keep the templates and change the package and binary names.
 
 ## Configuration
@@ -28,13 +31,15 @@ everywhere:
 | `FOX_SERVICE_NAME` | `fox-app` | Service name in telemetry |
 | `FOX_SHUTDOWN_GRACE_SECONDS` | `5` | Readiness fails this long before the listener closes (0–300) |
 | `FOX_SHUTDOWN_TIMEOUT_SECONDS` | `10` | Then open connections get this long to finish (≤ 3600) |
-| `DATABASE_URL` | unset | PostgreSQL; adds the `postgres` readiness check |
-| `REDIS_URL` | unset | Redis; adds the `redis` readiness check |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | OTLP/HTTP collector base URL |
+| `DATABASE_URL` | unset | PostgreSQL; adds the `sql` plugin and the `postgres` readiness check |
+| `REDIS_URL` | unset | Redis; adds the `redis` plugin and the `redis` readiness check |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | OTLP/HTTP collector base URL; adds the `otel` plugin |
 | `RUST_LOG` | `info` | Log filter |
 
-PostgreSQL connects lazily: the app starts and stays unready until the
-database answers. Redis connects at start and is retried for up to 30 s.
+PostgreSQL connects lazily (`Connect::Lazy`): the app starts and stays
+unready until the database answers. Redis connects when the server binds and
+is retried for up to 30 s; if it never answers, the started plugins stop in
+reverse order and the process exits with an error.
 
 ## Graceful shutdown
 
@@ -48,10 +53,13 @@ drain described in [health](health.md#graceful-shutdown):
    balancers notice and stop routing new requests.
 3. The listener closes and open connections get
    `FOX_SHUTDOWN_TIMEOUT_SECONDS` to finish.
-4. The app closes its pools and flushes telemetry, then exits with status 0.
+4. The plugins stop in reverse order within what is left of
+   `FOX_SHUTDOWN_TIMEOUT_SECONDS`: the event bus drains, Redis and the
+   PostgreSQL pool close, and telemetry is flushed last (at least 5 s). The
+   app exits 0, or non-zero if a plugin failed.
 
-Every orchestrator must wait longer than grace + timeout before killing the
-process: Compose `stop_grace_period: 20s`, the chart's
+Every orchestrator must wait longer than grace + timeout + 5 s before killing
+the process: Compose `stop_grace_period: 25s`, the chart's
 `terminationGracePeriodSeconds` (computed), systemd `TimeoutStopSec=30`.
 
 ## Docker

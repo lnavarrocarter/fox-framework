@@ -197,6 +197,17 @@ pub enum LambdaError {
     /// A plugin failed to start (or to shut down). [`FoxLambda::run`]
     /// returns it before polling for events, so the init phase fails.
     Plugin(PluginError),
+    /// The plugins' [`Plugin::shutdown_floor`](fox_framework::plugins::Plugin::shutdown_floor)s
+    /// add up to [`LambdaConfig::shutdown_timeout`] or more, leaving no
+    /// shared shutdown time. [`FoxLambda::new`] refuses the app.
+    ShutdownFloor {
+        /// The plugin whose floor crossed the limit.
+        plugin: String,
+        /// The sum of the floors up to and including that plugin's.
+        floors: Duration,
+        /// [`LambdaConfig::shutdown_timeout`].
+        shutdown_timeout: Duration,
+    },
 }
 
 impl fmt::Display for LambdaError {
@@ -208,6 +219,16 @@ impl fmt::Display for LambdaError {
             }
             Self::Runtime(message) => write!(f, "Lambda runtime error: {message}"),
             Self::Plugin(error) => write!(f, "plugin lifecycle failed: {error}"),
+            Self::ShutdownFloor {
+                plugin,
+                floors,
+                shutdown_timeout,
+            } => write!(
+                f,
+                "plugin `{plugin}` asks for a shutdown floor that brings the floors to {floors:?}, \
+                 not under LambdaConfig::shutdown_timeout ({shutdown_timeout:?}); lower its floor \
+                 (for OtelPlugin, OtelPluginConfig::flush_timeout, with a shorter export timeout)"
+            ),
         }
     }
 }
@@ -224,7 +245,7 @@ impl std::error::Error for LambdaError {
 impl From<LambdaError> for lambda_runtime::Diagnostic {
     fn from(error: LambdaError) -> Self {
         let error_type = match error {
-            LambdaError::Config(_) => "Fox.Config",
+            LambdaError::Config(_) | LambdaError::ShutdownFloor { .. } => "Fox.Config",
             LambdaError::UnsupportedEvent => "Fox.UnsupportedEvent",
             LambdaError::Runtime(_) => "Fox.Runtime",
             LambdaError::Plugin(_) => "Fox.Plugin",
@@ -300,15 +321,33 @@ impl EventKind {
 pub struct FoxLambda {
     dispatcher: Dispatcher,
     config: LambdaConfig,
+    /// The sum of the plugins' shutdown floors, below `shutdown_timeout`.
+    floors: Duration,
 }
 
 impl FoxLambda {
-    /// Validate `config` and build the dispatcher once.
+    /// Validate `config` and build the dispatcher once. Fails with
+    /// [`LambdaError::ShutdownFloor`] unless the plugins' shutdown floors add
+    /// up to less than [`LambdaConfig::shutdown_timeout`]. Shutdown and the
+    /// init rollback then share `shutdown_timeout` minus that sum, so with
+    /// the floors they still end within `shutdown_timeout`.
     pub fn new(app: App, config: LambdaConfig) -> Result<Self, LambdaError> {
         config.validate()?;
+        let mut floors = Duration::ZERO;
+        for plugin in app.plugins().plugins {
+            floors += Duration::from_millis(plugin.shutdown_floor_ms);
+            if floors >= config.shutdown_timeout {
+                return Err(LambdaError::ShutdownFloor {
+                    plugin: plugin.name,
+                    floors,
+                    shutdown_timeout: config.shutdown_timeout,
+                });
+            }
+        }
         Ok(Self {
             dispatcher: app.into_dispatcher(),
             config,
+            floors,
         })
     }
 
@@ -325,7 +364,7 @@ impl FoxLambda {
         }
         let deadline = Instant::now() + self.config.start_timeout;
         self.dispatcher
-            .start_until(deadline, deadline + self.config.shutdown_timeout)
+            .start_until(deadline, deadline + self.shared_shutdown_time())
             .await
             .map_err(LambdaError::Plugin)
     }
@@ -334,11 +373,18 @@ impl FoxLambda {
     /// [`LambdaConfig::shutdown_timeout`]. [`FoxLambda::run`] calls it when
     /// Lambda sends `SIGTERM`. Does nothing if they are not running.
     pub async fn shutdown(&self) -> Result<(), LambdaError> {
-        let deadline = Instant::now() + self.config.shutdown_timeout;
+        let deadline = Instant::now() + self.shared_shutdown_time();
         self.dispatcher
             .shutdown_until(deadline)
             .await
             .map_err(LambdaError::Plugin)
+    }
+
+    /// The shared part of a shutdown: plugins may run their floors past it,
+    /// so it leaves their sum out and the whole shutdown (or rollback) ends
+    /// within [`LambdaConfig::shutdown_timeout`].
+    fn shared_shutdown_time(&self) -> Duration {
+        self.config.shutdown_timeout - self.floors
     }
 
     /// Answer one event payload with the matching response payload, with no

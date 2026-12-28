@@ -41,6 +41,8 @@ mod envelope;
 pub mod nats;
 #[cfg(feature = "outbox")]
 pub mod outbox;
+#[cfg(feature = "plugin")]
+pub mod plugin;
 #[cfg(feature = "redis")]
 pub mod redis;
 
