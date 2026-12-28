@@ -1,14 +1,15 @@
 //! The `sql` plugin in a served app, against real databases. Each test does
 //! nothing unless its variables are set: `FOX_IT_POSTGRES=1` with
 //! `FOX_IT_POSTGRES_URL`, or `FOX_IT_MYSQL=1` with `FOX_IT_MYSQL_URL`. The
-//! plugin applies the same migrations as the driver suites (idempotent).
+//! app migrates first, with `plugin::migrate`, using the same migrations as
+//! the driver suites (idempotent); the plugin itself never migrates.
 
 use fox_framework::{
     FoxFactory, HttpError, Method, ServerConfig, health::HealthConfig, plugins::PluginState,
 };
 use fox_sql::{
     Driver, SqlConfig,
-    plugin::{Migrations, SqlPlugin, SqlPluginConfig},
+    plugin::{Migrations, SqlPlugin, SqlPluginConfig, migrate},
 };
 use std::{
     net::SocketAddr,
@@ -68,25 +69,122 @@ async fn serve(app: fox_framework::App, check: &str) {
         .unwrap();
 }
 
-fn app<D: Driver>(url: String, migrations: &str) -> fox_framework::App {
-    let mut config = SqlPluginConfig::new(SqlConfig::new(url));
-    config.migrations = Some(Migrations::Dir(
-        format!(
-            "{}/tests/migrations/{migrations}",
-            env!("CARGO_MANIFEST_DIR")
-        )
-        .into(),
-    ));
+/// Migrate with `plugin::migrate`, as `main` does before `bind`, then build
+/// the app with the plugin.
+async fn app<D: Driver>(url: String, migrations: &str) -> fox_framework::App {
+    let sql = SqlConfig::new(url);
+    let dir = format!(
+        "{}/tests/migrations/{migrations}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    migrate::<D>(&sql, &Migrations::Dir(dir.into()), Duration::from_secs(30))
+        .await
+        .unwrap();
     FoxFactory::create(ServerConfig {
         listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
         shutdown_timeout: Duration::from_secs(5),
         ..ServerConfig::default()
     })
     .unwrap()
-    .plugin(SqlPlugin::<D>::new(config).unwrap())
+    .plugin(SqlPlugin::<D>::new(SqlPluginConfig::new(sql)).unwrap())
     .unwrap()
     .health_endpoints(HealthConfig::default())
     .unwrap()
+}
+
+/// A migration that sleeps far longer than the plugin's start deadline runs
+/// to completion: `migrate` adds no deadline once connected, and the plugin,
+/// with a 300 ms `start_timeout`, then starts without migrating. Tracked in
+/// its own table, so the shared `_sqlx_migrations` is untouched. A macro
+/// because sqlx queries over a generic driver need unwieldy bounds.
+macro_rules! slow_migration_completes {
+    ($driver:ty, $url:expr, $sleep:expr) => {{
+        use fox_sql::sqlx::{self, AssertSqlSafe};
+        let tag = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("fox-sql-plugin-slow-{tag}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("1_slow.sql"),
+            format!(
+                "CREATE TABLE fox_sql_slow_{tag} (id BIGINT);\n{};\nINSERT INTO fox_sql_slow_{tag} (id) VALUES (1);\n",
+                $sleep
+            ),
+        )
+        .unwrap();
+        let mut migrator = sqlx::migrate::Migrator::new(dir.as_path()).await.unwrap();
+        migrator.dangerous_set_table_name(format!("_fox_sql_slow_migrations_{tag}"));
+        let migrator: &'static sqlx::migrate::Migrator = Box::leak(Box::new(migrator));
+
+        let sql = SqlConfig::new($url);
+        let plugin = SqlPluginConfig {
+            start_timeout: Duration::from_millis(300),
+            ..SqlPluginConfig::new(sql.clone())
+        };
+        let started = std::time::Instant::now();
+        migrate::<$driver>(&sql, &Migrations::Embedded(migrator), Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(2));
+        assert!(started.elapsed() > plugin.start_timeout);
+
+        let db = fox_sql::Database::<$driver>::connect(sql).await.unwrap();
+        let rows: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM fox_sql_slow_{tag}"
+        )))
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(rows, 1, "the statement after the sleep ran");
+        let applied: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT COUNT(*) FROM _fox_sql_slow_migrations_{tag} WHERE success"
+        )))
+        .fetch_one(db.pool())
+        .await
+        .unwrap();
+        assert_eq!(applied, 1, "the migration is recorded as applied, not dirty");
+
+        let dispatcher = FoxFactory::create(ServerConfig::default())
+            .unwrap()
+            .plugin(SqlPlugin::<$driver>::new(plugin).unwrap())
+            .unwrap()
+            .into_dispatcher();
+        dispatcher.start().await.unwrap();
+        dispatcher.shutdown().await.unwrap();
+
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP TABLE fox_sql_slow_{tag}, _fox_sql_slow_migrations_{tag}"
+        )))
+        .execute(db.pool())
+        .await
+        .unwrap();
+        db.close().await;
+        std::fs::remove_dir_all(&dir).ok();
+    }};
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn postgres_slow_migration_outlives_a_short_start_timeout() {
+    if std::env::var("FOX_IT_POSTGRES").as_deref() != Ok("1") {
+        eprintln!("skipped: set FOX_IT_POSTGRES=1 and FOX_IT_POSTGRES_URL to run");
+        return;
+    }
+    let url = std::env::var("FOX_IT_POSTGRES_URL").expect("FOX_IT_POSTGRES_URL");
+    slow_migration_completes!(fox_sql::sqlx::Postgres, url, "SELECT pg_sleep(2)");
+}
+
+#[cfg(feature = "mysql")]
+#[tokio::test]
+async fn mysql_slow_migration_outlives_a_short_start_timeout() {
+    if std::env::var("FOX_IT_MYSQL").as_deref() != Ok("1") {
+        eprintln!("skipped: set FOX_IT_MYSQL=1 and FOX_IT_MYSQL_URL to run");
+        return;
+    }
+    let url = std::env::var("FOX_IT_MYSQL_URL").expect("FOX_IT_MYSQL_URL");
+    slow_migration_completes!(fox_sql::sqlx::MySql, url, "DO SLEEP(2)");
 }
 
 #[cfg(feature = "postgres")]
@@ -101,6 +199,7 @@ async fn postgres_served_app_migrates_queries_and_stops() {
     }
     let url = std::env::var("FOX_IT_POSTGRES_URL").expect("FOX_IT_POSTGRES_URL");
     let app = app::<sqlx::Postgres>(url, "postgres")
+        .await
         .route(Method::POST, "/users", |request| async move {
             let db = request.service::<Started<PgDatabase>>()?.get()?.clone();
             let email = unique();
@@ -136,6 +235,7 @@ async fn mysql_served_app_migrates_queries_and_stops() {
     }
     let url = std::env::var("FOX_IT_MYSQL_URL").expect("FOX_IT_MYSQL_URL");
     let app = app::<sqlx::MySql>(url, "mysql")
+        .await
         .route(Method::POST, "/users", |request| async move {
             let db = request.service::<Started<MySqlDatabase>>()?.get()?.clone();
             let email = unique();

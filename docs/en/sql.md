@@ -204,16 +204,18 @@ connection.
 ## As a plugin
 
 With the `plugin` feature, `fox_sql::plugin::SqlPlugin<D>` (`sql`) opens,
-migrates, checks and closes the pool as a [plugin](plugin-api.md#plugins-for-the-integration-crates):
+checks and closes the pool as a [plugin](plugin-api.md#plugins-for-the-integration-crates),
+and `fox_sql::plugin::migrate` applies migrations before serving:
 
 ```rust,ignore
 use fox_framework::plugins::Started;
-use fox_sql::{PgDatabase, SqlConfig, plugin::{Migrations, SqlPlugin, SqlPluginConfig}, sqlx::Postgres};
+use fox_sql::{PgDatabase, SqlConfig, plugin::{Migrations, SqlPlugin, SqlPluginConfig, migrate}, sqlx::Postgres};
 
-let mut sql = SqlPluginConfig::new(SqlConfig::new(database_url));
-sql.migrations = Some(Migrations::Dir("migrations".into()));
+let sql = SqlConfig::new(database_url);
+// Wait up to 30 s to connect, then migrate with no deadline.
+migrate::<Postgres>(&sql, &Migrations::Dir("migrations".into()), Duration::from_secs(30)).await?;
 let app = FoxFactory::create(config)?
-    .plugin(SqlPlugin::<Postgres>::new(sql)?)?
+    .plugin(SqlPlugin::<Postgres>::new(SqlPluginConfig::new(sql))?)?
     .route(Method::GET, "/users/count", |request| async move {
         let db = request.service::<Started<PgDatabase>>()?.get()?.clone();
         let count: i64 = db
@@ -227,12 +229,18 @@ let app = FoxFactory::create(config)?
 ```
 
 `SqlPluginConfig` holds the `SqlConfig`; `start_timeout` (default 30 s, at
-most 10 min, migrations included); `connect`: `Eager` (retry transient
-failures with backoff until a connection opens) or `Lazy` (serve while the
-database is down, reported unready); `migrations` (`Dir` or `Embedded`,
-`Eager` only); and `readiness` (`Required`, `Optional` or `Off`). `shutdown`
-closes the pool within the deadline. The plugin is always `sql`: open a
-second database yourself.
+most 10 min); `connect`: `Eager` (retry transient failures with backoff
+until a connection opens) or `Lazy` (serve while the database is down,
+reported unready); and `readiness` (`Required`, `Optional` or `Off`).
+`shutdown` closes the pool within the deadline. The plugin is always `sql`:
+open a second database yourself.
+
+The plugin never migrates. A start that outlives its deadline is dropped,
+and a migration dropped midway can leave a half-applied schema (MySQL and
+MariaDB do not roll DDL back). `migrate` retries the connection for its own
+wait only, then runs to the end, bounded only by `migration_timeout` (none
+by default). Call it before `bind`, or as a one-shot job before the app
+starts (a Compose service, a Kubernetes Job or Helm hook, `ExecStartPre=`).
 
 ## Telemetry
 

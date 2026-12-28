@@ -136,7 +136,7 @@ Each crate keeps its current API and adds a thin `…Plugin` wrapper behind a
 | --- | --- | --- |
 | `fox-otel` | telemetry hook, optional `/metrics` route | flush and shut down exporters |
 | `fox-redis` | health check, `Redis` client as a service | connect; close the pool |
-| `fox-sql` | health check, `Database` as a service | connect, optional migrations; close the pool |
+| `fox-sql` | health check, `Database` as a service | connect; close the pool |
 | `fox-mongo`, `fox-dynamodb` | health check, client as a service | connect; close |
 | `fox-events` | `EventBus` as a service; depends on `fox-redis`/`fox-sql` when brokers or the outbox are used | start relays and consumers; drain queues |
 | model and vector crates | client as a service, provider health check | none |
@@ -148,6 +148,13 @@ except:
 - The Redis client and the SQL pool open in `start`, after `register`, so
   they are provided as `plugins::Started<Redis>` and `Started<Database<D>>`
   (set once in `start`). `EventBus` and `FoxOtel` are provided as themselves.
+- `SqlPlugin` never migrates: a start past its deadline is dropped, and a
+  migration dropped midway can leave a half-applied schema (MySQL and
+  MariaDB do not roll DDL back). Apps call `fox_sql::plugin::migrate` before
+  `bind` or as a one-shot job: it waits for the connection, then runs to the
+  end. A detached task was rejected (a failed start ends the process and
+  cancels it anyway), and so was a declared start budget (a guess that only
+  moves the cancellation).
 - `OtelPlugin::new` takes the built `FoxOtel`: the app installs its
   `tracing` layer first, since Fox has no global subscriber.
 - `EventsPlugin` derives `depends_on` from what it runs (`relay_outbox` adds

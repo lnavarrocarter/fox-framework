@@ -168,7 +168,7 @@ exportación) llega al snapshot. Las demás APIs de los crates no cambian.
 | Crate | Plugin (nombre) | Proporciona | `start` / `shutdown` | `depends_on` |
 | --- | --- | --- | --- | --- |
 | `fox-otel` | `OtelPlugin` (`otel`) | `FoxOtel`; el hook de telemetría, ruta de Prometheus opcional | nada / vacía y detiene los exportadores | ninguna |
-| `fox-sql` | `SqlPlugin<D>` (`sql`) | `Started<Database<D>>`, check de readiness | conecta (reintentando) y migra, o un pool perezoso / cierra | ninguna |
+| `fox-sql` | `SqlPlugin<D>` (`sql`) | `Started<Database<D>>`, check de readiness | conecta (reintentando) o un pool perezoso / cierra; las migraciones van antes, con `plugin::migrate` | ninguna |
 | `fox-redis` | `RedisPlugin` (`redis`) | `Started<Redis>`, check de readiness | conecta (reintentando) / cierra | ninguna |
 | `fox-events` | `EventsPlugin` (`events`) | `EventBus`; `Started<Outbox<D>>` con el relay | suscribe, arranca relay y consumidores / los detiene, drena el bus | `sql` con `relay_outbox`, `redis` con `consume_redis_stream` |
 

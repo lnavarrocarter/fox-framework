@@ -1,6 +1,6 @@
 //! The `sql` plugin (feature `plugin`): one [`Database`] pool opened in
-//! `start`, optionally migrated, and closed in `shutdown`, with its
-//! readiness check.
+//! `start` and closed in `shutdown`, with its readiness check, and
+//! [`migrate`], the step that applies migrations before the app serves.
 //!
 //! It follows the plugin ADR (`docs/en/plugins.md`): an explicit
 //! [`SqlPluginConfig`] checked by [`SqlPluginConfig::validate`] in
@@ -13,13 +13,17 @@
 //! use fox_framework::{FoxFactory, Method, ServerConfig, plugins::Started, text};
 //! use fox_sql::{
 //!     PgDatabase, SqlConfig,
-//!     plugin::{Migrations, SqlPlugin, SqlPluginConfig},
+//!     plugin::{Migrations, SqlPlugin, SqlPluginConfig, migrate},
 //!     sqlx::{self, Postgres},
 //! };
+//! use std::time::Duration;
 //!
 //! // The application reads the URL (from the environment, a file...).
-//! let mut config = SqlPluginConfig::new(SqlConfig::new("postgres://app:secret@db/app"));
-//! config.migrations = Some(Migrations::Dir("migrations".into()));
+//! let sql = SqlConfig::new("postgres://app:secret@db/app");
+//! // Before serving and outside every plugin deadline: migrations are never
+//! // cancelled by the plugin lifecycle.
+//! migrate::<Postgres>(&sql, &Migrations::Dir("migrations".into()), Duration::from_secs(30)).await?;
+//! let config = SqlPluginConfig::new(sql);
 //! let app = FoxFactory::create(ServerConfig::default())?
 //!     .plugin(SqlPlugin::<Postgres>::new(config)?)?
 //!     .route(Method::GET, "/users/count", |request| async move {
@@ -32,10 +36,18 @@
 //!             .map_err(|_| fox_framework::HttpError::internal("database unavailable"))?;
 //!         Ok(text(count.to_string()))
 //!     })?;
-//! let server = app.bind().await?; // connects and migrates, or fails
+//! let server = app.bind().await?; // connects, or fails
 //! server.serve_until(fox_framework::shutdown_signal()).await?; // closes the pool
 //! # Ok(()) }
 //! ```
+//!
+//! **Why migrations are not part of `start`.** Every plugin start has a
+//! deadline, and a start that runs past it is dropped. Dropping a migration
+//! midway can leave a half-applied schema: MySQL and MariaDB do not roll
+//! DDL back. So the plugin never migrates; the application calls
+//! [`migrate`] before `bind`, or runs it as a separate one-shot job, and the
+//! migration runs to completion (bounded only by
+//! [`SqlConfig::migration_timeout`], `None` by default).
 //!
 //! The plugin is named `sql` whatever the driver, so an app has one SQL
 //! plugin; a second database is an ordinary [`Database`] opened by the app.
@@ -60,8 +72,8 @@ use std::{
 /// pool list it in [`Plugin::depends_on`].
 pub const NAME: &str = "sql";
 
-/// The longest [`SqlPluginConfig::start_timeout`] accepted: 10 minutes,
-/// enough for migrations.
+/// The longest [`SqlPluginConfig::start_timeout`] accepted: 10 minutes.
+/// It also bounds the `connect_wait` of [`migrate`].
 pub const MAX_START_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// First pause between connection attempts in `start`; it doubles up to
@@ -83,12 +95,12 @@ pub enum Connect {
     Eager,
     /// `start` builds the pool without connecting; connections open on
     /// first use. The app serves (and reports itself unready through the
-    /// readiness check) while the database is down. Not with migrations.
+    /// readiness check) while the database is down.
     Lazy,
 }
 
-/// Migrations `start` applies after connecting, with
-/// [`Database::migrate`]'s guarantees.
+/// The migrations [`migrate`] applies, with [`Database::migrate`]'s
+/// guarantees.
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum Migrations {
@@ -132,14 +144,12 @@ pub struct SqlPluginConfig {
     /// check is named after [`SqlConfig::health_check_name`] (default: the
     /// driver name).
     pub sql: SqlConfig,
-    /// Deadline of `start`, connection retries and migrations included;
-    /// 1 ms to [`MAX_START_TIMEOUT`]; default 30 s.
+    /// Deadline of `start`, connection retries included; 1 ms to
+    /// [`MAX_START_TIMEOUT`]; default 30 s. Migrations are not part of
+    /// `start`: see [`migrate`].
     pub start_timeout: Duration,
     /// When to connect; default [`Connect::Eager`].
     pub connect: Connect,
-    /// Migrations to apply in `start`; default none. Needs
-    /// [`Connect::Eager`].
-    pub migrations: Option<Migrations>,
     /// The readiness check; default [`Readiness::Required`].
     pub readiness: Readiness,
 }
@@ -151,7 +161,6 @@ impl SqlPluginConfig {
             sql,
             start_timeout: Duration::from_secs(30),
             connect: Connect::Eager,
-            migrations: None,
             readiness: Readiness::Required,
         }
     }
@@ -165,23 +174,53 @@ impl SqlPluginConfig {
                 "must be between 1 ms and 10 minutes",
             ));
         }
-        match &self.migrations {
-            Some(_) if self.connect == Connect::Lazy => Err(SqlError::invalid(
-                "migrations",
-                "need Connect::Eager: a lazy pool starts without the database",
-            )),
-            Some(Migrations::Dir(path)) if path.as_os_str().is_empty() => Err(SqlError::invalid(
-                "migrations",
-                "the directory must not be empty",
-            )),
-            _ => Ok(()),
-        }
+        Ok(())
     }
+}
+
+/// Apply `migrations` to the database of `sql`, then close the connection.
+/// Call it in `main` before `bind`, or as a separate one-shot job (a
+/// Compose service the app waits for, a Kubernetes Job or Helm hook, a
+/// systemd `ExecStartPre=`), never from a plugin's `start`.
+///
+/// Connecting retries transient failures with backoff ([`FIRST_RETRY_WAIT`]
+/// doubling to [`MAX_RETRY_WAIT`]) for at most `connect_wait` (1 ms to
+/// [`MAX_START_TIMEOUT`]). That wait is the only deadline this function
+/// adds: once connected, the migration runs to completion or failure,
+/// bounded only by [`SqlConfig::migration_timeout`] (`None` by default,
+/// because cancelling DDL midway can leave a half-applied schema).
+pub async fn migrate<D: Driver>(
+    sql: &SqlConfig,
+    migrations: &Migrations,
+    connect_wait: Duration,
+) -> Result<(), SqlError> {
+    sql.validate()?;
+    if connect_wait < Duration::from_millis(1) || connect_wait > MAX_START_TIMEOUT {
+        return Err(SqlError::invalid(
+            "connect_wait",
+            "must be between 1 ms and 10 minutes",
+        ));
+    }
+    if let Migrations::Dir(path) = migrations
+        && path.as_os_str().is_empty()
+    {
+        return Err(SqlError::invalid(
+            "migrations",
+            "the directory must not be empty",
+        ));
+    }
+    let db = connect::<D>(sql, Instant::now() + connect_wait).await?;
+    let result = match migrations {
+        Migrations::Dir(path) => db.migrate_dir(path).await,
+        Migrations::Embedded(migrator) => db.migrate(migrator).await,
+    };
+    db.close().await;
+    result
 }
 
 /// The plugin for driver `D` ([`sqlx::Postgres`] or [`sqlx::MySql`]). It
 /// provides a [`Started<Database<D>>`] service, adds the readiness check
-/// (unless [`Readiness::Off`]), opens (and migrates) the pool in `start` and
+/// (unless [`Readiness::Off`]), opens the pool in `start` and
 /// closes it in `shutdown`.
 pub struct SqlPlugin<D: Driver> {
     config: SqlPluginConfig,
@@ -214,13 +253,7 @@ impl<D: Driver> SqlPlugin<D> {
         if self.config.connect == Connect::Lazy {
             return Database::connect_lazy(self.config.sql.clone());
         }
-        let db = connect(&self.config.sql, deadline).await?;
-        match &self.config.migrations {
-            None => {}
-            Some(Migrations::Dir(path)) => db.migrate_dir(path).await?,
-            Some(Migrations::Embedded(migrator)) => db.migrate(migrator).await?,
-        }
-        Ok(db)
+        connect(&self.config.sql, deadline).await
     }
 }
 
@@ -256,8 +289,8 @@ impl<D: Driver> Plugin for SqlPlugin<D> {
         Ok(())
     }
 
-    /// Open the pool (retrying until the start deadline unless lazy), then
-    /// apply the migrations.
+    /// Open the pool, retrying until the start deadline unless lazy. Never
+    /// migrates: see [`migrate`].
     fn start<'a>(&'a self, ctx: &'a StartContext) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             let db = self.open(ctx.deadline()).await.map_err(PluginError::new)?;
@@ -366,18 +399,6 @@ mod tests {
                 "{start_timeout:?}"
             );
         }
-        let lazy_migrations = SqlPluginConfig {
-            connect: Connect::Lazy,
-            migrations: Some(Migrations::Dir("migrations".into())),
-            ..config()
-        };
-        assert!(matches!(
-            SqlPlugin::<Postgres>::new(lazy_migrations),
-            Err(SqlError::Invalid {
-                field: "migrations",
-                ..
-            })
-        ));
         let mut bad = config();
         bad.sql.max_connections = 0;
         assert!(SqlPlugin::<Postgres>::new(bad).is_err());
@@ -401,6 +422,36 @@ mod tests {
             info.registered.services,
             [std::any::type_name::<Started<Database<Postgres>>>()]
         );
+    }
+
+    #[tokio::test]
+    async fn migrate_checks_its_bounds_and_only_waits_to_connect() {
+        let sql = config().sql;
+        let dir = Migrations::Dir("migrations".into());
+        for wait in [Duration::ZERO, MAX_START_TIMEOUT + Duration::from_millis(1)] {
+            assert!(matches!(
+                migrate::<Postgres>(&sql, &dir, wait).await,
+                Err(SqlError::Invalid {
+                    field: "connect_wait",
+                    ..
+                })
+            ));
+        }
+        assert!(matches!(
+            migrate::<Postgres>(&sql, &Migrations::Dir("".into()), Duration::from_secs(1)).await,
+            Err(SqlError::Invalid {
+                field: "migrations",
+                ..
+            })
+        ));
+        let mut sql = sql;
+        sql.acquire_timeout = Duration::from_millis(100);
+        let started = Instant::now();
+        let error = migrate::<Postgres>(&sql, &dir, Duration::from_millis(500))
+            .await
+            .unwrap_err();
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(!error.to_string().contains(SECRET), "{error}");
     }
 
     #[tokio::test]

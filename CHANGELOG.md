@@ -10,7 +10,7 @@
   the `FoxOtel`, optionally serves Prometheus metrics and flushes the
   exporters on shutdown. `fox_redis::plugin::RedisPlugin` (`redis`) and
   `fox_sql::plugin::SqlPlugin<D>` (`sql`) connect in `start` (retrying until
-  the start deadline; `sql` can also build a lazy pool and apply migrations),
+  the start deadline; `sql` can also build a lazy pool; it never migrates: `fox_sql::plugin::migrate` applies migrations before serving, waiting only to connect and never cancelled by a plugin deadline),
   add their readiness check and close on shutdown.
   `fox_events::plugin::EventsPlugin` (`events`) provides the `EventBus`,
   subscribes declared handlers in `start`, can run the outbox relay

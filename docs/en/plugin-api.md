@@ -161,7 +161,7 @@ headers) reaches the snapshot. The crates' other APIs are unchanged.
 | Crate | Plugin (name) | Provides | `start` / `shutdown` | `depends_on` |
 | --- | --- | --- | --- | --- |
 | `fox-otel` | `OtelPlugin` (`otel`) | `FoxOtel`; the telemetry hook, optional Prometheus route | nothing / flush and stop the exporters | none |
-| `fox-sql` | `SqlPlugin<D>` (`sql`) | `Started<Database<D>>`, readiness check | connect (retrying) and migrate, or a lazy pool / close | none |
+| `fox-sql` | `SqlPlugin<D>` (`sql`) | `Started<Database<D>>`, readiness check | connect (retrying) or a lazy pool / close; migrations run before, with `plugin::migrate` | none |
 | `fox-redis` | `RedisPlugin` (`redis`) | `Started<Redis>`, readiness check | connect (retrying) / close | none |
 | `fox-events` | `EventsPlugin` (`events`) | `EventBus`; `Started<Outbox<D>>` with the relay | subscribe, start relay and consumers / stop them, drain the bus | `sql` with `relay_outbox`, `redis` with `consume_redis_stream` |
 

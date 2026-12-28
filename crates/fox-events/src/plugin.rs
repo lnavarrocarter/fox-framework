@@ -388,7 +388,10 @@ mod outbox {
         /// [`Outbox::schema`]).
         #[default]
         Existing,
-        /// `start` runs [`Outbox::install`] (`CREATE TABLE IF NOT EXISTS`).
+        /// `start` runs [`Outbox::install`]. Each statement is atomic and
+        /// `IF NOT EXISTS`, so a start dropped by its deadline leaves
+        /// nothing half-applied that the next start does not finish. Use
+        /// `Existing` and your migrations for anything beyond this table.
         Install,
     }
 
