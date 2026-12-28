@@ -127,7 +127,10 @@ existing ones only at these documented places:
   line (`"<version>"` or `{ ... }`), gets the `features` it needs; and the
   `http` and `http-body-util` dev-dependencies the tests use are added after `[dev-dependencies]` (or in a new table at the end) when
   missing. A dotted key (`http.workspace = true`) or a
-  `[dev-dependencies.http]` table counts as present.
+  `[dev-dependencies.http]` table counts as present. Table headers are
+  read as TOML reads them: `[ dev-dependencies ]`, `["dev-dependencies"]`
+  and `[dev-dependencies] # tests` are the same table, and a header it
+  cannot read, or a table given twice, is `FOX-G0010`.
 
 A line that is already there is not added again. `fox new` writes both
 markers and the dev-dependencies:

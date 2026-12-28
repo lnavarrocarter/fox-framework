@@ -134,8 +134,10 @@ cambia los existentes en estos lugares documentados:
   sola línea (`"<version>"` o `{ ... }`), recibe las `features` que hacen
   falta; y las dev-dependencies `http` y `http-body-util` que usan los tests
   se añaden después de `[dev-dependencies]` (o en una tabla nueva al final) si faltan. Una clave con punto
-  (`http.workspace = true`) o una tabla `[dev-dependencies.http]` cuenta
-  como presente.
+  (`http.workspace = true`) o una tabla `[dev-dependencies.http]` cuenta como presente. Las cabeceras de tabla
+  se leen como las lee TOML: `[ dev-dependencies ]`, `["dev-dependencies"]`
+  y `[dev-dependencies] # tests` son la misma tabla, y una cabecera que no
+  puede leer, o una tabla repetida, es `FOX-G0010`.
 
 Una línea que ya está no se añade otra vez. `fox new` escribe los dos
 marcadores y las dev-dependencies:

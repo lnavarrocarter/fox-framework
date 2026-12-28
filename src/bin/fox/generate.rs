@@ -1124,7 +1124,8 @@ fn build(root: &Path, request: &Request) -> Result<Plan, Vec<Diagnostic>> {
     // Cargo.toml: features and test dependencies.
     let mut changed_manifest = enable_features(&manifest, kind.features()).map_err(one)?;
     if kind.needs_test_dependencies() {
-        changed_manifest = add_dev_dependencies(&changed_manifest, &TEST_DEPENDENCIES);
+        changed_manifest =
+            add_dev_dependencies(&changed_manifest, &TEST_DEPENDENCIES).map_err(one)?;
     }
     if changed_manifest != manifest {
         files.push(PlannedFile::new(
@@ -1477,15 +1478,124 @@ fn insert_registration(text: &str, file: &str, line: &str) -> Result<String, Ref
     Ok(insert_line(text, marker, &format!("{indent}{line}")))
 }
 
-/// The line range `[start, end)` of the table headed `header` in a
-/// manifest's lines, if any.
-fn table(lines: &[&str], header: &str) -> Option<(usize, usize)> {
-    let start = lines.iter().position(|line| line.trim() == header)?;
-    let end = lines[start + 1..]
-        .iter()
-        .position(|line| line.trim_start().starts_with('['))
-        .map_or(lines.len(), |offset| start + 1 + offset);
-    Some((start, end))
+/// A manifest table header, as TOML reads it: the dotted key path with
+/// quotes removed, and whether it is an array of tables (`[[...]]`).
+#[derive(Debug, PartialEq, Eq)]
+struct Header {
+    keys: Vec<String>,
+    array: bool,
+}
+
+/// The header on `line`, if it is one (it starts with `[`): `Ok` with its
+/// keys, ignoring spaces inside the brackets, quotes around keys and a
+/// trailing comment; `Err` for a header this parser does not read safely
+/// (escapes in a quoted key, anything after it but a comment).
+fn header(line: &str) -> Option<Result<Header, ()>> {
+    let line = line.trim();
+    let rest = line.strip_prefix('[')?;
+    Some((|| {
+        let (array, mut rest) = match rest.strip_prefix('[') {
+            Some(inner) => (true, inner),
+            None => (false, rest),
+        };
+        let mut keys = Vec::new();
+        loop {
+            rest = rest.trim_start();
+            let (key, after) = match rest.as_bytes().first().ok_or(())? {
+                b'"' | b'\'' => {
+                    let end = toml_string_end(rest, 0).ok_or(())?;
+                    let key = &rest[1..end - 1];
+                    if key.contains('\\') {
+                        return Err(());
+                    }
+                    (key.to_owned(), &rest[end..])
+                }
+                _ => {
+                    let end = rest
+                        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                        .unwrap_or(rest.len());
+                    if end == 0 {
+                        return Err(());
+                    }
+                    (rest[..end].to_owned(), &rest[end..])
+                }
+            };
+            keys.push(key);
+            rest = after.trim_start();
+            if let Some(next) = rest.strip_prefix('.') {
+                rest = next;
+                continue;
+            }
+            rest = rest
+                .strip_prefix(if array { "]]" } else { "]" })
+                .ok_or(())?;
+            break;
+        }
+        let rest = rest.trim_start();
+        if rest.is_empty() || rest.starts_with('#') {
+            Ok(Header { keys, array })
+        } else {
+            Err(())
+        }
+    })())
+}
+
+/// The line range `[start, end)` of the table `[<keys>]` in a manifest's
+/// lines, if any; `FOX-G0010` when a header cannot be read safely or a
+/// table is given twice, so nothing is appended next to a table missed.
+fn table(lines: &[&str], keys: &[&str]) -> Result<Option<(usize, usize)>, Refusal> {
+    let unreadable = |why: String| -> Refusal {
+        Box::new(
+            Diagnostic::new(
+                "FOX-G0010",
+                format!("Cargo.toml: {why}; fox gen edits only manifests whose table headers it reads safely. Edit Cargo.toml yourself or simplify the header, and run fox gen again"),
+            )
+            .in_file("Cargo.toml"),
+        )
+    };
+    let mut found = None;
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        match header(line) {
+            None => {}
+            Some(Err(())) => {
+                return Err(unreadable(format!(
+                    "line {} looks like a table header that fox gen cannot read: {}",
+                    index + 1,
+                    line.trim()
+                )));
+            }
+            Some(Ok(parsed)) if !parsed.array => {
+                if seen.contains(&parsed.keys) {
+                    return Err(unreadable(format!(
+                        "the table [{}] is given twice",
+                        parsed.keys.join(".")
+                    )));
+                }
+                if parsed.keys == keys {
+                    found = Some(index);
+                }
+                seen.push(parsed.keys);
+            }
+            Some(Ok(_)) => {}
+        }
+    }
+    Ok(found.map(|start| {
+        let end = lines[start + 1..]
+            .iter()
+            .position(|line| header(line).is_some())
+            .map_or(lines.len(), |offset| start + 1 + offset);
+        (start, end)
+    }))
+}
+
+/// Whether some header of the manifest starts with the keys `prefix` and is
+/// longer, such as `[dev-dependencies.http]` for `dev-dependencies`, `http`.
+fn has_subtable(lines: &[&str], prefix: &[&str]) -> bool {
+    lines.iter().any(|line| {
+        matches!(header(line), Some(Ok(parsed)) if parsed.keys.len() >= prefix.len()
+            && parsed.keys.iter().zip(prefix).all(|(key, want)| key == want))
+    })
 }
 
 /// Whether a manifest line sets the key `key` (`key = ...` or `"key" = ...`).
@@ -1517,13 +1627,13 @@ fn enable_features(manifest: &str, features: &[&str]) -> Result<String, Refusal>
         .in_file("Cargo.toml"))
     };
     let lines = split_lines(manifest);
-    if manifest.contains("[dependencies.fox-framework]") {
+    if has_subtable(&lines, &["dependencies", "fox-framework"]) {
         return Err(unsupported(
             "the fox-framework dependency is a [dependencies.fox-framework] table",
         ));
     }
-    let (start, end) =
-        table(&lines, "[dependencies]").ok_or_else(|| unsupported("there is no [dependencies]"))?;
+    let (start, end) = table(&lines, &["dependencies"])?
+        .ok_or_else(|| unsupported("there is no [dependencies]"))?;
     let found: Vec<usize> = (start + 1..end)
         .filter(|&index| sets_key(lines[index], "fox-framework"))
         .collect();
@@ -1734,21 +1844,16 @@ fn declares_key(line: &str, key: &str) -> bool {
 
 /// Add the `dependencies` missing from `[dev-dependencies]`, right after its
 /// header, or append the table.
-fn add_dev_dependencies(manifest: &str, dependencies: &[(&str, &str)]) -> String {
+fn add_dev_dependencies(manifest: &str, dependencies: &[(&str, &str)]) -> Result<String, Refusal> {
     let lines = split_lines(manifest);
-    let range = table(&lines, "[dev-dependencies]");
+    let range = table(&lines, &["dev-dependencies"])?;
     let declared = |name: &str| {
         // `name = ...`, `name.workspace = true` and the quoted forms in
         // [dev-dependencies], or a `[dev-dependencies.name]` table.
         let in_table = range.is_some_and(|(start, end)| {
             (start + 1..end).any(|index| declares_key(lines[index], name))
         });
-        in_table
-            || lines.iter().any(|line| {
-                let header = line.trim();
-                header == format!("[dev-dependencies.{name}]")
-                    || header == format!("[dev-dependencies.\"{name}\"]")
-            })
+        in_table || has_subtable(&lines, &["dev-dependencies", name])
     };
     let missing: Vec<String> = dependencies
         .iter()
@@ -1756,9 +1861,9 @@ fn add_dev_dependencies(manifest: &str, dependencies: &[(&str, &str)]) -> String
         .map(|(name, requirement)| format!("{name} = {requirement}"))
         .collect();
     if missing.is_empty() {
-        return manifest.to_owned();
+        return Ok(manifest.to_owned());
     }
-    match range {
+    Ok(match range {
         Some((start, _)) => {
             let mut out = manifest.to_owned();
             for (offset, line) in missing.iter().enumerate() {
@@ -1778,7 +1883,7 @@ fn add_dev_dependencies(manifest: &str, dependencies: &[(&str, &str)]) -> String
             }
             out
         }
-    }
+    })
 }
 
 /// A route registered with a literal method and path somewhere under
@@ -3322,17 +3427,162 @@ mod tests {
     }
 
     #[test]
+    fn table_headers_are_read_as_toml_reads_them() {
+        let keys = |line: &str| header(line).map(|parsed| parsed.map(|h| (h.keys, h.array)));
+        let dev = Some(Ok((vec!["dev-dependencies".to_owned()], false)));
+        for line in [
+            "[dev-dependencies]",
+            "  [dev-dependencies]  ",
+            "[ dev-dependencies ]",
+            "[dev-dependencies] # tests",
+            "[dev-dependencies]# tests",
+            "[\"dev-dependencies\"]",
+            "[ 'dev-dependencies' ] # quoted",
+        ] {
+            assert_eq!(keys(line), dev, "{line}");
+        }
+        assert_eq!(
+            keys("[ dev-dependencies . \"http\" ] # one"),
+            Some(Ok((
+                vec!["dev-dependencies".to_owned(), "http".to_owned()],
+                false
+            )))
+        );
+        assert_eq!(keys("[[bin]]"), Some(Ok((vec!["bin".to_owned()], true))));
+        assert_eq!(keys("name = \"x\""), None);
+        for line in [
+            "[dev-dependencies] x",
+            "[dev-dependencies",
+            "[\"dev\\u002Ddependencies\"]",
+            "[]",
+            "[a..b]",
+            "[1, 2],",
+        ] {
+            assert_eq!(keys(line), Some(Err(())), "{line}");
+        }
+    }
+
+    #[test]
+    fn commented_spaced_and_quoted_headers_are_the_same_table() {
+        for header in [
+            "[dev-dependencies] # tests",
+            "[ dev-dependencies ]",
+            "[\"dev-dependencies\"]",
+        ] {
+            let manifest = format!("[dependencies]\nx = \"1\"\n\n{header}\nhttp = \"1\"\n");
+            assert_eq!(
+                add_dev_dependencies(&manifest, &TEST_DEPENDENCIES).unwrap(),
+                format!(
+                    "[dependencies]\nx = \"1\"\n\n{header}\nhttp-body-util = \"0.1\"\nhttp = \"1\"\n"
+                ),
+                "{header}"
+            );
+            let declared = format!("{header}\nhttp = \"1\"\nhttp-body-util = \"0.1\"\n");
+            assert_eq!(
+                add_dev_dependencies(&declared, &TEST_DEPENDENCIES).unwrap(),
+                declared
+            );
+        }
+        for header in [
+            "[dependencies] # runtime",
+            "[ dependencies ]",
+            "[\"dependencies\"]",
+        ] {
+            let manifest = format!("[package]\nname = \"x\"\n\n{header}\nfox-framework = \"2\"\n");
+            assert_eq!(
+                enable_features(&manifest, &["health"]).unwrap(),
+                format!(
+                    "[package]\nname = \"x\"\n\n{header}\nfox-framework = {{ version = \"2\", features = [\"health\"] }}\n"
+                ),
+                "{header}"
+            );
+        }
+        // Subtables in any spelling count.
+        let table = "[ \"dev-dependencies\" . http ] # pinned\nversion = \"1\"\n\n[dev-dependencies]\nhttp-body-util = \"0.1\"\n";
+        assert_eq!(
+            add_dev_dependencies(table, &TEST_DEPENDENCIES).unwrap(),
+            table
+        );
+        let fox = "[ dependencies . \"fox-framework\" ]\nversion = \"2\"\n";
+        assert_eq!(
+            enable_features(fox, &["health"]).unwrap_err().code,
+            "FOX-G0010"
+        );
+        // A header that cannot be read, or a table given twice: refused,
+        // never appended next to it.
+        for manifest in [
+            "[dependencies]\nfox-framework = \"2\"\n[dev-dependencies] stray\n",
+            "[dependencies]\nfox-framework = \"2\"\n[\"dev\\u002Ddependencies\"]\n",
+            "[dependencies]\nfox-framework = \"2\"\n[dev-dependencies]\n[ dev-dependencies ]\n",
+        ] {
+            assert_eq!(
+                add_dev_dependencies(manifest, &TEST_DEPENDENCIES)
+                    .unwrap_err()
+                    .code,
+                "FOX-G0010",
+                "{manifest}"
+            );
+            assert_eq!(
+                enable_features(manifest, &["health"]).unwrap_err().code,
+                "FOX-G0010",
+                "{manifest}"
+            );
+        }
+        // Through the generator: nothing planned, G0010.
+        let root = project("headers");
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"x\"\n\n[dependencies]\nfox-framework = \"2\"\n\n[dev-dependencies] x\n",
+        )
+        .unwrap();
+        let refused = plan(&root, &Request::new(Kind::Route, "users"));
+        let codes: Vec<_> = refused
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_str())
+            .collect();
+        assert_eq!(codes, ["FOX-G0010"]);
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"x\"\n\n[ dependencies ] # runtime\nfox-framework = \"2\"\n\n[dev-dependencies] # tests\nhttp = \"1\"\n",
+        )
+        .unwrap();
+        let planned = plan(&root, &Request::new(Kind::Plugin, "audit"));
+        assert!(!planned.is_refused(), "{:?}", planned.diagnostics);
+        let manifest = &planned
+            .files
+            .iter()
+            .find(|file| file.path == "Cargo.toml")
+            .unwrap()
+            .content;
+        assert_eq!(
+            manifest.matches("dev-dependencies").count(),
+            1,
+            "{manifest}"
+        );
+        assert!(
+            manifest
+                .contains("[dev-dependencies] # tests\nhttp-body-util = \"0.1\"\nhttp = \"1\"\n"),
+            "{manifest}"
+        );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn dev_dependencies_are_added_once() {
         let without = "[dependencies]\nx = \"1\"\n";
-        let added = add_dev_dependencies(without, &TEST_DEPENDENCIES);
+        let added = add_dev_dependencies(without, &TEST_DEPENDENCIES).unwrap();
         assert_eq!(
             added,
             "[dependencies]\nx = \"1\"\n\n[dev-dependencies]\nhttp = \"1\"\nhttp-body-util = \"0.1\"\n"
         );
-        assert_eq!(add_dev_dependencies(&added, &TEST_DEPENDENCIES), added);
+        assert_eq!(
+            add_dev_dependencies(&added, &TEST_DEPENDENCIES).unwrap(),
+            added
+        );
         let partial = "[dev-dependencies]\nhttp = \"1.1\"\n\n[features]\n";
         assert_eq!(
-            add_dev_dependencies(partial, &TEST_DEPENDENCIES),
+            add_dev_dependencies(partial, &TEST_DEPENDENCIES).unwrap(),
             "[dev-dependencies]\nhttp-body-util = \"0.1\"\nhttp = \"1.1\"\n\n[features]\n"
         );
     }
@@ -3345,7 +3595,7 @@ mod tests {
             "[dev-dependencies.http]\nversion = \"1\"\n\n[dev-dependencies.\"http-body-util\"]\nversion = \"0.1\"\n",
         ] {
             assert_eq!(
-                add_dev_dependencies(manifest, &TEST_DEPENDENCIES),
+                add_dev_dependencies(manifest, &TEST_DEPENDENCIES).unwrap(),
                 manifest,
                 "{manifest}"
             );
@@ -3354,7 +3604,7 @@ mod tests {
         // in a [dev-dependencies] table.
         let table = "[dev-dependencies.http]\nversion = \"1\"\n";
         assert_eq!(
-            add_dev_dependencies(table, &TEST_DEPENDENCIES),
+            add_dev_dependencies(table, &TEST_DEPENDENCIES).unwrap(),
             "[dev-dependencies.http]\nversion = \"1\"\n\n[dev-dependencies]\nhttp-body-util = \"0.1\"\n"
         );
         // `http-body-util` is not `http`.

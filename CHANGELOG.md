@@ -29,12 +29,14 @@
   `docs/contracts/gen-plan-v1.schema.json`. Existing files change only at
   the new `// fox:gen:modules` and `// fox:gen:register` markers, which `fox
   new` now writes in `src/lib.rs`, at the one-line `fox-framework`
-  dependency and at `[dev-dependencies]`. `fox new` also adds the `http` and
-  `http-body-util` dev-dependencies the generated tests use. Refusals,
-  including a `--write` that fails (FOX-G0013, FOX-G0014), carry only their
-  diagnostics, as the schema requires, and have codes in the new `FOX-G`
-  family (`diagnostics::Source::Generator`, `FOX-G0001` to `FOX-G0014`),
-  with hints, and exit 1. `fox mcp` gains the read-only `fox_gen_plan` tool,
+  dependency and at `[dev-dependencies]`, whose headers are read as TOML
+  reads them (spaces, quotes and a trailing comment; anything unreadable is
+  refused). `fox new` also adds the `http` and `http-body-util`
+  dev-dependencies the generated tests use. Refusals, including a `--write`
+  that fails (FOX-G0013, FOX-G0014), carry only their diagnostics, as the
+  schema requires, and have codes in the new `FOX-G` family
+  (`diagnostics::Source::Generator`, `FOX-G0001` to `FOX-G0014`), with
+  hints, and exit 1. `fox mcp` gains the read-only `fox_gen_plan` tool,
   which returns the same plan and never writes. Guide:
   `docs/en/generators.md`.
 - Docs: ADR for interactive islands hydrated with WASM, accepted by the owner
