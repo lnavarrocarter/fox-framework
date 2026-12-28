@@ -953,7 +953,7 @@ fn build(root: &Path, request: &Request) -> Result<Plan, Vec<Diagnostic>> {
             let exists = project
                 .exists(&format!("src/plugins/{dependency}.rs"))
                 .map_err(one)?;
-            if !exists || !registered.contains(&line.as_str()) {
+            if !exists || !registered.contains(&line) {
                 diagnostics.push(
                     Diagnostic::new(
                         "FOX-G0007",
@@ -1255,12 +1255,17 @@ fn insert_module(text: &str, file: &str, name: &str) -> Result<String, Refusal> 
         MODULES_MARKER,
         "on its own line where `pub mod` declarations go (after the `use` lines)",
     )?;
-    if code_lines(&lines).any(|line| declared_module(line) == Some(name)) {
+    if code_lines(text)
+        .iter()
+        .any(|line| declared_module(line) == Some(name))
+    {
         return Ok(text.to_owned());
     }
+    let code = strip_comments(text);
+    let code = split_lines(&code);
     let mut at = marker;
     while at > 0 {
-        let Some(existing) = declared_module(lines[at - 1]) else {
+        let Some(existing) = declared_module(code[at - 1]) else {
             break;
         };
         if existing <= name {
@@ -1294,30 +1299,129 @@ fn declared_module(line: &str) -> Option<&str> {
     (!name.is_empty() && (tail.starts_with(';') || tail.starts_with('{'))).then_some(name)
 }
 
-/// The lines of `lines` outside `/* ... */` comments and not `//`
-/// comments, trimmed.
-fn code_lines<'a>(lines: &[&'a str]) -> impl Iterator<Item = &'a str> {
-    let mut in_block = false;
-    lines.iter().filter_map(move |line| {
-        let line = line.trim();
-        if in_block {
-            if line.contains("*/") {
-                in_block = false;
+/// `text` with every comment blanked out as Rust lexes it: `//` to the end
+/// of the line, and `/* ... */` anywhere in a line, nested. String, raw
+/// string, byte string and character literals are kept, so `"/*"` in a
+/// string is not a comment. Line breaks are kept, so line `n` of the result
+/// is line `n` of `text`.
+fn strip_comments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    // Blank `text[from..to]`, keeping line breaks.
+    let blank = |out: &mut String, from: usize, to: usize| {
+        out.extend(
+            text[from..to]
+                .chars()
+                .map(|c| if c == '\n' || c == '\r' { c } else { ' ' }),
+        );
+    };
+    while at < bytes.len() {
+        let rest = &text[at..];
+        if rest.starts_with("//") {
+            let end = rest.find('\n').map_or(text.len(), |offset| at + offset);
+            blank(&mut out, at, end);
+            at = end;
+        } else if rest.starts_with("/*") {
+            let mut depth = 0usize;
+            let mut cursor = at;
+            while cursor < bytes.len() {
+                if text[cursor..].starts_with("/*") {
+                    depth += 1;
+                    cursor += 2;
+                } else if text[cursor..].starts_with("*/") {
+                    depth -= 1;
+                    cursor += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    cursor += text[cursor..].chars().next().map_or(1, char::len_utf8);
+                }
             }
+            blank(&mut out, at, cursor);
+            at = cursor;
+        } else if let Some(end) = literal_end(text, at) {
+            out.push_str(&text[at..end]);
+            at = end;
+        } else {
+            let length = rest.chars().next().map_or(1, char::len_utf8);
+            out.push_str(&rest[..length]);
+            at += length;
+        }
+    }
+    out
+}
+
+/// The end of a string, raw string, byte string or character literal
+/// starting at `at`, if one starts there (not a lifetime).
+fn literal_end(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let identifier = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    if at > 0 && identifier(bytes[at - 1]) {
+        // The `r` of `br"..."` or part of a name such as `for`.
+        return None;
+    }
+    let mut cursor = at;
+    if bytes.get(cursor) == Some(&b'b') || bytes.get(cursor) == Some(&b'c') {
+        cursor += 1;
+    }
+    if bytes.get(cursor) == Some(&b'r') {
+        let mut hashes = 0;
+        cursor += 1;
+        while bytes.get(cursor) == Some(&b'#') {
+            hashes += 1;
+            cursor += 1;
+        }
+        if bytes.get(cursor) != Some(&b'"') {
             return None;
         }
-        if line.starts_with("/*") {
-            in_block = !line.contains("*/");
-            return None;
+        let close = format!("\"{}", "#".repeat(hashes));
+        let end = text[cursor + 1..].find(&close)?;
+        return Some(cursor + 1 + end + close.len());
+    }
+    match bytes.get(cursor)? {
+        b'"' => {
+            let mut position = cursor + 1;
+            while position < bytes.len() {
+                match bytes[position] {
+                    b'\\' => position += 2,
+                    b'"' => return Some(position + 1),
+                    _ => position += 1,
+                }
+            }
+            Some(bytes.len())
         }
-        (!line.is_empty() && !line.starts_with("//")).then_some(line)
-    })
+        b'\'' => {
+            // A character literal: 'x', '\n', '\u{..}'; else a lifetime.
+            let inner = &text[cursor + 1..];
+            let length = if inner.starts_with("\\u{") {
+                inner.find('}')? + 1
+            } else if let Some(escaped) = inner.strip_prefix('\\') {
+                1 + escaped.chars().next()?.len_utf8()
+            } else {
+                inner.chars().next()?.len_utf8()
+            };
+            (inner.as_bytes().get(length) == Some(&b'\'')).then_some(cursor + 2 + length)
+        }
+        _ => None,
+    }
+}
+
+/// The non-empty lines of `text` without comments, trimmed.
+fn code_lines(text: &str) -> Vec<String> {
+    strip_comments(text)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The statements of `pub fn app` above the register marker of a
 /// `src/lib.rs`, trimmed, without comments: where `fox gen` puts the
 /// registration lines.
-fn registrations(library: &str) -> Vec<&str> {
+fn registrations(library: &str) -> Vec<String> {
     let lines = split_lines(library);
     let Some(marker) = lines
         .iter()
@@ -1329,13 +1433,19 @@ fn registrations(library: &str) -> Vec<&str> {
         .iter()
         .rposition(|line| line.trim_start().starts_with("pub fn app("))
         .unwrap_or(0);
-    code_lines(&lines[start..marker]).collect()
+    let code = strip_comments(library);
+    split_lines(&code)[start..marker]
+        .iter()
+        .map(|line| line.trim())
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether `src/lib.rs` already mounts the health endpoints: the line
 /// `fox gen adapter` adds, or a `health_endpoints(` call outside comments.
 fn mounts_health(library: &str) -> bool {
-    code_lines(&split_lines(library)).any(|line| line.contains("health_endpoints("))
+    strip_comments(library).contains("health_endpoints(")
 }
 
 /// Add `line` above the register marker of `text`, unless it is there.
@@ -1347,7 +1457,7 @@ fn insert_registration(text: &str, file: &str, line: &str) -> Result<String, Ref
         REGISTER_MARKER,
         "inside `pub fn app`, after the last `let app = ...;` statement and before `Ok(app)`",
     )?;
-    if registrations(text).contains(&line) {
+    if registrations(text).iter().any(|existing| existing == line) {
         return Ok(text.to_owned());
     }
     Ok(insert_line(text, marker, &format!("{indent}{line}")))
@@ -1411,27 +1521,20 @@ fn enable_features(manifest: &str, features: &[&str]) -> Result<String, Refusal>
     let line = lines[*index];
     let (key, value) = line.split_once('=').expect("sets_key found `=`");
     let value = value.trim();
-    let new_value = if let Some(version) = value
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-    {
-        if version.contains(['"', '\\']) {
+    let new_value = if value.starts_with(['"', '\'']) {
+        // A version string, copied unchanged with any escapes.
+        if toml_string_end(value, 0) != Some(value.len()) {
             return Err(unsupported(
-                "the fox-framework version is not a plain string",
+                "the fox-framework version is not one string on the line",
             ));
         }
-        format!("{{ version = \"{version}\", features = [{wanted}] }}")
+        format!("{{ version = {value}, features = [{wanted}] }}")
     } else if let Some(inner) = value
         .strip_prefix('{')
         .and_then(|rest| rest.strip_suffix('}'))
     {
-        if inner.contains(['{', '}', '#']) {
-            return Err(unsupported(
-                "the fox-framework dependency has a nested table or a comment",
-            ));
-        }
         let entries = inline_entries(inner).ok_or_else(|| {
-            unsupported("the fox-framework inline table has a form fox gen does not edit (a dotted key, an escaped string or a nested value)")
+            unsupported("the fox-framework inline table has a form fox gen does not edit (a dotted key, a multi-line string, a nested value or a comment)")
         })?;
         let found: Vec<&InlineEntry> = entries
             .iter()
@@ -1502,6 +1605,27 @@ fn enable_features(manifest: &str, features: &[&str]) -> Result<String, Refusal>
     Ok(out)
 }
 
+/// The end, past the closing quote, of the one-line TOML string starting
+/// at `at`: a basic string (`"..."`, with `\` escapes) or a literal one
+/// (`'...'`). `None` for a multi-line string or one not closed on the line.
+fn toml_string_end(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let quote = *bytes.get(at)?;
+    if text[at..].starts_with("\"\"\"") || text[at..].starts_with("'''") {
+        return None;
+    }
+    let mut cursor = at + 1;
+    while cursor < bytes.len() {
+        match bytes[cursor] {
+            b'\n' => return None,
+            b'\\' if quote == b'"' => cursor += 2,
+            byte if byte == quote => return Some(cursor + 1),
+            _ => cursor += 1,
+        }
+    }
+    None
+}
+
 /// One `key = value` of a TOML inline table: the key without quotes and
 /// the byte range of the value inside the table.
 struct InlineEntry {
@@ -1521,11 +1645,7 @@ fn inline_entries(inner: &str) -> Option<Vec<InlineEntry>> {
         at
     };
     // The end of a quoted string starting at `at`, past its closing quote.
-    let quoted = |at: usize| -> Option<usize> {
-        let quote = bytes[at];
-        let close = inner[at + 1..].find(quote as char)? + at + 1;
-        (!inner[at + 1..close].contains('\\')).then_some(close + 1)
-    };
+    let quoted = |at: usize| toml_string_end(inner, at);
     let mut entries = Vec::new();
     let mut at = skip(0);
     while at < bytes.len() {
@@ -1565,7 +1685,7 @@ fn inline_entries(inner: &str) -> Option<Vec<InlineEntry>> {
                 }
             }
             _ => inner[start..]
-                .find([',', ' ', '\t'])
+                .find([',', ' ', '\t', '#'])
                 .map_or(inner.len(), |offset| start + offset),
         };
         if end == start {
@@ -1713,6 +1833,8 @@ fn collect_sources(directory: &Path, out: &mut Vec<PathBuf>) {
 /// The `(method, path)` pairs of `text` written as `Method::X, "path"`, and
 /// the `METHOD`/`PATH` constant pair of a generated module.
 fn literal_routes(text: &str) -> Vec<(String, String)> {
+    let text = strip_comments(text);
+    let text = text.as_str();
     let mut found = Vec::new();
     for (index, _) in text.match_indices("Method::") {
         let rest = &text[index + "Method::".len()..];
@@ -1728,18 +1850,51 @@ fn literal_routes(text: &str) -> Vec<(String, String)> {
             found.push((method, path));
         }
     }
-    let constant = |prefix: &str| {
-        text.lines()
-            .find_map(|line| line.trim().strip_prefix(prefix).map(str::to_owned))
-    };
-    if let (Some(method), Some(path)) = (
-        constant("pub const METHOD: Method = Method::"),
-        constant("pub const PATH: &str = "),
-    ) && let (Some(method), Some(path)) = (method.strip_suffix(';'), string_literal(&path))
-    {
-        found.push((method.to_owned(), path));
+    // `const METHOD: Method = Method::X;` and `const PATH: &str = "...";`,
+    // token by token, so rustfmt may break them over lines.
+    let method = constants(text, "METHOD").find_map(|value| {
+        let value = tokens(value, &["Method", "::"])?;
+        let method: String = value
+            .chars()
+            .take_while(|character| character.is_ascii_uppercase())
+            .collect();
+        tokens(&value[method.len()..], &[";"]).map(|_| method)
+    });
+    let path = constants(text, "PATH").find_map(|value| {
+        let path = string_literal(value)?;
+        let end = value[1..].find('"')? + 2;
+        tokens(&value[end..], &[";"]).map(|_| path)
+    });
+    if let (Some(method), Some(path)) = (method, path) {
+        found.push((method, path));
     }
     found
+}
+
+/// After each `const <name>` in `text`, the rest from its value on: what
+/// follows `: <type> =`, with whitespace and line breaks anywhere.
+fn constants<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> {
+    let identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    text.match_indices("const").filter_map(move |(at, _)| {
+        if text[..at].chars().next_back().is_some_and(identifier) {
+            return None;
+        }
+        let rest = text[at + "const".len()..].strip_prefix(char::is_whitespace)?;
+        let rest = rest.trim_start().strip_prefix(name)?;
+        if rest.starts_with(identifier) {
+            return None;
+        }
+        let rest = tokens(rest, &[":"])?;
+        let equals = rest.find('=')?;
+        Some(rest[equals + 1..].trim_start())
+    })
+}
+
+/// `text` after the tokens `expected`, each preceded by any whitespace.
+fn tokens<'a>(text: &'a str, expected: &[&str]) -> Option<&'a str> {
+    expected
+        .iter()
+        .try_fold(text, |rest, token| rest.trim_start().strip_prefix(token))
 }
 
 /// The content of a plain string literal at the start of `text`.
@@ -2953,7 +3108,11 @@ mod tests {
             "[dependencies]\nfox-framework.workspace = true\n",
             // Forms of the inline table that are not edited.
             "[dependencies]\nfox-framework = { version = \"2\", features.x = [\"health\"] }\n",
-            "[dependencies]\nfox-framework = { version = \"2\\u0032\" }\n",
+            "[dependencies]\nfox-framework = { version = \"\"\"2\"\"\" }\n",
+            "[dependencies]\nfox-framework = { version = \"2\" } # pinned\n",
+            "[dependencies]\nfox-framework = { version = \"2\", optional = true# x }\n",
+            "[dependencies]\nfox-framework = \"2\" # pinned\n",
+            "[dependencies]\nfox-framework = { version = \"2\\\" }\n",
             "[dependencies]\nfox-framework = { version = \"2\", features = [\"health\", [\"x\"]] }\n",
             "[dependencies]\nfox-framework = { version = \"2\", features = \"health\" }\n",
             "[dependencies]\nfox-framework = { version = \"2\", features = [], \"features\" = [] }\n",
@@ -2990,6 +3149,160 @@ mod tests {
             );
             assert_eq!(enable_features(expected, &["plugins"]).unwrap(), expected);
         }
+    }
+
+    /// A Windows `fox new --framework-path` writes the path with TOML
+    /// escapes; values are copied unchanged, `#` inside strings included.
+    #[test]
+    fn escaped_strings_and_hashes_inside_strings_are_copied_unchanged() {
+        let windows = "[dependencies]\nfox-framework = { version = \"2.0.0-beta.1\", path = \"\\\\\\\\?\\\\C:\\\\src\\\\fox#1\" }\n";
+        assert!(windows.contains(r#"path = "\\\\?\\C:\\src\\fox#1""#));
+        assert_eq!(
+            enable_features(windows, &["plugins"]).unwrap(),
+            "[dependencies]\nfox-framework = { version = \"2.0.0-beta.1\", path = \"\\\\\\\\?\\\\C:\\\\src\\\\fox#1\", features = [\"plugins\"] }\n"
+        );
+        for (manifest, expected) in [
+            (
+                "[dependencies]\nfox-framework = \"2\\u002E0\"\n",
+                "[dependencies]\nfox-framework = { version = \"2\\u002E0\", features = [\"health\"] }\n",
+            ),
+            (
+                "[dependencies]\nfox-framework = '2'\n",
+                "[dependencies]\nfox-framework = { version = '2', features = [\"health\"] }\n",
+            ),
+            (
+                "[dependencies]\nfox-framework = { path = 'C:\\src\\a\"b', features = [\"plugins\"] }\n",
+                "[dependencies]\nfox-framework = { path = 'C:\\src\\a\"b', features = [\"plugins\", \"health\"] }\n",
+            ),
+            (
+                "[dependencies]\nfox-framework = { path = \"a\\\"}, b\" }\n",
+                "[dependencies]\nfox-framework = { path = \"a\\\"}, b\", features = [\"health\"] }\n",
+            ),
+        ] {
+            assert_eq!(
+                enable_features(manifest, &["health"]).unwrap(),
+                expected,
+                "{manifest}"
+            );
+        }
+        // The whole generator on such a project.
+        let root = project("windows");
+        fs::write(
+            root.join("Cargo.toml"),
+            format!("[package]\nname = \"x\"\n\n{windows}"),
+        )
+        .unwrap();
+        for kind in [Kind::Plugin, Kind::Adapter] {
+            let planned = plan(&root, &Request::new(kind, "probe"));
+            assert!(!planned.is_refused(), "{:?}", planned.diagnostics);
+            let manifest = planned
+                .files
+                .iter()
+                .find(|file| file.path == "Cargo.toml")
+                .unwrap();
+            assert!(
+                manifest
+                    .content
+                    .contains(r#"path = "\\\\?\\C:\\src\\fox#1", features = ["#),
+                "{}",
+                manifest.content
+            );
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn comments_are_found_as_rust_lexes_them() {
+        let health = "let app = app.health_endpoints(HealthConfig::default())?;";
+        for (text, mounted) in [
+            (format!("let a = 1; /* {health} */\n"), false),
+            (format!("let a = 1; /*\n    {health}\n*/\n"), false),
+            (format!("/* outer /* inner */\n{health}\n*/\n"), false),
+            (format!("let a = 1; // {health}\n"), false),
+            (format!("let s = \"/*\";\n{health}\n"), true),
+            (format!("let s = r#\"/* \"# */\"#;\n{health}\n"), true),
+            (format!("let c = '\"';\n{health}\n"), true),
+            (format!("let c = '\\'';\n{health}\n"), true),
+            (format!("fn f<'a>(x: &'a str) {{}} /* {health} */\n"), false),
+            (format!("let s = \"\\\" /*\";\n{health}\n"), true),
+            (format!("let b = b\"/*\";\n{health}\n"), true),
+        ] {
+            assert_eq!(mounts_health(&text), mounted, "{text}");
+        }
+        // Line numbers are kept.
+        let text = "a /* x\ny */ b\n// c\nd\n";
+        assert_eq!(
+            split_lines(&strip_comments(text)),
+            ["a     ", "     b", "    ", "d"]
+        );
+        // A registration opened in a block comment after code is not one.
+        let library = format!(
+            "pub fn app() {{\n    let app = x; /*\n    let app = plugins::a::register(app)?;\n    */\n    {REGISTER_MARKER}\n}}\n"
+        );
+        assert_eq!(registrations(&library), ["pub fn app() {", "let app = x;"]);
+        assert_eq!(
+            insert_registration(
+                &library,
+                "src/lib.rs",
+                "let app = plugins::a::register(app)?;"
+            )
+            .unwrap()
+            .matches("plugins::a::register")
+            .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn generated_constants_are_found_over_several_lines() {
+        let path = format!("/{}", "a".repeat(79));
+        assert_eq!(path.len(), 80);
+        let text = format!(
+            "pub const METHOD: Method =\n    Method::GET;\npub const PATH: &str =\n    \"{path}\";\n"
+        );
+        assert_eq!(literal_routes(&text), [("GET".to_owned(), path.clone())]);
+        let commented = format!(
+            "/* pub const METHOD: Method = Method::GET;\npub const PATH: &str = \"{path}\"; */\n"
+        );
+        assert!(literal_routes(&commented).is_empty());
+        assert!(
+            literal_routes(
+                "pub const PATHS: &str = \"/x\";\npub const METHOD: Method = Method::GET;\n"
+            )
+            .is_empty()
+        );
+        // Two routes with the same 80-byte path: the second is refused.
+        let root = project("long-path");
+        let mut first = Request::new(Kind::Route, "first");
+        first.path = Some(path.clone());
+        let planned = plan(&root, &first);
+        let module = planned
+            .files
+            .iter()
+            .find(|file| file.path == "src/routes/first.rs")
+            .unwrap();
+        assert!(
+            module
+                .content
+                .contains(&format!("pub const PATH: &str =\n    \"{path}\";")),
+            "{}",
+            module.content
+        );
+        write(&root, &planned).unwrap();
+        let mut second = Request::new(Kind::Route, "second");
+        second.path = Some(path);
+        let refused = plan(&root, &second);
+        let codes: Vec<_> = refused
+            .diagnostics
+            .iter()
+            .map(|d| d.code.as_str())
+            .collect();
+        assert_eq!(codes, ["FOX-G0006"]);
+        assert_eq!(
+            refused.diagnostics[0].file.as_deref(),
+            Some("src/routes/first.rs")
+        );
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

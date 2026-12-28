@@ -36,6 +36,8 @@ impl Drop for Temp {
 }
 
 const FRAMEWORK: &str = env!("CARGO_MANIFEST_DIR");
+const LONG_PATH: &str =
+    "/a-long-path-for-a-route/that-rustfmt-breaks/over-two-lines/in-the-generated-fil";
 
 /// A project made by `fox new` in `temp`, with the workspace lock so it
 /// builds offline.
@@ -177,6 +179,8 @@ fn generated_routes_plugins_and_adapters_pass_fmt_clippy_tests_and_inspect() {
         // which cargo fmt --check below confirms.
         &["route", "v2"],
         &["route", "v10"],
+        // An 80-byte path, whose PATH constant rustfmt breaks over two lines.
+        &["route", "long_path", "--path", LONG_PATH],
         &["plugin", "audit_log"],
         &[
             "plugin",
@@ -230,6 +234,15 @@ fn generated_routes_plugins_and_adapters_pass_fmt_clippy_tests_and_inspect() {
         include_str!("fixtures/generate/readiness.rs"),
     )
     .unwrap();
+    assert_eq!(LONG_PATH.len(), 80);
+    let long = fs::read_to_string(project.join("src/routes/long_path.rs")).unwrap();
+    assert!(
+        long.contains(&format!("pub const PATH: &str =\n    \"{LONG_PATH}\";")),
+        "{long}"
+    );
+    let (code, refused) = gen_plan(&project, &["route", "same_long_path", "--path", LONG_PATH]);
+    assert_eq!(code, 1);
+    assert_eq!(codes(&refused), ["FOX-G0006"]);
     let routes = fs::read_to_string(project.join("src/routes.rs")).unwrap();
     assert!(
         routes.contains("pub mod v10;\npub mod v2;\n// fox:gen:modules"),
@@ -313,6 +326,7 @@ fn generated_routes_plugins_and_adapters_pass_fmt_clippy_tests_and_inspect() {
         "POST /collide/:route/:received/:params",
         "GET /v2",
         "GET /v10",
+        "GET /a-long-path-for-a-route/that-rustfmt-breaks/over-two-lines/in-the-generated-fil",
         "GET /audit-log",
         "GET /metrics",
         "GET /healthz",
