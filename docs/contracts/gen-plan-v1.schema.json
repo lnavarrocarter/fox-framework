@@ -75,5 +75,23 @@
       }
     }
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "if": {"properties": {"diagnostics": {"minItems": 1}}},
+  "then": {
+    "description": "A refused plan (a dry run, or a --write that failed with FOX-G0013 or FOX-G0014) carries only its diagnostics.",
+    "properties": {
+      "written": {"const": false},
+      "command": {"type": "null"},
+      "registers": {"type": "null"},
+      "features": {"maxItems": 0},
+      "files": {"maxItems": 0},
+      "next_steps": {"maxItems": 0}
+    }
+  },
+  "else": {
+    "properties": {
+      "command": {"type": "string"},
+      "registers": {"type": "object"}
+    }
+  }
 }

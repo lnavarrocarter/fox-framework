@@ -60,7 +60,7 @@ línea en `pub fn app` y activa en `Cargo.toml` lo que necesita. Cada
 | --- | --- | --- | --- |
 | `fox gen route <name>` | `--method GET\|POST\|PUT\|PATCH\|DELETE` (`GET`), `--path` (`/<name con - en vez de _>`) | `src/routes/<name>.rs`, `src/routes.rs` la primera vez | la ruta |
 | `fox gen plugin <name>` | `--path` de su ruta (`/<name con - en vez de _>`), `--depends-on <plugin>` repetible | `src/plugins/<name>.rs`, `src/plugins.rs` | el plugin `<name con - en vez de _>` y su ruta `GET` |
-| `fox gen adapter <name>` | `--timeout-ms 1-60000` (`2000`) | `src/adapters/<name>.rs`, `src/adapters.rs` | el health check `<name>`; el primer adapter además monta `GET /healthz` y `GET /readyz` |
+| `fox gen adapter <name>` | `--timeout-ms 1-5000` (`2000`) | `src/adapters/<name>.rs`, `src/adapters.rs` | el health check `<name>`; el primer adapter además monta `GET /healthz` y `GET /readyz` |
 
 **Ruta.** `src/routes/<name>.rs` contiene `pub const METHOD`,
 `pub const PATH`, `pub fn register(app: App) -> Result<App, RouteError>` y
@@ -102,6 +102,12 @@ vuelve a añadir, tampoco si `src/lib.rs` ya llama a `health_endpoints(`. El
 cerrada**) hasta que escribas ahí la llamada más barata del servicio y añadas el crate
 que necesite. Sus tests comprueban los límites de la configuración, la
 ocultación del secreto y el registro del health check.
+
+El timeout del adapter es de 5 s como máximo (`--timeout-ms` de 1 a 5000, y
+`MAX_TIMEOUT` en el módulo generado): `HealthConfig::default()` da al
+endpoint de readiness un `total_timeout` de 5 s, que limita cada check, así
+que un timeout mayor nunca tendría efecto. Para permitir más, sube a la vez
+el `total_timeout` de esa línea `health_endpoints` y `MAX_TIMEOUT`.
 
 Cada módulo generado documenta qué cambiar y qué mantener coherente. El
 código generado no tiene ningún `TODO` que rompa la compilación.
@@ -226,8 +232,10 @@ Se imprime el mismo objeto en una simulación, una escritura y un rechazo.
   líneas de contexto (desde `/dev/null` para archivos nuevos) y `content` el
   archivo nuevo completo.
 - Un plan rechazado tiene `diagnostics` (todos los problemas encontrados a
-  la vez, cada uno con `code`, `message`, `hint` y `file`), `files` y
-  `next_steps` vacíos, y `command` y `registers` a null. Corrige según
+  la vez, cada uno con `code`, `message`, `hint` y `file`), `features`,
+  `files` y `next_steps` vacíos, `command` y `registers` a null, y `written`
+  a false. Un `--write` que falla (`FOX-G0013`, `FOX-G0014`) se informa
+  igual, con `mode` `write`; el esquema exige esta forma. Corrige según
   `code` y `hint`, no analizando `message`.
 - El plan es determinista: el mismo proyecto y la misma petición dan los
   mismos bytes.
@@ -247,7 +255,7 @@ Se imprime el mismo objeto en una simulación, una escritura y un rechazo.
 | `FOX-G0009` | Falta un marcador de inserción o está repetido |
 | `FOX-G0010` | No se puede editar la dependencia `fox-framework` |
 | `FOX-G0011` | Una ruta sale del proyecto por un enlace simbólico |
-| `FOX-G0012` | El valor de una opción está fuera de rango o repetido |
+| `FOX-G0012` | El valor de una opción está fuera de rango o repetido (por ejemplo, `--timeout-ms` por encima de 5000) |
 | `FOX-G0013` | Un archivo planificado cambió antes de que `--write` lo escribiera |
 | `FOX-G0014` | La escritura falló; se restauraron los archivos ya escritos |
 

@@ -8,9 +8,11 @@
   (`--method`, `--path`; it answers JSON with `route` and the path
   parameters under `params`), a plugin following the plugin ADR (`--path`,
   `--depends-on`; enables the `plugins` feature) or an adapter following the
-  adapter contract (`--timeout-ms`; enables `health`, and its generated
-  `Client::ping` fails closed with `Error::NotImplemented` until written;
-  the first adapter also adds `let app =
+  adapter contract (`--timeout-ms`, 1 to 5000 because the mounted
+  `HealthConfig::default()` caps every check at its 5 s `total_timeout`;
+  enables `health`, and its generated `Client::ping` fails closed with
+  `Error::NotImplemented` until written; the first adapter also adds `let
+  app =
   app.health_endpoints(fox_framework::health::HealthConfig::default())?;` to
   `pub fn app`, once, mounting `GET /healthz` and `GET /readyz`, which
   answers 503 until every adapter's `ping` is written) is written to
@@ -28,11 +30,13 @@
   the new `// fox:gen:modules` and `// fox:gen:register` markers, which `fox
   new` now writes in `src/lib.rs`, at the one-line `fox-framework`
   dependency and at `[dev-dependencies]`. `fox new` also adds the `http` and
-  `http-body-util` dev-dependencies the generated tests use. Refusals have
-  codes in the new `FOX-G` family (`diagnostics::Source::Generator`,
-  `FOX-G0001` to `FOX-G0014`), with hints, and exit 1. `fox mcp` gains the
-  read-only `fox_gen_plan` tool, which returns the same plan and never
-  writes. Guide: `docs/en/generators.md`.
+  `http-body-util` dev-dependencies the generated tests use. Refusals,
+  including a `--write` that fails (FOX-G0013, FOX-G0014), carry only their
+  diagnostics, as the schema requires, and have codes in the new `FOX-G`
+  family (`diagnostics::Source::Generator`, `FOX-G0001` to `FOX-G0014`),
+  with hints, and exit 1. `fox mcp` gains the read-only `fox_gen_plan` tool,
+  which returns the same plan and never writes. Guide:
+  `docs/en/generators.md`.
 - Docs: ADR for interactive islands hydrated with WASM, accepted by the owner
   ([#166](https://github.com/lnavarrocarter/fox-framework/issues/166), H14),
   `docs/{en,es}/islands.md`: island modules with typed `State::` fields, a

@@ -701,7 +701,7 @@ fn tools() -> Vec<Tool> {
                         "minimum": 1,
                         "maximum": generate::MAX_TIMEOUT_MS,
                         "default": generate::DEFAULT_TIMEOUT_MS,
-                        "description": "adapter only: the default call and health check deadline."
+                        "description": "adapter only: the default call and health check deadline, at most 5000 because the mounted health endpoints' total timeout (HealthConfig::default(), 5 s) caps every check."
                     },
                     "force": {"type": "boolean", "default": false, "description": "Plan replacing a generated module that already exists (action overwrite) instead of refusing with FOX-G0003."},
                     "project": {

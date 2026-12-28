@@ -428,6 +428,38 @@ fn a_dry_run_prints_the_diff_and_writes_nothing() {
     assert_eq!(snapshot(&project), before);
 }
 
+/// A --write that fails is reported as a refused plan in write mode: only
+/// the diagnostic, no command, registrations, files or next steps.
+#[cfg(unix)]
+#[test]
+fn a_failed_write_is_a_refused_plan_in_json() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new();
+    let project = new_project(&temp, "locked-app");
+    let locked = project.join("src/routes");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(locked.join("probe"), "").is_ok() {
+        // Running as root: permissions do not stop the write.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let before = snapshot(&project);
+    let (code, plan) = gen_plan(&project, &["route", "users", "--write"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(code, 1, "{plan:#}");
+    assert_eq!(codes(&plan), ["FOX-G0014"]);
+    assert_eq!(plan["mode"], "write");
+    assert_eq!(plan["written"], false);
+    for field in ["command", "registers"] {
+        assert!(plan[field].is_null(), "{field}: {plan:#}");
+    }
+    for field in ["features", "files", "next_steps"] {
+        assert_eq!(plan[field], serde_json::json!([]), "{field}: {plan:#}");
+    }
+    assert_eq!(snapshot(&project), before);
+}
+
 #[test]
 fn an_existing_file_is_refused_without_force_and_nothing_is_written() {
     let temp = Temp::new();
@@ -477,6 +509,10 @@ fn refusals_have_generator_codes_and_write_nothing() {
             &["FOX-G0005"],
         ),
         (&["adapter", "billing", "--timeout-ms", "0"], &["FOX-G0012"]),
+        (
+            &["adapter", "billing", "--timeout-ms", "5001"],
+            &["FOX-G0012"],
+        ),
     ] {
         let (code, plan) = gen_plan(&project, args);
         assert_eq!(code, 1, "{args:?}: {plan:#}");
@@ -486,6 +522,15 @@ fn refusals_have_generator_codes_and_write_nothing() {
         }
     }
     assert_eq!(snapshot(&project), before);
+    // The health endpoints' total timeout caps an adapter's timeout.
+    let (_, plan) = gen_plan(&project, &["adapter", "billing", "--timeout-ms", "5001"]);
+    let message = plan["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("between 1 and 5000") && message.contains("total_timeout of 5 s"),
+        "{message}"
+    );
+    let (code, plan) = gen_plan(&project, &["adapter", "billing", "--timeout-ms", "5000"]);
+    assert_eq!(code, 0, "{plan:#}");
 
     // A project from before the markers, or edited: the exact line to add.
     let library = project.join("src/lib.rs");

@@ -4,7 +4,7 @@
 //! Generation is a pure plan first: [`plan`] reads the project and returns
 //! every file it would create or change, with its new content and a unified
 //! diff, or the diagnostics (`FOX-G` codes) that refuse it. Nothing is
-//! written unless the caller then calls [`write`] (`--write`), which stages
+//! written unless the caller then calls [`apply`] (`--write`), which stages
 //! every file beside its target and renames them into place, restoring the
 //! originals if a step fails.
 //!
@@ -28,7 +28,7 @@ use std::{
 pub(crate) const USAGE: &str = "Usage:
   fox gen route <name> [--method <METHOD>] [--path <path>] [common options]
   fox gen plugin <name> [--path <path>] [--depends-on <plugin>]... [common options]
-  fox gen adapter <name> [--timeout-ms <1-60000>] [common options]
+  fox gen adapter <name> [--timeout-ms <1-5000>] [common options]
 
 Common options:
   --project <dir>  The project made by `fox new` (default: the current directory).
@@ -44,7 +44,8 @@ route:   --method GET|POST|PUT|PATCH|DELETE (default GET); --path (default
          /<name with - for _>), segments of A-Z a-z 0-9 . _ ~ - or :param.
 plugin:  --path for the plugin's route (default /<name with - for _>);
          --depends-on names a plugin made by `fox gen plugin`, repeatable.
-adapter: --timeout-ms sets the default call and health check deadline (2000).
+adapter: --timeout-ms sets the default call and health check deadline (2000),
+         at most 5000: the mounted health endpoints' total timeout caps it.
 
 Exit status: 0 planned (or written with --write), 1 refused (diagnostics with
 FOX-G codes), 2 usage error. See docs/en/generators.md.
@@ -66,7 +67,10 @@ const MAX_PARAM_BYTES: usize = 32;
 /// The most `--depends-on` plugins.
 pub(crate) const MAX_DEPENDENCIES: usize = 16;
 pub(crate) const DEFAULT_TIMEOUT_MS: u64 = 2000;
-pub(crate) const MAX_TIMEOUT_MS: u64 = 60_000;
+/// The longest adapter timeout: the 5 s `total_timeout` of the
+/// `HealthConfig::default()` that `fox gen adapter` mounts caps every
+/// health check, so a longer one would never take effect.
+pub(crate) const MAX_TIMEOUT_MS: u64 = 5_000;
 /// Methods `fox gen route` accepts.
 pub(crate) const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 /// Source files the route scan reads at most, and their largest size.
@@ -386,19 +390,27 @@ pub(crate) fn main(args: impl Iterator<Item = OsString>) -> ExitCode {
     };
     let mut plan = plan(&root, &parsed.request);
     if parsed.write && !plan.is_refused() {
-        match write(&root, &plan) {
-            Ok(()) => {
-                plan.mode = Mode::Write;
-                plan.written = true;
-            }
-            Err(diagnostic) => {
-                plan.mode = Mode::Write;
-                plan.files.clear();
-                plan.diagnostics.push(*diagnostic);
-            }
-        }
+        plan = apply(&root, &parsed.request, plan, FileSystem::REAL);
     }
     finish(&plan, parsed.json)
+}
+
+/// Write `plan` (`--write`): the plan marked written, or, when writing
+/// fails (`FOX-G0013`, `FOX-G0014`), a refused plan in write mode whose
+/// only content is the diagnostic, as a refusal always is.
+fn apply(root: &Path, request: &Request, mut plan: Plan, file_system: FileSystem) -> Plan {
+    match write_with(root, &plan, file_system) {
+        Ok(()) => {
+            plan.mode = Mode::Write;
+            plan.written = true;
+            plan
+        }
+        Err(diagnostic) => {
+            let mut refused = Plan::refused(request, vec![*diagnostic]);
+            refused.mode = Mode::Write;
+            refused
+        }
+    }
 }
 
 fn finish(plan: &Plan, json: bool) -> ExitCode {
@@ -744,7 +756,9 @@ fn resolve(request: &Request) -> Result<Resolved, Vec<Diagnostic>> {
     if !(1..=MAX_TIMEOUT_MS).contains(&timeout_ms) {
         diagnostics.push(Diagnostic::new(
             "FOX-G0012",
-            format!("--timeout-ms must be between 1 and {MAX_TIMEOUT_MS}, got {timeout_ms}"),
+            format!(
+                "--timeout-ms must be between 1 and {MAX_TIMEOUT_MS}, got {timeout_ms}: the health endpoints fox gen mounts use HealthConfig::default(), whose total_timeout of 5 s caps every health check"
+            ),
         ));
     }
     if request.depends_on.len() > MAX_DEPENDENCIES {
@@ -1907,15 +1921,7 @@ fn string_literal(text: &str) -> Option<String> {
 
 // ----- Writing -----
 
-/// Apply a plan: stage every file in a temporary file beside its target,
-/// check that nothing changed since planning, then rename the staged files
-/// into place. If any step fails, the files already replaced are restored
-/// and the staged ones removed, so the project is as it was.
-pub(crate) fn write(root: &Path, plan: &Plan) -> Result<(), Refusal> {
-    write_with(root, plan, FileSystem::REAL)
-}
-
-/// The file operations [`write`] may fail at, replaceable in tests.
+/// The file operations [`apply`] may fail at, replaceable in tests.
 #[derive(Clone, Copy)]
 struct FileSystem {
     /// Link a staged file as a new target; must fail if the target exists.
@@ -1931,6 +1937,10 @@ impl FileSystem {
     };
 }
 
+/// Apply a plan: check that nothing changed since planning, stage every
+/// file in a temporary file beside its target, then move the staged files
+/// into place. If any step fails, the files already replaced are restored
+/// and the staged ones removed, so the project is as it was.
 fn write_with(root: &Path, plan: &Plan, file_system: FileSystem) -> Result<(), Refusal> {
     let failed = |message: String| -> Refusal { Box::new(Diagnostic::new("FOX-G0014", message)) };
     // Check the project still matches the plan, and resolve every target
@@ -2655,8 +2665,10 @@ use std::time::Duration;
 pub const HEALTH_CHECK: &str = "{name}";
 /// The default [`Config::timeout`].
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_millis({timeout_ms});
-/// The longest [`Config::timeout`] accepted.
-pub const MAX_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest [`Config::timeout`] accepted: the `total_timeout` of the
+/// `HealthConfig::default()` mounted in `src/lib.rs`, which caps every
+/// health check. Raise both together.
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(5);
 /// The longest [`Config::endpoint`] accepted, in bytes.
 pub const MAX_ENDPOINT_BYTES: usize = 2048;
 
@@ -2668,7 +2680,7 @@ pub struct Config {{
     pub endpoint: String,
     /// Credential for the service, if it needs one. Redacted from `Debug`.
     pub api_key: Option<String>,
-    /// Deadline of each call and of the health check; 1 ms to 60 s.
+    /// Deadline of each call and of the health check; 1 ms to 5 s.
     pub timeout: Duration,
 }}
 
@@ -2691,7 +2703,7 @@ impl Config {{
             ));
         }}
         if self.timeout < Duration::from_millis(1) || self.timeout > MAX_TIMEOUT {{
-            return Err(Error::Config("timeout must be between 1 ms and 60 s"));
+            return Err(Error::Config("timeout must be between 1 ms and 5 s"));
         }}
         if self.api_key.as_deref().is_some_and(str::is_empty) {{
             return Err(Error::Config(
@@ -2853,6 +2865,10 @@ mod tests {{
             Config::new("ftp://example.com"),
             Config {{
                 timeout: Duration::ZERO,
+                ..Config::default()
+            }},
+            Config {{
+                timeout: super::MAX_TIMEOUT + Duration::from_millis(1),
                 ..Config::default()
             }},
             Config {{
@@ -3670,6 +3686,97 @@ mod tests {
         assert!(error.message.contains("were restored"), "{}", error.message);
         assert_eq!(contents(&root), before);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn write(root: &Path, plan: &Plan) -> Result<(), Refusal> {
+        write_with(root, plan, FileSystem::REAL)
+    }
+
+    /// The JSON of a plan, checked against the published schema.
+    fn checked_json(plan: &Plan) -> serde_json::Value {
+        let value = serde_json::to_value(plan).unwrap();
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/contracts/gen-plan-v1.schema.json"
+        ))
+        .unwrap();
+        let validator = jsonschema::validator_for(&schema).unwrap();
+        let errors: Vec<String> = validator
+            .iter_errors(&value)
+            .map(|error| error.to_string())
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}\n{value:#}");
+        value
+    }
+
+    #[test]
+    fn a_failed_write_is_a_refused_plan() {
+        let request = Request::new(Kind::Adapter, "billing");
+        // FOX-G0013: a file changed between planning and writing.
+        let root = project("failed-changed");
+        let planned = plan(&root, &request);
+        assert!(checked_json(&planned)["command"].is_string());
+        fs::write(root.join("src/lib.rs"), "// edited meanwhile\n").unwrap();
+        let changed = apply(&root, &request, planned, FileSystem::REAL);
+        // FOX-G0014: writing failed after staging.
+        let other = project("failed-io");
+        let stuck = FileSystem {
+            remove_staged: |_| Err(io::ErrorKind::PermissionDenied.into()),
+            ..FileSystem::REAL
+        };
+        let failed = apply(&other, &request, plan(&other, &request), stuck);
+        let mut diagnostics = serde_json::Value::Null;
+        for (result, code) in [(changed, "FOX-G0013"), (failed, "FOX-G0014")] {
+            let value = checked_json(&result);
+            diagnostics = value["diagnostics"].clone();
+            assert_eq!(value["diagnostics"][0]["code"], code);
+            assert_eq!(value["diagnostics"].as_array().unwrap().len(), 1);
+            assert_eq!(value["mode"], "write");
+            assert_eq!(value["written"], false);
+            assert!(value["command"].is_null() && value["registers"].is_null());
+            for field in ["features", "files", "next_steps"] {
+                assert_eq!(value[field], serde_json::json!([]), "{field}");
+            }
+            assert!(result.to_human().contains(&format!("error[{code}]")));
+        }
+        // The schema rejects the old shape: diagnostics with a command.
+        let mut mixed =
+            serde_json::to_value(plan(&other, &Request::new(Kind::Route, "x"))).unwrap();
+        mixed["diagnostics"] = diagnostics;
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../docs/contracts/gen-plan-v1.schema.json"
+        ))
+        .unwrap();
+        assert!(!jsonschema::validator_for(&schema).unwrap().is_valid(&mixed));
+        // A successful write.
+        let fresh = project("written");
+        let written = apply(&fresh, &request, plan(&fresh, &request), FileSystem::REAL);
+        let value = checked_json(&written);
+        assert_eq!(value["written"], true);
+        assert!(value["command"].is_string());
+        for root in [root, other, fresh] {
+            fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[test]
+    fn adapter_timeouts_stay_within_the_health_total_timeout() {
+        let mut request = Request::new(Kind::Adapter, "billing");
+        request.timeout_ms = Some(MAX_TIMEOUT_MS);
+        assert!(resolve(&request).is_ok());
+        request.timeout_ms = Some(MAX_TIMEOUT_MS + 1);
+        let errors = resolve(&request).err().unwrap();
+        assert_eq!(errors[0].code, "FOX-G0012");
+        assert!(errors[0].message.contains("total_timeout of 5 s"));
+        // The default HealthConfig caps checks at the same 5 s.
+        assert_eq!(
+            fox_framework::health::HealthConfig::default().total_timeout,
+            std::time::Duration::from_millis(MAX_TIMEOUT_MS)
+        );
+        let module = adapter_module(
+            "billing",
+            &resolve(&Request::new(Kind::Adapter, "billing")).unwrap(),
+        );
+        assert!(module.contains("pub const MAX_TIMEOUT: Duration = Duration::from_secs(5);"));
     }
 
     /// A minimal project made like `fox new`'s, in a fresh directory.
