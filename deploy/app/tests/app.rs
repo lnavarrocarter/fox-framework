@@ -28,6 +28,7 @@ fn the_description_lists_every_plugin_without_secrets() {
     let otel = fox_otel::FoxOtel::builder("fox-app")
         .endpoint("http://127.0.0.1:4318")
         .header("authorization", SECRET)
+        .timeout(fox_deploy_example::FLUSH_TIMEOUT)
         .build()
         .unwrap();
     let settings = Settings {
@@ -50,6 +51,8 @@ fn the_description_lists_every_plugin_without_secrets() {
         .map(|plugin| plugin["name"].as_str().unwrap())
         .collect();
     assert_eq!(names, ["otel", "sql", "redis", "events"]);
+    // The final flush's own budget, counted in the deploy stop periods.
+    assert_eq!(plugins["plugins"][0]["shutdown_floor_ms"], 5000);
     let checks: Vec<_> = plugins["plugins"]
         .as_array()
         .unwrap()

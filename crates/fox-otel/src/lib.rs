@@ -213,6 +213,8 @@ impl Builder {
             .with_attributes(std::mem::take(&mut self.attributes))
             .build();
 
+        // Some when an OTLP exporter (bounded by `timeout`) is built.
+        let mut export_timeout = None;
         let mut traces = SdkTracerProvider::builder().with_resource(resource.clone());
         traces = match self.traces.take() {
             Some(hook) => hook(traces),
@@ -225,6 +227,7 @@ impl Builder {
                     .with_headers(self.headers.clone())
                     .build()
                     .map_err(|error| invalid(format!("OTLP span exporter: {error}")))?;
+                export_timeout = Some(self.timeout);
                 traces.with_batch_exporter(exporter)
             }
         };
@@ -243,6 +246,7 @@ impl Builder {
                         .with_headers(self.headers.clone())
                         .build()
                         .map_err(|error| invalid(format!("OTLP metric exporter: {error}")))?;
+                    export_timeout = Some(self.timeout);
                     metrics.with_reader(
                         PeriodicReader::builder(exporter)
                             .with_interval(self.metric_interval)
@@ -279,6 +283,7 @@ impl Builder {
                     .with_headers(self.headers.clone())
                     .build()
                     .map_err(|error| invalid(format!("OTLP log exporter: {error}")))?;
+                export_timeout = Some(self.timeout);
                 Some(
                     opentelemetry_sdk::logs::SdkLoggerProvider::builder()
                         .with_resource(resource)
@@ -303,6 +308,7 @@ impl Builder {
                 .build(),
         });
         Ok(FoxOtel {
+            export_timeout,
             tracer: tracer_provider.tracer(SCOPE),
             tracer_provider,
             meter_provider,
@@ -322,6 +328,8 @@ struct Instruments {
 
 /// Installed OpenTelemetry pipelines for one Fox application.
 pub struct FoxOtel {
+    /// The OTLP exporters' per-export timeout, when any is built.
+    pub(crate) export_timeout: Option<Duration>,
     tracer: SdkTracer,
     tracer_provider: SdkTracerProvider,
     meter_provider: SdkMeterProvider,
@@ -420,6 +428,31 @@ impl FoxOtel {
                 .map_err(|error| invalid(format!("log flush: {error}")))?;
         }
         Ok(())
+    }
+
+    /// Like [`FoxOtel::shutdown`], within `timeout`: the signals shut down
+    /// side by side, the trace and log processors are given `timeout`, and
+    /// the OTLP exporters' own [`Builder::timeout`] bounds each export. A
+    /// custom exporter that ignores its timeout can still run longer.
+    pub fn shutdown_within(&self, timeout: Duration) -> Result<(), Error> {
+        std::thread::scope(|scope| {
+            let traces = scope.spawn(|| self.tracer_provider.shutdown_with_timeout(timeout));
+            let metrics = scope.spawn(|| self.meter_provider.shutdown_with_timeout(timeout));
+            #[cfg(feature = "logs")]
+            if let Some(logs) = &self.logger_provider {
+                logs.shutdown_with_timeout(timeout)
+                    .map_err(|error| invalid(format!("log shutdown: {error}")))?;
+            }
+            let joined = |handle: std::thread::ScopedJoinHandle<'_, _>, signal: &str| {
+                handle
+                    .join()
+                    .map_err(|_| invalid(format!("{signal} shutdown panicked")))
+            };
+            let traces = joined(traces, "trace")?;
+            let metrics = joined(metrics, "metric")?;
+            traces.map_err(|error| invalid(format!("trace shutdown: {error}")))?;
+            metrics.map_err(|error| invalid(format!("metric shutdown: {error}")))
+        })
     }
 
     /// Flush and stop every exporter. Call it after the server has drained.

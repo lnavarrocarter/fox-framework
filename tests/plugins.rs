@@ -39,7 +39,7 @@ struct Probe {
     hang_first_shutdown: AtomicBool,
     /// Return this error from shutdown.
     fail_shutdown: Option<&'static str>,
-    /// Sleep this long in shutdown, and ask for it as the floor.
+    /// Ask for this floor, and sleep half of it in shutdown.
     shutdown_floor: Duration,
 }
 
@@ -127,7 +127,7 @@ impl Plugin for Probe {
             if self.hang_on_shutdown || self.hang_first_shutdown.swap(false, Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }
-            tokio::time::sleep(self.shutdown_floor).await;
+            tokio::time::sleep(self.shutdown_floor / 2).await;
             match self.fail_shutdown {
                 Some(error) => Err(PluginError::new(error)),
                 None => Ok(()),
@@ -533,6 +533,68 @@ async fn a_shutdown_error_is_returned_after_the_others_stop() {
     let snapshot = dispatcher.plugins();
     assert_eq!(snapshot.plugins[0].state, PluginState::Stopped);
     assert_eq!(snapshot.plugins[1].state, PluginState::Failed);
+
+    // Every later call reports the same cause.
+    for _ in 0..2 {
+        let again = dispatcher.shutdown().await.unwrap_err();
+        let source = std::error::Error::source(&again).expect("the cause is kept");
+        assert!(source.to_string().contains("export failed"), "{source}");
+    }
+}
+
+#[tokio::test]
+async fn concurrent_shutdowns_all_see_the_shutdown_error() {
+    let log = log();
+    let mut broken = probe("broken", &log);
+    broken.fail_shutdown = Some("export failed");
+    broken.shutdown_floor = Duration::from_millis(200);
+    let dispatcher = app().plugin(broken).unwrap().into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let (first, second) = tokio::join!(dispatcher.shutdown(), dispatcher.shutdown());
+    for error in [first.unwrap_err(), second.unwrap_err()] {
+        let source = std::error::Error::source(&error).expect("the cause is shared");
+        assert!(source.to_string().contains("export failed"), "{source}");
+    }
+}
+
+#[tokio::test]
+async fn a_shutdown_waiting_on_another_allows_for_its_floors() {
+    let log = log();
+    let mut flusher = probe("flusher", &log);
+    flusher.shutdown_floor = Duration::from_secs(2);
+    let dispatcher = app().plugin(flusher).unwrap().into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let first = tokio::spawn({
+        let dispatcher = dispatcher.clone();
+        async move { dispatcher.shutdown().await }
+    });
+    until_state(&dispatcher, "flusher", PluginState::Stopping).await;
+    // Nothing of this call's own deadline is left, but the flush in progress
+    // is within its floor: wait for it instead of reporting it incomplete.
+    let begun = std::time::Instant::now();
+    dispatcher.shutdown_until(begun).await.unwrap();
+    assert!(
+        begun.elapsed() >= Duration::from_millis(500),
+        "{:?}",
+        begun.elapsed()
+    );
+    first.await.unwrap().unwrap();
+    assert_eq!(dispatcher.plugins().plugins[0].state, PluginState::Stopped);
+}
+
+#[test]
+fn the_snapshot_reports_a_shutdown_floor() {
+    let log = log();
+    let mut flusher = probe("flusher", &log);
+    flusher.shutdown_floor = Duration::from_millis(1500);
+    let app = app()
+        .plugin(flusher)
+        .unwrap()
+        .plugin(probe("plain", &log))
+        .unwrap();
+    let json = serde_json::to_value(app.plugins()).unwrap();
+    assert_eq!(json["plugins"][0]["shutdown_floor_ms"], 1500);
+    assert!(json["plugins"][1].get("shutdown_floor_ms").is_none());
 }
 
 #[tokio::test]
@@ -565,7 +627,7 @@ async fn the_shutdown_floor_holds_past_the_shared_deadline() {
     let begun = std::time::Instant::now();
     // The shared deadline has already passed: only the floor is left.
     dispatcher.shutdown_until(begun).await.unwrap();
-    assert!(begun.elapsed() >= Duration::from_millis(200));
+    assert!(begun.elapsed() >= Duration::from_millis(100));
     assert_eq!(dispatcher.plugins().plugins[0].state, PluginState::Stopped);
 }
 

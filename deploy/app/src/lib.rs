@@ -45,6 +45,10 @@ pub type BoxError = Box<dyn Error + Send + Sync>;
 /// Name of the service in responses.
 pub const SERVICE: &str = "fox-app";
 
+/// The telemetry plugin's final flush budget, and the exporters' export
+/// timeout, which must fit in it.
+pub const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Prefix of every Redis key and channel the app uses.
 pub const REDIS_PREFIX: &str = "fox-app:";
 
@@ -92,8 +96,13 @@ pub fn app(config: ServerConfig, settings: Settings) -> Result<App, BoxError> {
         .middleware(middleware::security_headers);
 
     // First, so it stops last and exports what the others log on shutdown.
+    // Its final flush gets 5 s of its own after the drain (the deploy
+    // templates' stop periods count it); `main` builds the exporters with a
+    // 5 s export timeout to fit.
     if let Some(otel) = settings.otel {
-        app = app.plugin(OtelPlugin::new(otel, OtelPluginConfig::default())?)?;
+        let mut config = OtelPluginConfig::default();
+        config.flush_timeout = FLUSH_TIMEOUT;
+        app = app.plugin(OtelPlugin::new(otel, config)?)?;
     }
     if let Some(url) = settings.database_url {
         let mut sql = SqlConfig::new(url);

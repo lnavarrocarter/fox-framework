@@ -27,10 +27,18 @@
   `InvalidShutdownFloor`): the least time a plugin's shutdown gets, even past
   the shared deadline, so shutdown can exceed `shutdown_timeout` by at most
   the sum of the floors. `OtelPlugin` uses it for its final flush
-  (`OtelPluginConfig::flush_timeout`, default 5 s, 100 ms to 60 s) and returns
-  a failed or unfinished flush as an error, so `deploy/app` exits non-zero
-  again when telemetry is lost. The `sql` and `events` plugins also report a
-  pool or bus that did not close in time.
+  (`OtelPluginConfig::flush_timeout`, default 10 s, 100 ms to 60 s, never
+  under the OTLP export timeout) through the new `FoxOtel::shutdown_within`,
+  which bounds the work itself, and returns a failed or unfinished flush as an
+  error, so `deploy/app` exits non-zero again when telemetry is lost
+  (`deploy/app` uses a 5 s flush and export timeout, and ends its runtime with
+  `Runtime::shutdown_timeout`). A shutdown waiting on one in progress allows
+  for the floors still to run, and every caller gets the same error cause.
+  The `sql` and `events` plugins also report a pool, bus or worker that did
+  not stop cleanly (a panicking worker included). `PluginInfo` gains
+  `shutdown_floor_ms` (omitted when zero). `fox-lambda` refuses plugins whose
+  floors add up to more than `LambdaConfig::shutdown_timeout`
+  (`LambdaError::ShutdownFloor`).
 - New `plugins::Started<T>` and `PluginErrorKind::NotStarted`: a service a
   plugin provides empty in `register` and sets once in `start`, read by
   handlers with `request.service::<Started<T>>()?.get()?`.

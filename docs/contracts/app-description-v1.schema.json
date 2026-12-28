@@ -59,6 +59,7 @@
               "depends_on": {"type": "array", "items": {"type": "string"}},
               "state": {"enum": ["registered", "starting", "running", "stopping", "stopped", "failed"]},
               "start_timeout_ms": {"type": "integer", "minimum": 0},
+              "shutdown_floor_ms": {"type": "integer", "minimum": 0},
               "registered": {
                 "type": "object",
                 "required": ["routes", "middleware", "health_checks", "services", "telemetry"],

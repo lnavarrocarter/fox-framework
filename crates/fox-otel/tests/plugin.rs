@@ -226,3 +226,21 @@ fn a_flush_timeout_is_checked_up_front() {
         assert!(OtelPlugin::new(otel, config).is_err(), "{flush_timeout:?}");
     }
 }
+
+#[test]
+fn an_export_timeout_longer_than_the_flush_is_refused() {
+    let otel = |timeout| {
+        FoxOtel::builder("fox-otel-plugin-test")
+            .endpoint("http://127.0.0.1:4318")
+            .timeout(timeout)
+            .build()
+            .unwrap()
+    };
+    // The defaults agree: a 10 s export within a 10 s flush.
+    assert!(OtelPlugin::new(otel(Duration::from_secs(10)), OtelPluginConfig::default()).is_ok());
+    let mut config = OtelPluginConfig::default();
+    config.flush_timeout = Duration::from_secs(5);
+    let error = OtelPlugin::new(otel(Duration::from_secs(10)), config.clone()).unwrap_err();
+    assert!(error.to_string().contains("flush_timeout"), "{error}");
+    assert!(OtelPlugin::new(otel(Duration::from_secs(5)), config).is_ok());
+}

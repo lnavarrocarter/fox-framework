@@ -149,7 +149,8 @@ pub struct EventsPlugin {
     outbox: bool,
     consumers: usize,
     stop: watch::Sender<bool>,
-    running: Mutex<Vec<JoinHandle<()>>>,
+    /// Each worker's task; `false` when the worker panicked.
+    running: Mutex<Vec<JoinHandle<bool>>>,
 }
 
 impl fmt::Debug for EventsPlugin {
@@ -237,10 +238,21 @@ impl EventsPlugin {
             .collect();
         for mut task in running {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
-            if tokio::time::timeout(left, &mut task).await.is_err() {
-                task.abort();
-                tracing::warn!(target: TARGET, "an event worker did not stop before the deadline");
-                problem.get_or_insert("an event worker did not stop before the deadline");
+            match tokio::time::timeout(left, &mut task).await {
+                Ok(Ok(true)) => {}
+                // Logged when it panicked.
+                Ok(Ok(false)) => {
+                    problem.get_or_insert("an event worker panicked");
+                }
+                Ok(Err(_)) => {
+                    tracing::error!(target: TARGET, "an event worker task failed");
+                    problem.get_or_insert("an event worker task failed");
+                }
+                Err(_) => {
+                    task.abort();
+                    tracing::warn!(target: TARGET, "an event worker did not stop before the deadline");
+                    problem.get_or_insert("an event worker did not stop before the deadline");
+                }
             }
         }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -263,6 +275,21 @@ impl EventsPlugin {
         Box::pin(async move {
             let _ = stop.wait_for(|stopped| *stopped).await;
         })
+    }
+}
+
+/// Run `work`, logging a panic as soon as it happens; `false` if it did.
+async fn supervised(work: BoxFuture<'static, ()>) -> bool {
+    use futures_util::FutureExt as _;
+    match std::panic::AssertUnwindSafe(work).catch_unwind().await {
+        Ok(()) => true,
+        Err(_) => {
+            tracing::error!(
+                target: TARGET,
+                "an event worker panicked; it stays stopped and shutdown reports it"
+            );
+            false
+        }
     }
 }
 
@@ -315,7 +342,10 @@ impl Plugin for EventsPlugin {
                         .running
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    running.extend(work.into_iter().map(|work| ctx.runtime().spawn(work)));
+                    running.extend(
+                        work.into_iter()
+                            .map(|work| ctx.runtime().spawn(supervised(work))),
+                    );
                     Ok(())
                 }
                 Err(error) => {
@@ -539,6 +569,45 @@ mod tests {
             Arc::new(MemoryDeadLetters::new(8)),
         )
         .unwrap()
+    }
+
+    /// A relay whose work panics once it runs.
+    struct Panicking;
+
+    impl Worker for Panicking {
+        fn prepare<'a>(
+            &'a self,
+            _ctx: &'a StartContext,
+            _bus: &'a EventBus,
+            _stop: BoxFuture<'static, ()>,
+        ) -> BoxFuture<'a, Result<BoxFuture<'static, ()>, PluginError>> {
+            Box::pin(async {
+                let work: BoxFuture<'static, ()> = Box::pin(async {
+                    panic!("relay panicked");
+                });
+                Ok(work)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_worker_fails_the_shutdown() {
+        let mut events = plugin();
+        events.workers.push(Box::new(Panicking));
+        let dispatcher = FoxFactory::create(ServerConfig::default())
+            .unwrap()
+            .plugin(events)
+            .unwrap()
+            .into_dispatcher();
+        dispatcher.start().await.unwrap();
+        tokio::task::yield_now().await;
+        let error = dispatcher.shutdown().await.unwrap_err();
+        let source = std::error::Error::source(&error).expect("the worker's error");
+        assert!(
+            source.to_string().contains("an event worker panicked"),
+            "{source}"
+        );
+        assert_eq!(dispatcher.plugins().plugins[0].state, PluginState::Failed);
     }
 
     #[test]

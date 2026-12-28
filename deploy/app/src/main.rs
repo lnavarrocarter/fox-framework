@@ -119,7 +119,11 @@ fn serve() -> Result<(), BoxError> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(run())
+    let result = runtime.block_on(run());
+    // A blocking task still running (an exporter that ignores its timeout)
+    // must not hold the process until SIGKILL.
+    runtime.shutdown_timeout(Duration::from_secs(1));
+    result
 }
 
 /// Read the environment, build the app with its plugins and serve until
@@ -132,6 +136,7 @@ async fn run() -> Result<(), BoxError> {
         Some(endpoint) => Some(
             fox_otel::FoxOtel::builder(service.clone())
                 .endpoint(endpoint)
+                .timeout(fox_deploy_example::FLUSH_TIMEOUT)
                 .build()?,
         ),
         None => None,

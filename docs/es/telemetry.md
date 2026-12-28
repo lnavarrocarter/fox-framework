@@ -110,10 +110,9 @@ let app = FoxFactory::create(config)?
 ```
 
 Instala el hook de petición (el `App::telemetry` de la propia app sigue
-ganando), proporciona el `FoxOtel` como servicio, sirve texto de Prometheus en
-`OtelPluginConfig::prometheus_path` (feature `prometheus`; necesita
-`prometheus(true)` en el builder) y al apagar ejecuta `FoxOtel::shutdown` en el
-pool bloqueante. El flush tiene al menos `flush_timeout` (5 s por defecto, de
-100 ms a 60 s) aunque el drenaje haya agotado `shutdown_timeout`, así el
-apagado puede durar eso más; un flush fallido hace fallar `serve_until`. Instala antes `FoxOtel::layer`:
+ganando), proporciona el `FoxOtel`, sirve texto de Prometheus en
+`prometheus_path` (necesita `prometheus(true)`) y al apagar vacía en el pool
+bloqueante dentro de al menos `flush_timeout` (10 s, no menor que el `timeout`
+de exportación) aunque se haya agotado `shutdown_timeout`; un flush fallido
+hace fallar `serve_until`. Instala antes `FoxOtel::layer`:
 Fox no tiene un subscriber global.

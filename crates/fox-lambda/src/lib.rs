@@ -197,6 +197,18 @@ pub enum LambdaError {
     /// A plugin failed to start (or to shut down). [`FoxLambda::run`]
     /// returns it before polling for events, so the init phase fails.
     Plugin(PluginError),
+    /// The plugins' [`Plugin::shutdown_floor`](fox_framework::plugins::Plugin::shutdown_floor)s
+    /// add up to more than [`LambdaConfig::shutdown_timeout`]: shutdown (and
+    /// a rollback during init) would overrun Lambda's window.
+    /// [`FoxLambda::new`] refuses the app.
+    ShutdownFloor {
+        /// The plugin whose floor crossed the limit.
+        plugin: String,
+        /// The sum of the floors up to and including that plugin's.
+        floors: Duration,
+        /// [`LambdaConfig::shutdown_timeout`].
+        shutdown_timeout: Duration,
+    },
 }
 
 impl fmt::Display for LambdaError {
@@ -208,6 +220,16 @@ impl fmt::Display for LambdaError {
             }
             Self::Runtime(message) => write!(f, "Lambda runtime error: {message}"),
             Self::Plugin(error) => write!(f, "plugin lifecycle failed: {error}"),
+            Self::ShutdownFloor {
+                plugin,
+                floors,
+                shutdown_timeout,
+            } => write!(
+                f,
+                "plugin `{plugin}` asks for a shutdown floor that brings the floors to {floors:?}, \
+                 over LambdaConfig::shutdown_timeout ({shutdown_timeout:?}); lower its floor \
+                 (for OtelPlugin, OtelPluginConfig::flush_timeout, with a shorter export timeout)"
+            ),
         }
     }
 }
@@ -224,7 +246,7 @@ impl std::error::Error for LambdaError {
 impl From<LambdaError> for lambda_runtime::Diagnostic {
     fn from(error: LambdaError) -> Self {
         let error_type = match error {
-            LambdaError::Config(_) => "Fox.Config",
+            LambdaError::Config(_) | LambdaError::ShutdownFloor { .. } => "Fox.Config",
             LambdaError::UnsupportedEvent => "Fox.UnsupportedEvent",
             LambdaError::Runtime(_) => "Fox.Runtime",
             LambdaError::Plugin(_) => "Fox.Plugin",
@@ -303,9 +325,22 @@ pub struct FoxLambda {
 }
 
 impl FoxLambda {
-    /// Validate `config` and build the dispatcher once.
+    /// Validate `config` and build the dispatcher once. Fails with
+    /// [`LambdaError::ShutdownFloor`] when the plugins' shutdown floors add
+    /// up to more than [`LambdaConfig::shutdown_timeout`].
     pub fn new(app: App, config: LambdaConfig) -> Result<Self, LambdaError> {
         config.validate()?;
+        let mut floors = Duration::ZERO;
+        for plugin in app.plugins().plugins {
+            floors += Duration::from_millis(plugin.shutdown_floor_ms);
+            if floors > config.shutdown_timeout {
+                return Err(LambdaError::ShutdownFloor {
+                    plugin: plugin.name,
+                    floors,
+                    shutdown_timeout: config.shutdown_timeout,
+                });
+            }
+        }
         Ok(Self {
             dispatcher: app.into_dispatcher(),
             config,

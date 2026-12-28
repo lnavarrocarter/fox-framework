@@ -220,3 +220,44 @@ fn lambda_plugin_timeouts_are_validated() {
         assert!(matches!(config.validate(), Err(LambdaError::Config(_))));
     }
 }
+
+fn otel_plugin(flush_timeout: Option<Duration>) -> fox_otel::plugin::OtelPlugin {
+    use opentelemetry_sdk::{metrics::InMemoryMetricExporter, trace::InMemorySpanExporterBuilder};
+    let otel = fox_otel::FoxOtel::builder("fox-lambda-test")
+        .span_exporter(InMemorySpanExporterBuilder::new().build())
+        .metric_exporter(InMemoryMetricExporter::default())
+        .build()
+        .unwrap();
+    let mut config = fox_otel::plugin::OtelPluginConfig::default();
+    if let Some(flush_timeout) = flush_timeout {
+        config.flush_timeout = flush_timeout;
+    }
+    fox_otel::plugin::OtelPlugin::new(otel, config).unwrap()
+}
+
+#[test]
+fn a_shutdown_floor_beyond_the_lambda_window_is_refused() {
+    let app = FoxFactory::create(ServerConfig::default())
+        .unwrap()
+        .plugin(otel_plugin(None))
+        .unwrap();
+    let Err(error) = FoxLambda::new(app, LambdaConfig::default()) else {
+        panic!("the default 10 s flush floor was accepted");
+    };
+    assert!(
+        matches!(&error, LambdaError::ShutdownFloor { plugin, .. } if plugin == "otel"),
+        "{error}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("`otel`") && message.contains("flush_timeout"),
+        "{message}"
+    );
+
+    // Within the window, it is accepted.
+    let app = FoxFactory::create(ServerConfig::default())
+        .unwrap()
+        .plugin(otel_plugin(Some(Duration::from_millis(200))))
+        .unwrap();
+    assert!(FoxLambda::new(app, LambdaConfig::default()).is_ok());
+}

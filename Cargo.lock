@@ -1315,9 +1315,11 @@ version = "2.0.0-beta.1"
 dependencies = [
  "base64 0.23.1",
  "fox-framework",
+ "fox-otel",
  "http",
  "http-body-util",
  "lambda_runtime",
+ "opentelemetry_sdk",
  "percent-encoding",
  "serde_json",
  "tokio",
