@@ -65,9 +65,10 @@ línea en `pub fn app` y activa en `Cargo.toml` lo que necesita. Cada
 **Ruta.** `src/routes/<name>.rs` contiene `pub const METHOD`,
 `pub const PATH`, `pub fn register(app: App) -> Result<App, RouteError>` y
 `pub async fn handle(request: Request) -> Result<Response, HttpError>`, que
-responde JSON con el patrón de la ruta y cada parámetro de la ruta; las
-rutas `POST`, `PUT` y `PATCH` además leen un cuerpo JSON y lo devuelven en
-`received`. Sus tests ejecutan la ruta sola con `App::into_dispatcher()` (la
+responde JSON con el patrón de la ruta en `route` y los parámetros de la
+ruta dentro de `params` (así un parámetro llamado `route` no puede
+reemplazar una clave); las rutas `POST`, `PUT` y `PATCH` además leen un
+cuerpo JSON y lo devuelven en `received`. Sus tests ejecutan la ruta sola con `App::into_dispatcher()` (la
 cadena completa de la petición, sin socket) y comprueban que `app()` la
 registra.
 
@@ -112,7 +113,9 @@ cambia los existentes en estos lugares documentados:
 
 - `src/lib.rs`: una línea `pub mod routes;` (o `plugins`, `adapters`) justo
   encima del marcador `// fox:gen:modules`, en el orden de bytes en que
-  rustfmt ordena las declaraciones de módulos, y una línea
+  rustfmt ordena las declaraciones de módulos (`v10` antes que `v2`: la
+  ordenación por versión del estilo 2024 se aplica a las listas `use`, no a
+  las líneas `mod`), y una línea
   `let app = <module>::<name>::register(app)?;` justo encima de
   `// fox:gen:register`, con la sangría del marcador, para que los registros sigan el orden de generación (y, con el primer
   adapter, la línea `health_endpoints` de arriba). Una declaración con

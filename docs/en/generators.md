@@ -62,8 +62,10 @@ one line in `pub fn app`, and enables what it needs in `Cargo.toml`. Every
 **Route.** `src/routes/<name>.rs` holds `pub const METHOD`, `pub const PATH`,
 `pub fn register(app: App) -> Result<App, RouteError>` and
 `pub async fn handle(request: Request) -> Result<Response, HttpError>`, which
-answers JSON with the route pattern and each path parameter; `POST`, `PUT`
-and `PATCH` routes also parse a JSON body and echo it as `received`. Its
+answers JSON with the route pattern as `route` and the path parameters
+under `params` (so a parameter named `route` cannot replace a key);
+`POST`, `PUT` and `PATCH` routes also parse a JSON body and echo it as
+`received`. Its
 tests run the route alone through `App::into_dispatcher()` (the full request
 pipeline, without a socket) and check that `app()` registers it.
 
@@ -106,7 +108,8 @@ existing ones only at these documented places:
 
 - `src/lib.rs`: a `pub mod routes;` (or `plugins`, `adapters`) line just
   above the `// fox:gen:modules` marker, in the byte order rustfmt sorts
-  module declarations in, and one `let app = <module>::<name>::register(app)?;`
+  module declarations in (`v10` before `v2`: the 2024 style's version
+  sort applies to `use` lists, not to `mod` lines), and one `let app = <module>::<name>::register(app)?;`
   line just above `// fox:gen:register`, with the marker's indentation, so
   registrations stay in generation order (plus, for the first adapter, the
   `health_endpoints` line above). A declaration with any visibility

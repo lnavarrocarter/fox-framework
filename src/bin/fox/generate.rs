@@ -1430,20 +1430,23 @@ fn enable_features(manifest: &str, features: &[&str]) -> Result<String, Refusal>
                 "the fox-framework dependency has a nested table or a comment",
             ));
         }
-        match features_key(inner) {
-            Some(at) => {
-                let after = &inner[at + "features".len()..];
-                let open = after
-                    .trim_start()
-                    .strip_prefix('=')
-                    .map(str::trim_start)
-                    .and_then(|rest| rest.strip_prefix('['))
+        let entries = inline_entries(inner).ok_or_else(|| {
+            unsupported("the fox-framework inline table has a form fox gen does not edit (a dotted key, an escaped string or a nested value)")
+        })?;
+        let found: Vec<&InlineEntry> = entries
+            .iter()
+            .filter(|entry| entry.key == "features")
+            .collect();
+        match found.as_slice() {
+            [] => format!("{{ {}, features = [{wanted}] }}", inner.trim()),
+            [entry] => {
+                let value = &inner[entry.value.clone()];
+                let list = value
+                    .strip_prefix('[')
+                    .and_then(|rest| rest.strip_suffix(']'))
                     .ok_or_else(|| unsupported("its features are not a `[...]` list"))?;
-                let close = open
-                    .find(']')
-                    .ok_or_else(|| unsupported("its features list is not closed on the line"))?;
-                let mut list: Vec<String> = Vec::new();
-                for item in open[..close].split(',') {
+                let mut existing: Vec<String> = Vec::new();
+                for item in list.split(',') {
                     let item = item.trim();
                     if item.is_empty() {
                         continue;
@@ -1451,30 +1454,34 @@ fn enable_features(manifest: &str, features: &[&str]) -> Result<String, Refusal>
                     let feature = item
                         .strip_prefix('"')
                         .and_then(|rest| rest.strip_suffix('"'))
+                        .or_else(|| {
+                            item.strip_prefix('\'')
+                                .and_then(|rest| rest.strip_suffix('\''))
+                        })
+                        .filter(|feature| !feature.contains(['"', '\'', '\\']))
                         .ok_or_else(|| unsupported("its features are not plain strings"))?;
-                    list.push(feature.to_owned());
+                    existing.push(feature.to_owned());
                 }
                 let missing: Vec<&&str> = features
                     .iter()
-                    .filter(|feature| !list.iter().any(|existing| existing == **feature))
+                    .filter(|feature| !existing.iter().any(|known| known == **feature))
                     .collect();
                 if missing.is_empty() {
                     return Ok(manifest.to_owned());
                 }
-                list.extend(missing.into_iter().map(|feature| (*feature).to_owned()));
-                let rendered = list
+                existing.extend(missing.into_iter().map(|feature| (*feature).to_owned()));
+                let rendered = existing
                     .iter()
                     .map(|feature| format!("\"{feature}\""))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let list_start = inner.len() - open.len();
                 format!(
-                    "{{{}{rendered}{}}}",
-                    &inner[..list_start],
-                    &inner[list_start + close..]
+                    "{{{}[{rendered}]{}}}",
+                    &inner[..entry.value.start],
+                    &inner[entry.value.end..]
                 )
             }
-            None => format!("{{ {}, features = [{wanted}] }}", inner.trim()),
+            _ => return Err(unsupported("its features key is given more than once")),
         }
     } else {
         return Err(unsupported(
@@ -1495,17 +1502,87 @@ fn enable_features(manifest: &str, features: &[&str]) -> Result<String, Refusal>
     Ok(out)
 }
 
-/// Where the `features` key starts in the inside of an inline table, not
-/// counting keys that end in `features` such as `default-features`.
-fn features_key(inner: &str) -> Option<usize> {
-    inner
-        .match_indices("features")
-        .map(|(at, _)| at)
-        .find(|&at| {
-            let before = inner[..at].chars().next_back();
-            let boundary = before.is_none_or(|c| c == ',' || c.is_whitespace());
-            boundary && inner[at + "features".len()..].trim_start().starts_with('=')
-        })
+/// One `key = value` of a TOML inline table: the key without quotes and
+/// the byte range of the value inside the table.
+struct InlineEntry {
+    key: String,
+    value: std::ops::Range<usize>,
+}
+
+/// The entries of the inside of a one-line TOML inline table, or `None`
+/// for a form not edited safely here: dotted keys, escapes in strings,
+/// nested tables or arrays, or anything malformed.
+fn inline_entries(inner: &str) -> Option<Vec<InlineEntry>> {
+    let bytes = inner.as_bytes();
+    let skip = |mut at: usize| {
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        at
+    };
+    // The end of a quoted string starting at `at`, past its closing quote.
+    let quoted = |at: usize| -> Option<usize> {
+        let quote = bytes[at];
+        let close = inner[at + 1..].find(quote as char)? + at + 1;
+        (!inner[at + 1..close].contains('\\')).then_some(close + 1)
+    };
+    let mut entries = Vec::new();
+    let mut at = skip(0);
+    while at < bytes.len() {
+        let (key, after_key) = match bytes[at] {
+            b'"' | b'\'' => {
+                let end = quoted(at)?;
+                (inner[at + 1..end - 1].to_owned(), end)
+            }
+            _ => {
+                let end = inner[at..]
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                    .map_or(inner.len(), |offset| at + offset);
+                (inner[at..end].to_owned(), end)
+            }
+        };
+        if key.is_empty() {
+            return None;
+        }
+        at = skip(after_key);
+        if bytes.get(at) != Some(&b'=') {
+            // A dotted key or a missing `=`.
+            return None;
+        }
+        let start = skip(at + 1);
+        let end = match *bytes.get(start)? {
+            b'"' | b'\'' => quoted(start)?,
+            b'{' => return None,
+            b'[' => {
+                let mut cursor = start + 1;
+                loop {
+                    match *bytes.get(cursor)? {
+                        b']' => break cursor + 1,
+                        b'[' | b'{' => return None,
+                        b'"' | b'\'' => cursor = quoted(cursor)?,
+                        _ => cursor += 1,
+                    }
+                }
+            }
+            _ => inner[start..]
+                .find([',', ' ', '\t'])
+                .map_or(inner.len(), |offset| start + offset),
+        };
+        if end == start {
+            return None;
+        }
+        entries.push(InlineEntry {
+            key,
+            value: start..end,
+        });
+        at = skip(end);
+        match bytes.get(at) {
+            None => {}
+            Some(b',') => at = skip(at + 1),
+            Some(_) => return None,
+        }
+    }
+    Some(entries)
 }
 
 /// Whether a manifest line declares the key `key`, as `key = ...` or as a
@@ -2052,9 +2129,20 @@ fn route_module(name: &str, resolved: &Resolved) -> String {
     } else {
         "request"
     };
+    // Parameters sit under "params", so no parameter name can replace
+    // "route" or "received".
     let mut fields = String::from("        \"route\": PATH,\n");
-    for param in &resolved.params {
-        let _ = writeln!(fields, "        \"{param}\": request.param(\"{param}\"),");
+    if resolved.params.is_empty() {
+        fields.push_str("        \"params\": {},\n");
+    } else {
+        fields.push_str("        \"params\": {\n");
+        for param in &resolved.params {
+            let _ = writeln!(
+                fields,
+                "            \"{param}\": request.param(\"{param}\"),"
+            );
+        }
+        fields.push_str("        },\n");
     }
     let mut body = String::new();
     if has_body {
@@ -2066,7 +2154,7 @@ fn route_module(name: &str, resolved: &Resolved) -> String {
     for (index, param) in resolved.params.iter().enumerate() {
         let _ = writeln!(
             assertions,
-            "        assert_eq!(body[\"{param}\"], \"{}\");",
+            "        assert_eq!(body[\"params\"][\"{param}\"], \"{}\");",
             index + 1
         );
     }
@@ -2102,8 +2190,8 @@ pub fn register(app: App) -> Result<App, RouteError> {{
     app.route(METHOD, PATH, handle)
 }}
 
-/// Answer `{method} {path}` with JSON that names the route and its
-/// parameters.
+/// Answer `{method} {path}` with JSON that names the route and holds its
+/// path parameters under `params`.
 pub async fn handle({request_name}: Request) -> Result<Response, HttpError> {{
 {body}}}
 
@@ -2863,10 +2951,44 @@ mod tests {
             "[dependencies]\nfox-framework = { version = \"2\" } # pinned\n",
             "[dependencies]\nfox-framework = { version = \"2\",\n  path = \"x\" }\n",
             "[dependencies]\nfox-framework.workspace = true\n",
+            // Forms of the inline table that are not edited.
+            "[dependencies]\nfox-framework = { version = \"2\", features.x = [\"health\"] }\n",
+            "[dependencies]\nfox-framework = { version = \"2\\u0032\" }\n",
+            "[dependencies]\nfox-framework = { version = \"2\", features = [\"health\", [\"x\"]] }\n",
+            "[dependencies]\nfox-framework = { version = \"2\", features = \"health\" }\n",
+            "[dependencies]\nfox-framework = { version = \"2\", features = [], \"features\" = [] }\n",
+            "[dependencies]\nfox-framework = { version = \"2\" path = \"x\" }\n",
+            "[dependencies]\nfox-framework = { version }\n",
+            "[dependencies]\nfox-framework = { version = \"2\", features = [health] }\n",
         ] {
             let error = enable_features(unsupported, &["plugins"]).unwrap_err();
             assert_eq!(error.code, "FOX-G0010", "{unsupported}");
             assert!(error.message.contains("features = [\"plugins\"]"));
+        }
+    }
+
+    #[test]
+    fn a_quoted_features_key_is_the_features_key() {
+        for (manifest, expected) in [
+            (
+                "[dependencies]\nfox-framework = { version = \"2\", \"features\" = [\"health\"] }\n",
+                "[dependencies]\nfox-framework = { version = \"2\", \"features\" = [\"health\", \"plugins\"] }\n",
+            ),
+            (
+                "[dependencies]\nfox-framework = { version = \"2\", 'features' = ['health'] }\n",
+                "[dependencies]\nfox-framework = { version = \"2\", 'features' = [\"health\", \"plugins\"] }\n",
+            ),
+            (
+                "[dependencies]\nfox-framework = {path=\"/a b,c\",features=[]}\n",
+                "[dependencies]\nfox-framework = {path=\"/a b,c\",features=[\"plugins\"]}\n",
+            ),
+        ] {
+            assert_eq!(
+                enable_features(manifest, &["plugins"]).unwrap(),
+                expected,
+                "{manifest}"
+            );
+            assert_eq!(enable_features(expected, &["plugins"]).unwrap(), expected);
         }
     }
 
@@ -2947,6 +3069,59 @@ mod tests {
         assert_eq!(
             insert_module(&mixed, "src/lib.rs", "c").unwrap(),
             format!("mod b;\npub mod c;\npub(crate) mod d;\n{MODULES_MARKER}\n")
+        );
+    }
+
+    /// The order `cargo fmt` (rustfmt 1.11, edition and style edition
+    /// 2024) gives `mod` declarations: byte order, not the version sort it
+    /// uses for `use` lists. Pinned from its output for these names.
+    #[test]
+    fn modules_are_sorted_as_rustfmt_sorts_them() {
+        const RUSTFMT: [&str; 19] = [
+            "B", "_x", "a", "a1", "a10b", "a2b", "a_1", "a__b", "a_b", "ab", "b", "v02", "v10",
+            "v2", "v2_1", "v2a", "x001", "x01", "x1",
+        ];
+        for order in [
+            RUSTFMT.to_vec(),
+            RUSTFMT.iter().rev().copied().collect(),
+            vec![
+                "v2", "v10", "a_1", "a1", "_x", "x1", "x01", "x001", "B", "b", "a", "v2a", "ab",
+                "a_b", "a__b", "a2b", "a10b", "v02", "v2_1",
+            ],
+        ] {
+            let mut text = format!("{MODULES_MARKER}\n");
+            for name in order {
+                text = insert_module(&text, "src/routes.rs", name).unwrap();
+            }
+            let expected: String = RUSTFMT
+                .iter()
+                .map(|name| format!("pub mod {name};\n"))
+                .collect();
+            assert_eq!(text, format!("{expected}{MODULES_MARKER}\n"));
+        }
+    }
+
+    #[test]
+    fn parameter_names_never_replace_the_route_keys() {
+        let mut request = Request::new(Kind::Route, "collide");
+        request.method = Some("POST".into());
+        request.path = Some("/c/:route/:received/:params".into());
+        let resolved = resolve(&request).unwrap();
+        let module = route_module("collide", &resolved);
+        assert!(
+            module.contains(
+                "        \"route\": PATH,\n        \"params\": {\n            \"route\": request.param(\"route\"),\n            \"received\": request.param(\"received\"),\n            \"params\": request.param(\"params\"),\n        },\n        \"received\": received,\n"
+            ),
+            "{module}"
+        );
+        assert!(module.contains("assert_eq!(body[\"params\"][\"received\"], \"2\");"));
+        let plain = route_module(
+            "plain",
+            &resolve(&Request::new(Kind::Route, "plain")).unwrap(),
+        );
+        assert!(
+            plain.contains("        \"route\": PATH,\n        \"params\": {},\n    }))"),
+            "{plain}"
         );
     }
 

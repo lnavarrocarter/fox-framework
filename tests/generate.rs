@@ -164,6 +164,19 @@ fn generated_routes_plugins_and_adapters_pass_fmt_clippy_tests_and_inspect() {
             "/users/:id",
         ],
         &["route", "root_put", "--method", "PUT", "--path", "/"],
+        // Parameter names that are also keys of the generated JSON.
+        &[
+            "route",
+            "collide",
+            "--method",
+            "POST",
+            "--path",
+            "/collide/:route/:received/:params",
+        ],
+        // rustfmt sorts `mod` lines in byte order (`v10` before `v2`),
+        // which cargo fmt --check below confirms.
+        &["route", "v2"],
+        &["route", "v10"],
         &["plugin", "audit_log"],
         &[
             "plugin",
@@ -217,6 +230,11 @@ fn generated_routes_plugins_and_adapters_pass_fmt_clippy_tests_and_inspect() {
         include_str!("fixtures/generate/readiness.rs"),
     )
     .unwrap();
+    let routes = fs::read_to_string(project.join("src/routes.rs")).unwrap();
+    assert!(
+        routes.contains("pub mod v10;\npub mod v2;\n// fox:gen:modules"),
+        "{routes}"
+    );
     let manifest = fs::read_to_string(project.join("Cargo.toml")).unwrap();
     assert!(
         manifest.contains("features = [\"plugins\", \"health\"] }"),
@@ -292,6 +310,9 @@ fn generated_routes_plugins_and_adapters_pass_fmt_clippy_tests_and_inspect() {
         "POST /users/:id/posts/:post_id",
         "DELETE /users/:id",
         "PUT /",
+        "POST /collide/:route/:received/:params",
+        "GET /v2",
+        "GET /v10",
         "GET /audit-log",
         "GET /metrics",
         "GET /healthz",

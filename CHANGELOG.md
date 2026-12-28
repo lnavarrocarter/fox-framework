@@ -5,7 +5,8 @@
 - New `fox gen route|plugin|adapter <name>`
   ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147),
   experimental): generators for projects made by `fox new`. A route
-  (`--method`, `--path`), a plugin following the plugin ADR (`--path`,
+  (`--method`, `--path`; it answers JSON with `route` and the path
+  parameters under `params`), a plugin following the plugin ADR (`--path`,
   `--depends-on`; enables the `plugins` feature) or an adapter following the
   adapter contract (`--timeout-ms`; enables `health`, and its generated
   `Client::ping` fails closed with `Error::NotImplemented` until written;
