@@ -81,7 +81,7 @@ use std::{
     fmt,
     future::Future,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use tokio::sync::watch;
@@ -423,6 +423,11 @@ pub enum PluginErrorKind {
         /// Rust type name of the requested service (for diagnostics only).
         type_name: &'static str,
     },
+    /// A [`Started`] value was read before its plugin's start set it.
+    NotStarted {
+        /// Rust type name of the value (for diagnostics only).
+        type_name: &'static str,
+    },
     /// Plugins were already started, or a start already failed. Start runs
     /// once per app.
     AlreadyStarted,
@@ -530,6 +535,10 @@ impl fmt::Display for PluginErrorKind {
                 f,
                 "no service of type `{type_name}` was provided; a plugin must call PluginRegistrar::provide"
             ),
+            Self::NotStarted { type_name } => write!(
+                f,
+                "the `{type_name}` value is not set yet: the plugin that provides it sets it in Plugin::start"
+            ),
             Self::AlreadyStarted => f.write_str(
                 "plugins were already started, or start already failed; start runs once",
             ),
@@ -569,6 +578,80 @@ impl Error for PluginError {
 impl From<PluginError> for HttpError {
     fn from(error: PluginError) -> Self {
         HttpError::internal(error.to_string())
+    }
+}
+
+/// A value that a plugin opens in [`Plugin::start`], provided as a service
+/// at registration.
+///
+/// `register` does no I/O, so a connection or pool cannot exist yet when the
+/// plugin calls [`PluginRegistrar::provide`]. The plugin provides an empty
+/// `Started<T>` instead, sets it once in `start`, and handlers read it like
+/// any other service:
+///
+/// ```
+/// use fox_framework::plugins::Started;
+///
+/// let pool: Started<String> = Started::new();
+/// assert!(pool.get().is_err()); // before start: `NotStarted`
+/// pool.set("connected".to_owned())?;
+/// assert_eq!(pool.get()?, "connected");
+/// assert!(pool.set("again".to_owned()).is_err()); // set once
+/// # Ok::<(), fox_framework::plugins::PluginError>(())
+/// ```
+///
+/// In a handler: `request.service::<Started<T>>()?.get()?`. Requests are
+/// only served once every plugin is running, so a handler never sees an
+/// unset value. The value stays set after shutdown; a closed client
+/// reports its own error. `Debug` prints whether it is set, never the value.
+pub struct Started<T> {
+    value: OnceLock<T>,
+}
+
+impl<T> Started<T> {
+    /// An unset value.
+    pub const fn new() -> Self {
+        Self {
+            value: OnceLock::new(),
+        }
+    }
+
+    /// Set the value, once. A second call fails with
+    /// [`PluginErrorKind::AlreadyStarted`] and keeps the first value.
+    pub fn set(&self, value: T) -> Result<(), PluginError> {
+        self.value
+            .set(value)
+            .map_err(|_| PluginError::without_plugin(PluginErrorKind::AlreadyStarted))
+    }
+
+    /// The value, or [`PluginErrorKind::NotStarted`] before
+    /// [`Started::set`].
+    pub fn get(&self) -> Result<&T, PluginError> {
+        self.value.get().ok_or_else(|| {
+            PluginError::without_plugin(PluginErrorKind::NotStarted {
+                type_name: std::any::type_name::<T>(),
+            })
+        })
+    }
+
+    /// Whether [`Started::set`] has been called.
+    pub fn is_set(&self) -> bool {
+        self.value.get().is_some()
+    }
+}
+
+impl<T> Default for Started<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> fmt::Debug for Started<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Started")
+            .field("type", &std::any::type_name::<T>())
+            .field("set", &self.is_set())
+            .finish()
     }
 }
 
@@ -808,7 +891,7 @@ impl Drop for PhaseGuard<'_> {
     }
 }
 
-enum Started {
+enum StartOutcome {
     Done(Result<Result<Result<(), PluginError>, ()>, tokio::time::error::Elapsed>),
     ShutdownRequested,
 }
@@ -967,27 +1050,27 @@ impl Registry {
             let start = async { entry.plugin.start(&context).await };
             let started = tokio::select! {
                 biased;
-                _ = requested.wait_for(Option::is_some) => Started::ShutdownRequested,
+                _ = requested.wait_for(Option::is_some) => StartOutcome::ShutdownRequested,
                 started = tokio::time::timeout_at(
                     tokio::time::Instant::from_std(deadline),
                     crate::server::CatchPanic(Box::pin(start)),
-                ) => Started::Done(started),
+                ) => StartOutcome::Done(started),
             };
             let error = match started {
-                Started::ShutdownRequested => {
+                StartOutcome::ShutdownRequested => {
                     entry.set_state(PluginState::Stopped);
                     return self.cancel_start(index, rollback_deadline(), guard).await;
                 }
-                Started::Done(Ok(Ok(Ok(())))) => {
+                StartOutcome::Done(Ok(Ok(Ok(())))) => {
                     entry.set_state(PluginState::Running);
                     tracing::info!(plugin = entry.name, "plugin started");
                     continue;
                 }
-                Started::Done(Ok(Ok(Err(error)))) => error.attributed(entry.name),
-                Started::Done(Ok(Err(()))) => {
+                StartOutcome::Done(Ok(Ok(Err(error)))) => error.attributed(entry.name),
+                StartOutcome::Done(Ok(Err(()))) => {
                     PluginError::for_plugin(entry.name, PluginErrorKind::StartPanicked)
                 }
-                Started::Done(Err(_)) => PluginError::for_plugin(
+                StartOutcome::Done(Err(_)) => PluginError::for_plugin(
                     entry.name,
                     PluginErrorKind::StartTimeout {
                         timeout: deadline.saturating_duration_since(begun),

@@ -3,7 +3,7 @@
 
 use fox_framework::plugins::{
     BoxFuture, Plugin, PluginError, PluginErrorKind, PluginRegistrar, PluginSnapshot, PluginState,
-    ShutdownContext, StartContext,
+    ShutdownContext, StartContext, Started,
 };
 use fox_framework::{App, Bytes, FoxFactory, Method, ServerConfig, text};
 use http_body_util::BodyExt;
@@ -1011,6 +1011,64 @@ async fn dispatcher_serves_only_while_plugins_run() {
     dispatcher.shutdown().await.unwrap();
     let response = dispatcher.dispatch(request("/greet"), peer()).await;
     assert_eq!(response.status(), 503, "shut down");
+}
+
+/// Opens a value in `start` and shares it through `Started`.
+struct Opener;
+
+#[derive(Debug)]
+struct Connection(&'static str);
+
+impl Plugin for Opener {
+    fn name(&self) -> &'static str {
+        "opener"
+    }
+
+    fn version(&self) -> &'static str {
+        "1.0.0"
+    }
+
+    fn register(&self, app: &mut PluginRegistrar<'_>) -> Result<(), PluginError> {
+        app.provide(Arc::new(Started::<Connection>::new()))?.route(
+            Method::GET,
+            "/connection",
+            |request| async move {
+                let connection = request.service::<Started<Connection>>()?;
+                Ok(text(connection.get()?.0))
+            },
+        )?;
+        Ok(())
+    }
+
+    fn start<'a>(&'a self, ctx: &'a StartContext) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            let slot = ctx.service::<Started<Connection>>()?;
+            let early = slot.get().unwrap_err();
+            assert!(matches!(
+                early.kind(),
+                PluginErrorKind::NotStarted { type_name } if type_name.ends_with("Connection")
+            ));
+            slot.set(Connection("open"))?;
+            let again = slot.set(Connection("twice")).unwrap_err();
+            assert!(matches!(again.kind(), PluginErrorKind::AlreadyStarted));
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn started_values_are_set_in_start_and_read_by_handlers() {
+    let app = app().plugin(Opener).unwrap();
+    let services = &app.plugins().plugins[0].registered.services;
+    assert_eq!(services, &[std::any::type_name::<Started<Connection>>()]);
+    let dispatcher = app.into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let response = dispatcher.dispatch(request("/connection"), peer()).await;
+    assert_eq!(response.status(), 200);
+    assert_eq!(body(response).await, "open");
+    dispatcher.shutdown().await.unwrap();
+    let debug = format!("{:?}", Started::<String>::new());
+    assert!(debug.contains("set: false"), "{debug}");
 }
 
 #[tokio::test]

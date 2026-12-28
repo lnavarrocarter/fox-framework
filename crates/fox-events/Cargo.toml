@@ -20,6 +20,10 @@ redis = ["dep:fox-redis"]
 # NATS JetStream publisher and durable pull consumer, through async-nats
 # (rustls with ring, no OpenSSL).
 nats = ["dep:async-nats", "dep:bytes", "fox-framework/health"]
+# `plugin::EventsPlugin` for the core `plugins` feature (docs/en/plugin-api.md).
+# With `outbox` or `redis` it also enables the `plugin` feature of fox-sql or
+# fox-redis, whose plugins the relay and the consumers depend on.
+plugin = ["fox-framework/plugins", "fox-sql?/plugin", "fox-redis?/plugin"]
 
 [dependencies]
 async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring", "server_2_10"], optional = true }
@@ -34,8 +38,13 @@ tokio = { version = "1", features = ["sync", "time", "rt"] }
 tracing = "0.1"
 
 [dev-dependencies]
+http = "1"
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[[test]]
+name = "plugin"
+required-features = ["plugin"]
 
 [package.metadata.docs.rs]
 all-features = true

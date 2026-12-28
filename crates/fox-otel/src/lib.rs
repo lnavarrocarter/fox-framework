@@ -22,6 +22,9 @@ use std::{collections::HashMap, fmt, str::FromStr, sync::Arc, time::Duration};
 use tracing_opentelemetry::{OpenTelemetryLayer, OpenTelemetrySpanExt};
 use tracing_subscriber::registry::LookupSpan;
 
+#[cfg(feature = "plugin")]
+pub mod plugin;
+
 /// Instrumentation scope name for every span and metric emitted here.
 pub const SCOPE: &str = "fox";
 /// Histogram of request durations in seconds (OTel HTTP semantic conventions).
@@ -393,30 +396,12 @@ impl FoxOtel {
         app: fox_framework::App,
         path: &str,
     ) -> Result<fox_framework::App, Error> {
-        use prometheus::Encoder as _;
         let registry = self
             .registry
             .clone()
             .ok_or_else(|| invalid("Prometheus is not enabled on the builder"))?;
         app.route(fox_framework::Method::GET, path, move |_| {
-            let registry = registry.clone();
-            async move {
-                let mut body = Vec::new();
-                prometheus::TextEncoder::new()
-                    .encode(&registry.gather(), &mut body)
-                    .map_err(|_| fox_framework::HttpError::internal("metrics encoding failed"))?;
-                let mut response =
-                    fox_framework::text(String::from_utf8(body).map_err(|_| {
-                        fox_framework::HttpError::internal("metrics encoding failed")
-                    })?);
-                response.headers_mut().insert(
-                    "content-type",
-                    "text/plain; version=0.0.4; charset=utf-8"
-                        .parse()
-                        .expect("static header value"),
-                );
-                Ok(response)
-            }
+            prometheus_response(registry.clone())
         })
         .map_err(|error| invalid(format!("cannot mount Prometheus route: {error}")))
     }
@@ -449,6 +434,29 @@ impl FoxOtel {
         traces.map_err(|error| invalid(format!("trace shutdown: {error}")))?;
         metrics.map_err(|error| invalid(format!("metric shutdown: {error}")))
     }
+}
+
+/// The Prometheus text exposition of `registry`, for the `/metrics` route.
+#[cfg(feature = "prometheus")]
+async fn prometheus_response(
+    registry: prometheus::Registry,
+) -> Result<fox_framework::Response, fox_framework::HttpError> {
+    use prometheus::Encoder as _;
+    let mut body = Vec::new();
+    prometheus::TextEncoder::new()
+        .encode(&registry.gather(), &mut body)
+        .map_err(|_| fox_framework::HttpError::internal("metrics encoding failed"))?;
+    let mut response = fox_framework::text(
+        String::from_utf8(body)
+            .map_err(|_| fox_framework::HttpError::internal("metrics encoding failed"))?,
+    );
+    response.headers_mut().insert(
+        "content-type",
+        "text/plain; version=0.0.4; charset=utf-8"
+            .parse()
+            .expect("static header value"),
+    );
+    Ok(response)
 }
 
 /// The [`Telemetry`] hook returned by [`FoxOtel::telemetry`].

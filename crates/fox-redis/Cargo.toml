@@ -14,6 +14,8 @@ default = []
 rooms = ["fox-framework/streaming"]
 # A `SessionStore` for the core `auth` feature, so instances share sessions.
 sessions = ["fox-framework/auth"]
+# `plugin::RedisPlugin` for the core `plugins` feature (docs/en/plugin-api.md).
+plugin = ["fox-framework/plugins"]
 
 [dependencies]
 fox-framework = { path = "../..", version = "=2.0.0-beta.1", features = ["health", "resilience"] }
@@ -35,3 +37,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-uti
 [[test]]
 name = "sessions"
 required-features = ["sessions"]
+
+[[test]]
+name = "plugin"
+required-features = ["plugin"]

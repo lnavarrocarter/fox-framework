@@ -14,6 +14,8 @@ default = []
 logs = ["dep:opentelemetry-appender-tracing", "opentelemetry/logs", "opentelemetry_sdk/logs", "opentelemetry-otlp/logs"]
 # Prometheus text exposition endpoint mountable on a Fox `App`.
 prometheus = ["dep:opentelemetry-prometheus", "dep:prometheus"]
+# `plugin::OtelPlugin` for the core `plugins` feature (docs/en/plugin-api.md).
+plugin = ["fox-framework/plugins", "dep:tokio"]
 
 [dependencies]
 fox-framework = { path = "../..", version = "=2.0.0-beta.1" }
@@ -23,10 +25,16 @@ opentelemetry-otlp = { version = "0.33", default-features = false, features = ["
 opentelemetry-appender-tracing = { version = "0.33", default-features = false, optional = true }
 opentelemetry-prometheus = { version = "0.33", default-features = false, optional = true }
 prometheus = { version = "0.14", default-features = false, optional = true }
+tokio = { version = "1", default-features = false, features = ["rt", "time"], optional = true }
 tracing = "0.1"
 tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 
 [dev-dependencies]
+serde_json = "1"
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics", "testing"] }
 tokio = { version = "1", features = ["macros", "rt", "net", "io-util", "sync", "time"] }
+
+[[test]]
+name = "plugin"
+required-features = ["plugin"]

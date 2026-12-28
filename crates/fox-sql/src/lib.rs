@@ -44,6 +44,8 @@ mod driver;
 mod error;
 #[cfg(feature = "pgvector")]
 pub mod pgvector;
+#[cfg(feature = "plugin")]
+pub mod plugin;
 
 pub use config::{MAX_ACQUIRE_TIMEOUT, MAX_CONNECTIONS, MAX_DURATION, MAX_URL_BYTES, SqlConfig};
 pub use database::{Database, SqlHealthCheck, TARGET};
