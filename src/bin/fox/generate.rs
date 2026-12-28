@@ -98,6 +98,10 @@ const KEYWORDS: [&str; 52] = [
     "priv", "try", "typeof", "unsized", "virtual", "yield", "union",
 ];
 
+/// The modules `fox gen` lists generated code in; no generated module may
+/// take one of these names.
+const MODULE_LISTS: [&str; 3] = ["routes", "plugins", "adapters"];
+
 /// Crate names a module would shadow in the generated code.
 const RESERVED: [&str; 12] = [
     "std",
@@ -574,6 +578,14 @@ pub(crate) fn validate_name(name: &str) -> Result<(), Refusal> {
         return Err(Box::new(Diagnostic::new(
             "FOX-G0002",
             format!("name {name:?} is a Rust keyword, so it cannot name a module"),
+        )));
+    }
+    if MODULE_LISTS.contains(&name) {
+        return Err(Box::new(Diagnostic::new(
+            "FOX-G0002",
+            format!(
+                "name {name:?} is one of the module lists fox gen writes (routes, plugins, adapters): `{name}::{name}` fails clippy's module_inception, and `routes::plugins` reads as the wrong kind"
+            ),
         )));
     }
     if RESERVED.contains(&name) {
@@ -3027,7 +3039,17 @@ mod tests {
 
     #[test]
     fn names_are_snake_case_identifiers_and_not_keywords() {
-        for name in ["users", "user_audit", "v2", "a1_b2", &"a".repeat(48)] {
+        for name in [
+            "users",
+            "user_audit",
+            "v2",
+            "a1_b2",
+            "route",
+            "plugin",
+            "adapter",
+            "routes_v2",
+            &"a".repeat(48),
+        ] {
             assert!(validate_name(name).is_ok(), "{name}");
         }
         for (name, code, suggestion) in [
@@ -3049,6 +3071,9 @@ mod tests {
             ("std", "FOX-G0002", None),
             ("serde_json", "FOX-G0002", None),
             ("http", "FOX-G0002", None),
+            ("routes", "FOX-G0002", None),
+            ("plugins", "FOX-G0002", None),
+            ("adapters", "FOX-G0002", None),
         ] {
             let error = validate_name(name)
                 .err()
@@ -3423,6 +3448,36 @@ mod tests {
             refused.diagnostics[0].file.as_deref(),
             Some("src/routes/first.rs")
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// `routes::routes` fails clippy's module_inception; `routes::plugins`
+    /// reads as the wrong kind. Every kind refuses every list name.
+    #[test]
+    fn module_list_names_are_refused_for_every_kind() {
+        let root = project("lists");
+        let before = contents(&root);
+        for kind in [Kind::Route, Kind::Plugin, Kind::Adapter] {
+            for name in MODULE_LISTS {
+                let refused = plan(&root, &Request::new(kind, name));
+                let codes: Vec<_> = refused
+                    .diagnostics
+                    .iter()
+                    .map(|d| d.code.as_str())
+                    .collect();
+                assert_eq!(codes, ["FOX-G0002"], "{kind:?} {name}");
+                assert!(refused.diagnostics[0].message.contains("module_inception"));
+            }
+        }
+        let mut plugin = Request::new(Kind::Plugin, "audit");
+        plugin.depends_on = vec!["plugins".into()];
+        let codes: Vec<_> = plan(&root, &plugin)
+            .diagnostics
+            .iter()
+            .map(|d| d.code.clone())
+            .collect();
+        assert_eq!(codes, ["FOX-G0002"]);
+        assert_eq!(contents(&root), before);
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -4017,7 +4072,9 @@ mod tests {
         let errors = resolve(&request).err().unwrap();
         assert_eq!(errors[0].code, "FOX-G0012");
         assert!(errors[0].message.contains("total_timeout of 5 s"));
-        // The default HealthConfig caps checks at the same 5 s.
+        // The default HealthConfig caps checks at the same 5 s (the health
+        // feature is off in a default build of fox).
+        #[cfg(feature = "health")]
         assert_eq!(
             fox_framework::health::HealthConfig::default().total_timeout,
             std::time::Duration::from_millis(MAX_TIMEOUT_MS)

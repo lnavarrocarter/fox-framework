@@ -1721,7 +1721,7 @@ static CATALOGUE: &[CodeInfo] = &[
         Severity::Error,
         [
             "Name is a Rust keyword or a used crate",
-            "A module named like a keyword (`fn`, `gen`, `self`...) does not compile, and one named like a crate the generated code uses (`std`, `http`, `serde_json`...) would shadow it.",
+            "A module named like a keyword (`fn`, `gen`, `self`...) does not compile, one named like a crate the generated code uses (`std`, `http`, `serde_json`...) would shadow it, and one named like a module list of fox gen (`routes`, `plugins`, `adapters`) fails clippy's module_inception or reads as the wrong kind.",
             "Choose another name, for example with a suffix: `type_api` instead of `type`.",
         ],
     ),

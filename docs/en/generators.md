@@ -170,7 +170,9 @@ project.
 and single `_`, at most 48 bytes, without a trailing `_` (`FOX-G0001`, with a
 suggestion such as `user_audit` for `userAudit`). Rust keywords, including
 `gen`, and the crates the generated code uses (`std`, `http`, `serde_json`,
-`tokio`...) are `FOX-G0002`.
+`tokio`...) are `FOX-G0002`, and so are `routes`, `plugins` and
+`adapters`, the module lists themselves (`routes::routes` fails clippy's
+`module_inception`).
 
 A route path starts with `/`, has no empty segment or trailing `/`, is at
 most 200 bytes, and has segments of `A-Z a-z 0-9 . _ ~ -` or `:param` with a
@@ -236,7 +238,7 @@ The same object is printed for a dry run, a write and a refusal.
 | Code | When |
 | --- | --- |
 | `FOX-G0001` | The name is not snake_case or longer than 48 bytes |
-| `FOX-G0002` | The name is a Rust keyword or a crate the generated code uses |
+| `FOX-G0002` | The name is a Rust keyword, a crate the generated code uses, or `routes`, `plugins` or `adapters` |
 | `FOX-G0003` | The module file exists and `--force` was not given |
 | `FOX-G0004` | The method is not GET, POST, PUT, PATCH or DELETE |
 | `FOX-G0005` | The route path is not accepted |

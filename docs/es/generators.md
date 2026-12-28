@@ -179,7 +179,9 @@ enlace no puede desviar una escritura fuera del proyecto.
 sueltos, de 48 bytes como mucho y sin `_` al final (`FOX-G0001`, con una
 sugerencia como `user_audit` para `userAudit`). Las palabras clave de Rust,
 incluida `gen`, y los crates que usa el código generado (`std`, `http`,
-`serde_json`, `tokio`...) son `FOX-G0002`.
+`serde_json`, `tokio`...) son `FOX-G0002`, igual que `routes`, `plugins`
+y `adapters`, las propias listas de módulos (`routes::routes` no pasa el
+lint `module_inception` de clippy).
 
 Una ruta empieza por `/`, no tiene segmentos vacíos ni `/` al final, ocupa
 200 bytes como mucho y tiene segmentos de `A-Z a-z 0-9 . _ ~ -` o `:param`
@@ -247,7 +249,7 @@ Se imprime el mismo objeto en una simulación, una escritura y un rechazo.
 | Código | Cuándo |
 | --- | --- |
 | `FOX-G0001` | El nombre no está en snake_case o pasa de 48 bytes |
-| `FOX-G0002` | El nombre es una palabra clave de Rust o un crate que usa el código generado |
+| `FOX-G0002` | El nombre es una palabra clave de Rust, un crate que usa el código generado, o `routes`, `plugins` o `adapters` |
 | `FOX-G0003` | El archivo del módulo existe y no se pasó `--force` |
 | `FOX-G0004` | El método no es GET, POST, PUT, PATCH ni DELETE |
 | `FOX-G0005` | La ruta no se acepta |
