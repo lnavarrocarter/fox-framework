@@ -203,3 +203,47 @@ async fn a_second_shutdown_waits_for_the_flush_in_progress() {
     assert_eq!(dispatcher.plugins().plugins[0].state, PluginState::Stopped);
     first.await.unwrap().unwrap();
 }
+
+/// A span exporter whose shutdown uses exactly the time it is given.
+#[derive(Debug)]
+struct Punctual;
+
+impl opentelemetry_sdk::trace::SpanExporter for Punctual {
+    async fn export(
+        &self,
+        _batch: Vec<opentelemetry_sdk::trace::SpanData>,
+    ) -> opentelemetry_sdk::error::OTelSdkResult {
+        Ok(())
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> opentelemetry_sdk::error::OTelSdkResult {
+        std::thread::sleep(timeout);
+        Ok(())
+    }
+}
+
+/// A flush that ends exactly when its own budget does is a success: the
+/// providers get slightly less than the plugin waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flush_that_uses_its_whole_budget_succeeds() {
+    let otel = FoxOtel::builder("fox-otel-plugin-test")
+        .span_exporter(Punctual)
+        .metric_exporter(InMemoryMetricExporter::default())
+        .build()
+        .unwrap();
+    let mut config = OtelPluginConfig::default();
+    config.flush_timeout = Duration::from_millis(300);
+    let dispatcher = FoxFactory::create(ServerConfig::default())
+        .unwrap()
+        .plugin(OtelPlugin::new(otel, config).unwrap())
+        .unwrap()
+        .into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let begun = std::time::Instant::now();
+    dispatcher.shutdown_until(begun).await.unwrap();
+    assert!(
+        begun.elapsed() >= Duration::from_millis(250),
+        "{:?}",
+        begun.elapsed()
+    );
+}

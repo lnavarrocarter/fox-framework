@@ -162,8 +162,10 @@ si hay al menos una extensión registrada (por ejemplo una capa de
 telemetría). Sin ninguna, el entorno se congela y se termina sin señal, así
 que los plugins no deben depender del apagado (vacía los datos en cada
 invocación si no se pueden perder). Las apps sin plugins no instalan ningún
-manejador de señales. `FoxLambda::new` rechaza `shutdown_floor` que sumen más
-que `shutdown_timeout`: baja `OtelPluginConfig::flush_timeout`.
+manejador de señales. `FoxLambda::new` exige que los `shutdown_floor` sumen
+menos que `shutdown_timeout`. Con
+`OtelPlugin`, vacía en cada invocación: exportar métricas puede tardar 5 s sea
+cual sea `flush_timeout`.
 
 ## Errores
 

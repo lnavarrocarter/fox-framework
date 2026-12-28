@@ -6,9 +6,12 @@
 use fox_deploy_example::{Settings, app};
 use std::time::Duration;
 
-fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+pub fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let otel = fox_otel::FoxOtel::builder("fox-app")
         .endpoint("http://127.0.0.1:4318")
+        // As `main` does: the plugin refuses an export timeout longer than
+        // its flush budget.
+        .timeout(fox_deploy_example::FLUSH_TIMEOUT)
         .build()?;
     let settings = Settings {
         database_url: Some("postgres://fox:placeholder@127.0.0.1:5432/fox".into()),

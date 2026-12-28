@@ -37,8 +37,11 @@
   The `sql` and `events` plugins also report a pool, bus or worker that did
   not stop cleanly (a panicking worker included). `PluginInfo` gains
   `shutdown_floor_ms` (omitted when zero). `fox-lambda` refuses plugins whose
-  floors add up to more than `LambdaConfig::shutdown_timeout`
-  (`LambdaError::ShutdownFloor`).
+  floors add up to `LambdaConfig::shutdown_timeout` or more
+  (`LambdaError::ShutdownFloor`) and shares only the rest, so shutdown and the
+  init rollback stay within it. Metrics are not bounded by `flush_timeout`:
+  `opentelemetry_sdk` 0.33 waits up to a fixed 5 s for the final metric
+  export.
 - New `plugins::Started<T>` and `PluginErrorKind::NotStarted`: a service a
   plugin provides empty in `register` and sets once in `start`, read by
   handlers with `request.service::<Started<T>>()?.get()?`.

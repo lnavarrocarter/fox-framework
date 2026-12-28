@@ -30,6 +30,13 @@ use fox_framework::plugins::{
 };
 use std::{fmt, sync::Arc, time::Duration};
 
+/// The part of the plugin's `budget` given to the providers: a little less
+/// than the plugin waits, so a flush that uses all of it is not reported as
+/// unfinished. The margin is a tenth of the budget, at most 50 ms.
+fn provider_budget(budget: Duration) -> Duration {
+    budget - (budget / 10).min(Duration::from_millis(50))
+}
+
 /// The plugin's name, unique among an app's plugins.
 pub const NAME: &str = "otel";
 
@@ -174,7 +181,8 @@ impl Plugin for OtelPlugin {
         Box::pin(async move {
             let otel = self.otel.clone();
             let budget = ctx.remaining();
-            let stopped = tokio::task::spawn_blocking(move || otel.shutdown_within(budget));
+            let stopped =
+                tokio::task::spawn_blocking(move || otel.shutdown_within(provider_budget(budget)));
             match tokio::time::timeout(budget, stopped).await {
                 Ok(Ok(Ok(()))) => Ok(()),
                 Ok(Ok(Err(error))) => Err(PluginError::new(format!(

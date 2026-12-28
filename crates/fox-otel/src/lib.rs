@@ -430,10 +430,16 @@ impl FoxOtel {
         Ok(())
     }
 
-    /// Like [`FoxOtel::shutdown`], within `timeout`: the signals shut down
-    /// side by side, the trace and log processors are given `timeout`, and
-    /// the OTLP exporters' own [`Builder::timeout`] bounds each export. A
-    /// custom exporter that ignores its timeout can still run longer.
+    /// Like [`FoxOtel::shutdown`], within `timeout` where the SDK allows it:
+    /// the signals shut down side by side, the trace and log processors are
+    /// given `timeout`, and the OTLP exporters' own [`Builder::timeout`]
+    /// bounds each export. A custom exporter that ignores its timeout can
+    /// still run longer.
+    ///
+    /// **Metrics are not bounded by `timeout`.** `opentelemetry_sdk` 0.33
+    /// ignores the meter provider's shutdown timeout, and its periodic reader
+    /// waits for the final export (and for `force_flush`) up to a fixed 5 s.
+    /// So this call can take up to 5 s for metrics, whatever `timeout` is.
     pub fn shutdown_within(&self, timeout: Duration) -> Result<(), Error> {
         std::thread::scope(|scope| {
             let traces = scope.spawn(|| self.tracer_provider.shutdown_with_timeout(timeout));

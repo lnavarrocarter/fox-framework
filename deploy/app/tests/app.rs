@@ -97,3 +97,13 @@ async fn plugins_start_serve_and_stop_while_the_database_is_down() {
             .all(|plugin| plugin.state == PluginState::Stopped)
     );
 }
+
+/// The `fox inspect` target, compiled into this test so a change that breaks
+/// it (such as a plugin refusing its config) fails here.
+#[path = "../examples/fox-describe.rs"]
+mod describe;
+
+#[test]
+fn the_describe_example_builds_the_app() {
+    describe::main().unwrap();
+}

@@ -109,7 +109,7 @@ let app = FoxFactory::create(config)?
 
 It installs the request hook (the app's own `App::telemetry` still wins),
 provides the `FoxOtel`, serves Prometheus text at `prometheus_path` (needs
-`prometheus(true)`), and on shutdown flushes on the blocking pool within at
-least `flush_timeout` (10 s, not under the export `timeout`) even past
-`shutdown_timeout`; a failed flush fails `serve_until`. Install `FoxOtel::layer`
+`prometheus(true)`), and on shutdown flushes within at least `flush_timeout`
+(10 s, not under the export `timeout`; metrics can take 5 s regardless) even
+past `shutdown_timeout`; a failed flush fails `serve_until`. Install `FoxOtel::layer`
 first: Fox has no global subscriber.

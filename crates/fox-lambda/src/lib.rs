@@ -198,9 +198,8 @@ pub enum LambdaError {
     /// returns it before polling for events, so the init phase fails.
     Plugin(PluginError),
     /// The plugins' [`Plugin::shutdown_floor`](fox_framework::plugins::Plugin::shutdown_floor)s
-    /// add up to more than [`LambdaConfig::shutdown_timeout`]: shutdown (and
-    /// a rollback during init) would overrun Lambda's window.
-    /// [`FoxLambda::new`] refuses the app.
+    /// add up to [`LambdaConfig::shutdown_timeout`] or more, leaving no
+    /// shared shutdown time. [`FoxLambda::new`] refuses the app.
     ShutdownFloor {
         /// The plugin whose floor crossed the limit.
         plugin: String,
@@ -227,7 +226,7 @@ impl fmt::Display for LambdaError {
             } => write!(
                 f,
                 "plugin `{plugin}` asks for a shutdown floor that brings the floors to {floors:?}, \
-                 over LambdaConfig::shutdown_timeout ({shutdown_timeout:?}); lower its floor \
+                 not under LambdaConfig::shutdown_timeout ({shutdown_timeout:?}); lower its floor \
                  (for OtelPlugin, OtelPluginConfig::flush_timeout, with a shorter export timeout)"
             ),
         }
@@ -322,18 +321,22 @@ impl EventKind {
 pub struct FoxLambda {
     dispatcher: Dispatcher,
     config: LambdaConfig,
+    /// The sum of the plugins' shutdown floors, below `shutdown_timeout`.
+    floors: Duration,
 }
 
 impl FoxLambda {
     /// Validate `config` and build the dispatcher once. Fails with
-    /// [`LambdaError::ShutdownFloor`] when the plugins' shutdown floors add
-    /// up to more than [`LambdaConfig::shutdown_timeout`].
+    /// [`LambdaError::ShutdownFloor`] unless the plugins' shutdown floors add
+    /// up to less than [`LambdaConfig::shutdown_timeout`]. Shutdown and the
+    /// init rollback then share `shutdown_timeout` minus that sum, so with
+    /// the floors they still end within `shutdown_timeout`.
     pub fn new(app: App, config: LambdaConfig) -> Result<Self, LambdaError> {
         config.validate()?;
         let mut floors = Duration::ZERO;
         for plugin in app.plugins().plugins {
             floors += Duration::from_millis(plugin.shutdown_floor_ms);
-            if floors > config.shutdown_timeout {
+            if floors >= config.shutdown_timeout {
                 return Err(LambdaError::ShutdownFloor {
                     plugin: plugin.name,
                     floors,
@@ -344,6 +347,7 @@ impl FoxLambda {
         Ok(Self {
             dispatcher: app.into_dispatcher(),
             config,
+            floors,
         })
     }
 
@@ -360,7 +364,7 @@ impl FoxLambda {
         }
         let deadline = Instant::now() + self.config.start_timeout;
         self.dispatcher
-            .start_until(deadline, deadline + self.config.shutdown_timeout)
+            .start_until(deadline, deadline + self.shared_shutdown_time())
             .await
             .map_err(LambdaError::Plugin)
     }
@@ -369,11 +373,18 @@ impl FoxLambda {
     /// [`LambdaConfig::shutdown_timeout`]. [`FoxLambda::run`] calls it when
     /// Lambda sends `SIGTERM`. Does nothing if they are not running.
     pub async fn shutdown(&self) -> Result<(), LambdaError> {
-        let deadline = Instant::now() + self.config.shutdown_timeout;
+        let deadline = Instant::now() + self.shared_shutdown_time();
         self.dispatcher
             .shutdown_until(deadline)
             .await
             .map_err(LambdaError::Plugin)
+    }
+
+    /// The shared part of a shutdown: plugins may run their floors past it,
+    /// so it leaves their sum out and the whole shutdown (or rollback) ends
+    /// within [`LambdaConfig::shutdown_timeout`].
+    fn shared_shutdown_time(&self) -> Duration {
+        self.config.shutdown_timeout - self.floors
     }
 
     /// Answer one event payload with the matching response payload, with no
