@@ -168,3 +168,17 @@ FOX-P0008	Project	non_utf8_name
 FOX-P0009	Project	template_not_compiled
 FOX-P0010	Project	unreadable_path_outside_sites
 FOX-P0011	Project	non_utf8_name_outside_sites
+FOX-G0001	Generator	invalid_name
+FOX-G0002	Generator	reserved_name
+FOX-G0003	Generator	file_exists
+FOX-G0004	Generator	invalid_method
+FOX-G0005	Generator	invalid_path
+FOX-G0006	Generator	route_taken
+FOX-G0007	Generator	unknown_dependency
+FOX-G0008	Generator	not_a_fox_project
+FOX-G0009	Generator	insertion_point_missing
+FOX-G0010	Generator	unsupported_manifest
+FOX-G0011	Generator	path_outside_project
+FOX-G0012	Generator	invalid_option
+FOX-G0013	Generator	project_changed
+FOX-G0014	Generator	write_failed

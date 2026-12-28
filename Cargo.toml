@@ -104,6 +104,10 @@ name = "cli"
 required-features = ["server"]
 
 [[test]]
+name = "generate"
+required-features = ["server"]
+
+[[test]]
 name = "diagnostics"
 required-features = ["site", "health", "streaming"]
 

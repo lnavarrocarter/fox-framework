@@ -26,6 +26,7 @@ experimental, sin afirmación de versión estable.
 - [Plugins: trait y registro en el núcleo](plugin-api.md)
 - [Inspect: la app como estructura (`fox inspect --json`)](inspect.md)
 - [MCP: herramientas de Fox para agentes de código (`fox mcp`)](mcp.md)
+- [Generadores: rutas, plugins y adapters (`fox gen`)](generators.md)
 - [Generación configurable de datos IA tipados](ai.md)
 - [Proveedores de modelos: Anthropic, Ollama, GitHub Models y compatibles con OpenAI](models.md)
 - [Agentes: bucles de herramientas acotados sobre cualquier modelo](agents.md)

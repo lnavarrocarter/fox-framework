@@ -7,6 +7,8 @@ mod check;
 #[cfg(feature = "mcp")]
 #[path = "fox/docs.rs"]
 mod docs;
+#[path = "fox/generate.rs"]
+mod generate;
 #[path = "fox/inspect.rs"]
 mod inspect;
 #[cfg(feature = "mcp")]
@@ -18,6 +20,8 @@ const HELP: &str = "Fox Framework CLI
 Usage:
   fox new <directory> [--framework-path <directory>]
   fox check [--json] [path]  (exit 0 clean, 1 errors, 2 usage)
+  fox gen <route|plugin|adapter> <name> [options] [--write] [--force] [--json]
+              (dry run unless --write; exit 0 planned, 1 refused, 2 usage)
   fox site <new|build|preview> <path>  (requires the site feature)
   fox inspect [<directory>] [--json] [--timeout <seconds>] [--build-timeout <seconds>]
               [--assume-opt-in] [-- <cargo build arguments>]
@@ -33,9 +37,14 @@ Fox checkout. The generated app listens on FOX_ADDR (default 127.0.0.1:3000).
 prints the app's routes, middleware, plugins, health checks, OpenAPI path,
 features and config schema without serving; --json prints the full JSON.
 
-`fox mcp` serves fox_check, fox_inspect and the embedded guides to a coding
-agent over the Model Context Protocol (stdio), confined to --root (default:
-the current directory). Install it with --features mcp; see docs/en/mcp.md.
+`fox gen` adds a route, a plugin or an adapter to a project made by `fox new`.
+It prints the unified diff of every file it would create or change and writes
+nothing unless given --write; it never overwrites a file without --force.
+`fox gen route --help` lists the options; see docs/en/generators.md.
+
+`fox mcp` serves fox_check, fox_inspect, fox_gen_plan and the embedded guides
+to a coding agent over the Model Context Protocol (stdio), confined to --root
+(default: the current directory). Install it with --features mcp; see docs/en/mcp.md.
 ";
 
 fn main() -> ExitCode {
@@ -44,6 +53,12 @@ fn main() -> ExitCode {
         .is_some_and(|command| command == "check")
     {
         return check::main(env::args_os().skip(2));
+    }
+    if env::args_os()
+        .nth(1)
+        .is_some_and(|command| command == "gen")
+    {
+        return generate::main(env::args_os().skip(2));
     }
     if env::args_os()
         .nth(1)
@@ -146,6 +161,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version = \"1.100\"\n\n[dependencies]\nfox-framework = {dependency}\n"
     );
     for (dependency, requirement) in SCAFFOLD_DEPENDENCIES {
+        manifest.push_str(&format!("{dependency} = {requirement}\n"));
+    }
+    // What the tests `fox gen` writes use to build requests and read bodies.
+    manifest.push_str("\n[dev-dependencies]\n");
+    for (dependency, requirement) in SCAFFOLD_DEV_DEPENDENCIES {
         manifest.push_str(&format!("{dependency} = {requirement}\n"));
     }
     fs::create_dir(directory)?;
@@ -261,6 +281,11 @@ const SCAFFOLD_DEPENDENCIES: [(&str, &str); 4] = [
     ),
 ];
 
+/// The generated project's dev-dependencies, for tests that dispatch
+/// requests without a socket.
+const SCAFFOLD_DEV_DEPENDENCIES: [(&str, &str); 2] =
+    [("http", r#""1""#), ("http-body-util", r#""0.1""#)];
+
 /// Crates of the Rust distribution that every crate can name: a library
 /// called like one of them would not compile.
 const SYSROOT_CRATES: [&str; 5] = ["std", "core", "alloc", "test", "proc_macro"];
@@ -274,6 +299,7 @@ fn crate_name_collision(name: &str) -> Option<String> {
     }
     std::iter::once("fox-framework")
         .chain(SCAFFOLD_DEPENDENCIES.map(|(dependency, _)| dependency))
+        .chain(SCAFFOLD_DEV_DEPENDENCIES.map(|(dependency, _)| dependency))
         .find(|dependency| crate_name(dependency) == crate_name(name))
         .map(|dependency| {
             format!("which the generated project already depends on as `{dependency}`")

@@ -37,9 +37,10 @@ by both.
 - **Errors you can act on:** stable diagnostic codes (`FOX-T…`, `FOX-C…`,
   `FOX-K…`, `FOX-P…`), each with an explanation and a fix hint, reported as
   JSON by `fox check`.
-- **Tools for coding agents:** `fox inspect --json` describes the app, and
-  `fox mcp` serves checks, inspection and the guides to an agent over the
-  Model Context Protocol.
+- **Tools for coding agents:** `fox inspect --json` describes the app,
+  `fox gen route|plugin|adapter` writes tested code after showing its diff,
+  and `fox mcp` serves checks, inspection, generator plans and the guides to
+  an agent over the Model Context Protocol.
 - **A clear AI boundary:** models never run inside the template engine;
   generated data is validated before rendering, and agents act under budgets
   and approval.
@@ -72,13 +73,13 @@ coding agents working on Fox start with
 
 **On `main`, coming in 2.0.0-beta.2:** `fox check` with stable diagnostic
 codes ([#145](https://github.com/lnavarrocarter/fox-framework/issues/145)),
-`fox inspect --json` ([#144](https://github.com/lnavarrocarter/fox-framework/issues/144))
-and the `fox mcp` server ([#146](https://github.com/lnavarrocarter/fox-framework/issues/146)).
-All three are experimental.
+`fox inspect --json` ([#144](https://github.com/lnavarrocarter/fox-framework/issues/144)),
+the `fox mcp` server ([#146](https://github.com/lnavarrocarter/fox-framework/issues/146))
+and the `fox gen` generators ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147)).
+All four are experimental.
 
 **Planned** ([H13: AI + human](https://github.com/lnavarrocarter/fox-framework/milestone/13)):
 
-- Safe generators, `fox gen route|plugin|adapter` ([#147](https://github.com/lnavarrocarter/fox-framework/issues/147)).
 - Plugin wrappers for the existing crates ([#138](https://github.com/lnavarrocarter/fox-framework/issues/138)).
 - A benchmark that measures how well models build with Fox ([#148](https://github.com/lnavarrocarter/fox-framework/issues/148)).
 
@@ -103,14 +104,14 @@ prosa, así que el código "parece correcto" sin que nadie lo pueda verificar
 rápido. Fox hace que el proyecto responda esas preguntas: configuración
 tipada y explícita, límites acotados, contratos JSON Schema y OpenAPI,
 códigos de diagnóstico estables con su corrección (`fox check`) y
-herramientas para agentes (`fox inspect`, `fox mcp`).
+herramientas para agentes (`fox inspect`, `fox gen`, `fox mcp`).
 
 > **Beta: no usar en producción.** 2.0.0-beta.1 sirve para probar, opinar y
 > hacer prototipos. Las APIs todavía pueden cambiar, no está publicada en
 > crates.io, no trae TLS ni HTTP/2 propios y no tiene auditoría de seguridad.
 
-Lo siguiente: beta.2 con `fox check`, `fox inspect` y `fox mcp`; luego
-generadores seguros, plugins y un benchmark con modelos; la versión estable
+Lo siguiente: beta.2 con `fox check`, `fox inspect`, `fox mcp` y los
+generadores seguros `fox gen`; luego plugins y un benchmark con modelos; la versión estable
 2.0.0 llega después de las pruebas en dispositivos físicos. Lee la
 [guía en español](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/index.md)
 y la [visión](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/es/vision.md).
@@ -222,7 +223,9 @@ Or install the CLI locally with `cargo install --path . --locked` and run
 `fox new ../my-app --framework-path /absolute/path/to/fox-framework`.
 The CLI never overwrites an existing directory. Omitting `--framework-path`
 generates a crates.io dependency; that only works after this version is published.
-There is no `npx`, npm runtime, deployment command or controller generator.
+There is no `npx`, npm runtime or deployment command; `fox gen` generates
+routes, plugins and adapters into a project made by `fox new`
+([generators](https://github.com/lnavarrocarter/fox-framework/blob/main/docs/en/generators.md)).
 
 ## Supported scope
 
