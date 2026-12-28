@@ -175,11 +175,12 @@ impl Plugin for RedisPlugin {
 
     /// Stop accepting commands and end subscriptions. In-flight commands
     /// finish; the connection closes with the last clone.
-    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
+    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             if let Ok(redis) = self.redis.get() {
                 redis.close();
             }
+            Ok(())
         })
     }
 }

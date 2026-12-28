@@ -31,10 +31,15 @@ tracing-opentelemetry = { version = "0.34", default-features = false }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
 
 [dev-dependencies]
+http = "1"
 serde_json = "1"
 opentelemetry_sdk = { version = "0.33", default-features = false, features = ["trace", "metrics", "testing"] }
 tokio = { version = "1", features = ["macros", "rt", "net", "io-util", "sync", "time"] }
 
 [[test]]
 name = "plugin"
+required-features = ["plugin"]
+
+[[test]]
+name = "plugin_flush"
 required-features = ["plugin"]

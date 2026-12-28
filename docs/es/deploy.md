@@ -56,11 +56,12 @@ inicia el drenado descrito en [salud](health.md#apagado-ordenado):
    `FOX_SHUTDOWN_TIMEOUT_SECONDS` para terminar.
 4. Los plugins se detienen en orden inverso dentro de lo que queda de
    `FOX_SHUTDOWN_TIMEOUT_SECONDS`: el bus de eventos se drena, Redis y el pool
-   de PostgreSQL se cierran y la telemetría se vacía al final. Después la app
-   sale con estado 0.
+   de PostgreSQL se cierran y la telemetría se vacía al final, con al menos
+   5 s propios. Después la app sale con estado 0, o distinto de 0 si un
+   plugin (como el flush) falló.
 
-Todo orquestador debe esperar más que gracia + timeout antes de matar el
-proceso: Compose `stop_grace_period: 20s`, el `terminationGracePeriodSeconds`
+Todo orquestador debe esperar más que gracia + timeout + 5 s antes de matar
+el proceso: Compose `stop_grace_period: 25s`, el `terminationGracePeriodSeconds`
 del chart (calculado), systemd `TimeoutStopSec=30`.
 
 ## Docker

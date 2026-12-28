@@ -37,6 +37,10 @@ struct Probe {
     panic_early_on_shutdown: bool,
     /// Hang in the first shutdown only, so a retry can succeed.
     hang_first_shutdown: AtomicBool,
+    /// Return this error from shutdown.
+    fail_shutdown: Option<&'static str>,
+    /// Sleep this long in shutdown, and ask for it as the floor.
+    shutdown_floor: Duration,
 }
 
 fn probe(name: &'static str, log: &Log) -> Probe {
@@ -48,6 +52,8 @@ fn probe(name: &'static str, log: &Log) -> Probe {
         hang_on_shutdown: false,
         panic_early_on_shutdown: false,
         hang_first_shutdown: AtomicBool::new(false),
+        fail_shutdown: None,
+        shutdown_floor: Duration::ZERO,
     }
 }
 
@@ -80,6 +86,10 @@ impl Plugin for Probe {
         Duration::from_secs(1)
     }
 
+    fn shutdown_floor(&self) -> Duration {
+        self.shutdown_floor
+    }
+
     fn register(&self, _app: &mut PluginRegistrar<'_>) -> Result<(), PluginError> {
         Ok(())
     }
@@ -107,7 +117,7 @@ impl Plugin for Probe {
         })
     }
 
-    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
+    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
         if self.panic_early_on_shutdown {
             self.log.lock().unwrap().push(format!("stop {}", self.name));
             panic!("shutdown panicked before returning a future");
@@ -116,6 +126,11 @@ impl Plugin for Probe {
             self.log.lock().unwrap().push(format!("stop {}", self.name));
             if self.hang_on_shutdown || self.hang_first_shutdown.swap(false, Ordering::SeqCst) {
                 std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(self.shutdown_floor).await;
+            match self.fail_shutdown {
+                Some(error) => Err(PluginError::new(error)),
+                None => Ok(()),
             }
         })
     }
@@ -486,6 +501,86 @@ async fn a_panic_before_the_start_future_exists_rolls_back() {
     assert!(matches!(error.kind(), PluginErrorKind::StartPanicked));
     assert_eq!(error.plugin(), Some("c"));
     assert_rolled_back(&log, &snapshot);
+}
+
+#[tokio::test]
+async fn a_shutdown_error_is_returned_after_the_others_stop() {
+    let log = log();
+    let mut broken = probe("broken", &log);
+    broken.fail_shutdown = Some("export failed");
+    let dispatcher = app()
+        .plugin(probe("first", &log))
+        .unwrap()
+        .plugin(broken)
+        .unwrap()
+        .into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let error = dispatcher.shutdown().await.unwrap_err();
+    assert!(
+        matches!(error.kind(), PluginErrorKind::ShutdownIncomplete { plugins } if plugins == &["broken"]),
+        "{error}"
+    );
+    let source = std::error::Error::source(&error).expect("the plugin's error");
+    assert!(source.to_string().contains("export failed"), "{source}");
+    assert!(
+        error.to_string().contains("plugin `broken`: export failed"),
+        "{error}"
+    );
+    assert_eq!(
+        entries(&log),
+        ["start first", "start broken", "stop broken", "stop first"]
+    );
+    let snapshot = dispatcher.plugins();
+    assert_eq!(snapshot.plugins[0].state, PluginState::Stopped);
+    assert_eq!(snapshot.plugins[1].state, PluginState::Failed);
+}
+
+#[tokio::test]
+async fn a_served_app_returns_a_plugin_shutdown_error() {
+    let log = log();
+    let mut broken = probe("broken", &log);
+    broken.fail_shutdown = Some("export failed");
+    let server = FoxFactory::create(ServerConfig {
+        listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        ..ServerConfig::default()
+    })
+    .unwrap()
+    .plugin(broken)
+    .unwrap()
+    .bind()
+    .await
+    .unwrap();
+    let error = server.serve_until(async {}).await.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Other);
+    assert!(error.to_string().contains("export failed"), "{error}");
+}
+
+#[tokio::test]
+async fn the_shutdown_floor_holds_past_the_shared_deadline() {
+    let log = log();
+    let mut flusher = probe("flusher", &log);
+    flusher.shutdown_floor = Duration::from_millis(200);
+    let dispatcher = app().plugin(flusher).unwrap().into_dispatcher();
+    dispatcher.start().await.unwrap();
+    let begun = std::time::Instant::now();
+    // The shared deadline has already passed: only the floor is left.
+    dispatcher.shutdown_until(begun).await.unwrap();
+    assert!(begun.elapsed() >= Duration::from_millis(200));
+    assert_eq!(dispatcher.plugins().plugins[0].state, PluginState::Stopped);
+}
+
+#[test]
+fn a_shutdown_floor_above_the_maximum_is_rejected() {
+    let log = log();
+    let mut greedy = probe("greedy", &log);
+    greedy.shutdown_floor = fox_framework::plugins::MAX_SHUTDOWN_FLOOR + Duration::from_millis(1);
+    let Err(error) = app().plugin(greedy) else {
+        panic!("accepted");
+    };
+    assert!(
+        matches!(error.kind(), PluginErrorKind::InvalidShutdownFloor { .. }),
+        "{error}"
+    );
 }
 
 #[tokio::test]

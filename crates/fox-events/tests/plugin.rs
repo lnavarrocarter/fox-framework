@@ -151,11 +151,15 @@ async fn a_failed_start_rolls_back_in_reverse_order() {
                 Ok(())
             })
         }
-        fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
+        fn shutdown<'a>(
+            &'a self,
+            _ctx: &'a ShutdownContext,
+        ) -> BoxFuture<'a, Result<(), PluginError>> {
             Box::pin(async move {
                 let db = self.0.db.lock().unwrap().clone().unwrap();
                 *self.0.closed_at_shutdown.lock().unwrap() =
                     Some(db.get().unwrap().pool().is_closed());
+                Ok(())
             })
         }
     }

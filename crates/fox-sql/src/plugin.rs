@@ -300,7 +300,7 @@ impl<D: Driver> Plugin for SqlPlugin<D> {
 
     /// Close every connection, waiting for checked-out ones until the
     /// shutdown deadline.
-    fn shutdown<'a>(&'a self, ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
+    fn shutdown<'a>(&'a self, ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             if let Ok(db) = self.db.get()
                 && tokio::time::timeout(ctx.remaining(), db.close())
@@ -311,7 +311,11 @@ impl<D: Driver> Plugin for SqlPlugin<D> {
                     target: TARGET,
                     "the pool did not close before the shutdown deadline"
                 );
+                return Err(PluginError::new(
+                    "the pool did not close before the shutdown deadline",
+                ));
             }
+            Ok(())
         })
     }
 }

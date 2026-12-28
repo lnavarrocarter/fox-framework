@@ -1351,6 +1351,7 @@ name = "fox-otel"
 version = "2.0.0-beta.1"
 dependencies = [
  "fox-framework",
+ "http",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",

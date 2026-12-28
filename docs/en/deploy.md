@@ -55,11 +55,11 @@ drain described in [health](health.md#graceful-shutdown):
    `FOX_SHUTDOWN_TIMEOUT_SECONDS` to finish.
 4. The plugins stop in reverse order within what is left of
    `FOX_SHUTDOWN_TIMEOUT_SECONDS`: the event bus drains, Redis and the
-   PostgreSQL pool close, and telemetry is flushed last. The app then exits
-   with status 0.
+   PostgreSQL pool close, and telemetry is flushed last (at least 5 s). The
+   app exits 0, or non-zero if a plugin failed.
 
-Every orchestrator must wait longer than grace + timeout before killing the
-process: Compose `stop_grace_period: 20s`, the chart's
+Every orchestrator must wait longer than grace + timeout + 5 s before killing
+the process: Compose `stop_grace_period: 25s`, the chart's
 `terminationGracePeriodSeconds` (computed), systemd `TimeoutStopSec=30`.
 
 ## Docker

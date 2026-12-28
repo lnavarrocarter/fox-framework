@@ -223,9 +223,11 @@ impl EventsPlugin {
         }
     }
 
-    /// Signal the workers, wait for them within `timeout`, then drain the
-    /// bus within what is left.
-    async fn stop(&self, deadline: std::time::Instant) {
+    /// Signal the workers, wait for them until `deadline`, then drain the
+    /// bus within what is left. Every step runs; the first problem is
+    /// returned.
+    async fn stop(&self, deadline: std::time::Instant) -> Result<(), PluginError> {
+        let mut problem = None;
         self.stop.send_replace(true);
         let running: Vec<_> = self
             .running
@@ -238,6 +240,7 @@ impl EventsPlugin {
             if tokio::time::timeout(left, &mut task).await.is_err() {
                 task.abort();
                 tracing::warn!(target: TARGET, "an event worker did not stop before the deadline");
+                problem.get_or_insert("an event worker did not stop before the deadline");
             }
         }
         let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -245,9 +248,14 @@ impl EventsPlugin {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
                 tracing::warn!(target: TARGET, error_type = error.kind(), "event bus did not drain");
+                problem.get_or_insert("the event bus did not drain");
             }
-            Err(_) => tracing::warn!(target: TARGET, "event bus did not drain before the deadline"),
+            Err(_) => {
+                tracing::warn!(target: TARGET, "event bus did not drain before the deadline");
+                problem.get_or_insert("the event bus did not drain before the deadline");
+            }
         }
+        problem.map_or(Ok(()), |problem| Err(PluginError::new(problem)))
     }
 
     fn stopped(&self) -> BoxFuture<'static, ()> {
@@ -311,7 +319,8 @@ impl Plugin for EventsPlugin {
                     Ok(())
                 }
                 Err(error) => {
-                    self.stop(ctx.deadline()).await;
+                    // The start error is the one to report.
+                    let _ = self.stop(ctx.deadline()).await;
                     Err(error)
                 }
             }
@@ -320,7 +329,7 @@ impl Plugin for EventsPlugin {
 
     /// Stop the relay and consumers (each finishes its batch), then let the
     /// bus drain, all before the shutdown deadline.
-    fn shutdown<'a>(&'a self, ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
+    fn shutdown<'a>(&'a self, ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(self.stop(ctx.deadline()))
     }
 }

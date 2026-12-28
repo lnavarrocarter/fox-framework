@@ -18,6 +18,19 @@
   (`consume_redis_stream`, depends on `redis`), and stops them before
   draining the bus. Integration tests serve real apps against the CI
   PostgreSQL, MariaDB, MySQL and Redis containers.
+- **Breaking (plugins):** `Plugin::shutdown` returns
+  `BoxFuture<'a, Result<(), PluginError>>`. A returned error marks the plugin
+  `Failed`, the other plugins still stop, and it is reported in
+  `ShutdownIncomplete` (as its `source`); `serve_until` then returns an
+  `Other` I/O error instead of `TimedOut`. New `Plugin::shutdown_floor`
+  (default zero, at most `MAX_SHUTDOWN_FLOOR`, 60 s, else
+  `InvalidShutdownFloor`): the least time a plugin's shutdown gets, even past
+  the shared deadline, so shutdown can exceed `shutdown_timeout` by at most
+  the sum of the floors. `OtelPlugin` uses it for its final flush
+  (`OtelPluginConfig::flush_timeout`, default 5 s, 100 ms to 60 s) and returns
+  a failed or unfinished flush as an error, so `deploy/app` exits non-zero
+  again when telemetry is lost. The `sql` and `events` plugins also report a
+  pool or bus that did not close in time.
 - New `plugins::Started<T>` and `PluginErrorKind::NotStarted`: a service a
   plugin provides empty in `register` and sets once in `start`, read by
   handlers with `request.service::<Started<T>>()?.get()?`.

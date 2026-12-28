@@ -110,9 +110,12 @@ impl Server {
     ///
     /// With the `plugins` feature, plugins are shut down in reverse start
     /// order once connections have drained, within what is left of the same
-    /// deadline. A plugin shutdown that times out or panics returns
-    /// `TimedOut` wrapping a [`PluginError`](crate::plugins::PluginError),
-    /// unless the connection drain already failed.
+    /// deadline (each plugin still gets its
+    /// [`Plugin::shutdown_floor`](crate::plugins::Plugin::shutdown_floor)). A
+    /// plugin shutdown that returns an error returns `Other`, and one that
+    /// only times out or panics returns `TimedOut`, both wrapping a
+    /// [`PluginError`](crate::plugins::PluginError), unless the connection
+    /// drain already failed.
     pub async fn serve_until<F: Future<Output = ()>>(self, shutdown: F) -> io::Result<()> {
         let slots = Arc::new(Semaphore::new(self.app.config.max_connections));
         let (stop, _) = watch::channel(false);
@@ -251,7 +254,14 @@ impl Server {
         if let Err(error) = self.app.plugins.shutdown(deadline).await {
             tracing::warn!(%error, "plugin shutdown incomplete");
             drained?;
-            return Err(io::Error::new(io::ErrorKind::TimedOut, error));
+            // `Other` when a plugin reported an error, `TimedOut` when the
+            // plugins only ran out of time (or panicked).
+            let kind = if std::error::Error::source(&error).is_some() {
+                io::ErrorKind::Other
+            } else {
+                io::ErrorKind::TimedOut
+            };
+            return Err(io::Error::new(kind, error));
         }
         drained
     }

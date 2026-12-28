@@ -63,9 +63,10 @@ impl Plugin for Probe {
         })
     }
 
-    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
+    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             self.log.lock().unwrap().push(format!("stop {}", self.name));
+            Ok(())
         })
     }
 }

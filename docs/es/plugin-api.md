@@ -70,7 +70,7 @@ cargo test --locked --features plugins --test plugins
 | Configurar | El constructor del plugin | Una config tipada con `validate()`. Fox nunca pasa a los plugins un mapa de config ni el entorno. |
 | Registrar | `App::plugin(…)` | Comprobación de nombre, versión, timeout de arranque y dependencias; luego `Plugin::register` en el acto. |
 | Arrancar | `App::bind`, con el listener ya enlazado; o `Dispatcher::start` | `Plugin::start` en orden de registro, de uno en uno, cada uno dentro de `Plugin::start_timeout` (30 s por defecto). |
-| Apagar | `Server::serve_until`, tras drenar las conexiones; o `Dispatcher::shutdown` | `Plugin::shutdown` en orden inverso, dentro de lo que quede de `ServerConfig::shutdown_timeout`. |
+| Apagar | `Server::serve_until`, tras drenar las conexiones; o `Dispatcher::shutdown` | `Plugin::shutdown` en orden inverso, dentro de lo que quede de `ServerConfig::shutdown_timeout`, pero al menos `Plugin::shutdown_floor` (cero por defecto, como mucho 60 s). |
 
 Si un arranque falla, excede su timeout o entra en pánico, los plugins ya
 arrancados se apagan en orden inverso (dentro de `shutdown_timeout`) y se
@@ -79,9 +79,12 @@ devuelve el error: `bind` falla con un `io::Error` que envuelve el
 segunda llamada falla con `AlreadyStarted`.
 
 `shutdown` solo se llama en los plugins que arrancaron. Se llama a todos,
-aunque uno anterior haya agotado el plazo; un apagado que sigue en curso al
-llegar el plazo se cancela y se informa en `ShutdownIncomplete`, y
-`serve_until` devuelve entonces `TimedOut`. Los plugins se apagan después de
+aunque uno anterior haya agotado el plazo. Un apagado que devuelve un error, o
+que sigue en curso al llegar su plazo (y se cancela), se informa en
+`ShutdownIncomplete`, con el primer error como `source`; `serve_until`
+devuelve entonces `Other` (un error) o `TimedOut`. Un mínimo deja correr un
+flush final cuando el drenaje agotó el plazo, así el apagado puede terminar
+después como mucho la suma de los mínimos. Los plugins se apagan después de
 drenar las conexiones, así las peticiones en curso pueden seguir usando sus
 servicios.
 
@@ -117,6 +120,7 @@ falla en el acto, con un `PluginError` que nombra el plugin:
 | `InvalidName` | No son de 1 a 48 bytes de letras ASCII minúsculas, dígitos y `-`. |
 | `InvalidVersion` | No son de 1 a 64 caracteres ASCII imprimibles sin espacios. |
 | `InvalidStartTimeout` | Cero, o demasiado grande para el reloj. |
+| `InvalidShutdownFloor` | Más de 60 s. |
 | `DuplicatePlugin` | Otro plugin tiene el mismo nombre. |
 | `UnknownDependency` | Una dependencia aún no está registrada; regístrala antes. |
 | `DependencyCycle` | El plugin depende de sí mismo. No se pueden construir ciclos más largos: un lado siempre es una dependencia desconocida. |
@@ -154,8 +158,7 @@ que abre una conexión proporciona un `Started<T>` vacío y lo fija una vez en
 `start`; los handlers leen `request.service::<Started<T>>()?.get()?`. Antes de
 fijarlo, `get` falla con `NotStarted` (las peticiones solo se atienden cuando
 todos los plugins están en marcha); un segundo `set` falla con
-`AlreadyStarted`. Un valor que ya existe al construir el plugin se proporciona
-tal cual.
+`AlreadyStarted`.
 
 ## Plugins para los crates de integración
 
@@ -168,7 +171,7 @@ exportación) llega al snapshot. Las demás APIs de los crates no cambian.
 | Crate | Plugin (nombre) | Proporciona | `start` / `shutdown` | `depends_on` |
 | --- | --- | --- | --- | --- |
 | `fox-otel` | `OtelPlugin` (`otel`) | `FoxOtel`; el hook de telemetría, ruta de Prometheus opcional | nada / vacía y detiene los exportadores | ninguna |
-| `fox-sql` | `SqlPlugin<D>` (`sql`) | `Started<Database<D>>`, check de readiness | conecta (reintentando) o un pool perezoso / cierra; las migraciones van antes, con `plugin::migrate` | ninguna |
+| `fox-sql` | `SqlPlugin<D>` (`sql`) | `Started<Database<D>>`, check de readiness | conecta (reintentando) o un pool perezoso / cierra; nunca migra | ninguna |
 | `fox-redis` | `RedisPlugin` (`redis`) | `Started<Redis>`, check de readiness | conecta (reintentando) / cierra | ninguna |
 | `fox-events` | `EventsPlugin` (`events`) | `EventBus`; `Started<Outbox<D>>` con el relay | suscribe, arranca relay y consumidores / los detiene, drena el bus | `sql` con `relay_outbox`, `redis` con `consume_redis_stream` |
 
@@ -249,5 +252,5 @@ diagnóstico.
   `SIGTERM`.
 - La fase 2 añade `Started<T>` y `PluginErrorKind::NotStarted` para los valores
   que un plugin abre en `start`; `provide(Arc<T>)` del ADR no basta, porque
-  `register` no hace E/S. El [ADR](plugins.md#crates-existentes-como-plugins)
+  `register` no hace E/S. `shutdown` devuelve `Result`. El [ADR](plugins.md#crates-existentes-como-plugins)
   lista en qué difieren los envoltorios de crates de su tabla.

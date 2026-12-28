@@ -235,12 +235,11 @@ reported unready); and `readiness` (`Required`, `Optional` or `Off`).
 `shutdown` closes the pool within the deadline. The plugin is always `sql`:
 open a second database yourself.
 
-The plugin never migrates. A start that outlives its deadline is dropped,
-and a migration dropped midway can leave a half-applied schema (MySQL and
-MariaDB do not roll DDL back). `migrate` retries the connection for its own
-wait only, then runs to the end, bounded only by `migration_timeout` (none
-by default). Call it before `bind`, or as a one-shot job before the app
-starts (a Compose service, a Kubernetes Job or Helm hook, `ExecStartPre=`).
+The plugin never migrates: a start past its deadline is dropped, and MySQL
+and MariaDB do not roll back DDL cut midway. `migrate` retries the
+connection for its own wait only, then runs to the end (bounded only by
+`migration_timeout`, none by default). Call it before `bind`, or as a
+one-shot job (Compose service, Kubernetes Job, `ExecStartPre=`).
 
 ## Telemetry
 

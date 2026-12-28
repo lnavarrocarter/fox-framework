@@ -2682,8 +2682,8 @@ impl Plugin for {type_name} {{
 
     /// During graceful shutdown, in reverse start order: close what
     /// `start` opened, before `ctx.deadline()`.
-    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {{
-        Box::pin(async {{}})
+    fn shutdown<'a>(&'a self, _ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {{
+        Box::pin(async {{ Ok(()) }})
     }}
 }}
 

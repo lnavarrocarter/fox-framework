@@ -47,7 +47,7 @@ spec:
       {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      terminationGracePeriodSeconds: {{ add $grace $drain $sleep 5 }}
+      terminationGracePeriodSeconds: {{ add $grace $drain $sleep 10 }}
       containers:
         - name: app
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"

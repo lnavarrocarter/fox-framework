@@ -89,8 +89,8 @@ pub trait Plugin: Send + Sync + 'static {
 
     /// During graceful shutdown, within the remaining drain deadline,
     /// in reverse start order.
-    fn shutdown<'a>(&'a self, ctx: &'a ShutdownContext) -> BoxFuture<'a, ()> {
-        Box::pin(async {})
+    fn shutdown<'a>(&'a self, ctx: &'a ShutdownContext) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async { Ok(()) })
     }
 }
 
@@ -155,14 +155,13 @@ la tabla, salvo:
   `register`, así que se proporcionan como `plugins::Started<Redis>` y
   `Started<Database<D>>` (fijados una vez en `start`). `EventBus` y `FoxOtel` se
   proporcionan tal cual.
-- `SqlPlugin` nunca migra: un arranque que supera su plazo se descarta, y una
-  migración descartada a medias puede dejar un esquema aplicado a medias
-  (MySQL y MariaDB no deshacen el DDL). Las apps llaman a
-  `fox_sql::plugin::migrate` antes de `bind` o como un job único: espera la
-  conexión y luego corre hasta el final. Se descartó una tarea separada (un
-  arranque fallido termina el proceso y la cancela igual) y también un
-  presupuesto de arranque declarado (una estimación que solo mueve la
-  cancelación).
+- `SqlPlugin` nunca migra: un arranque que supera su plazo se descarta, lo que
+  podría dejar DDL a medias. Las apps llaman antes a
+  `fox_sql::plugin::migrate`. Se descartaron una tarea separada (cancelada
+  cuando un arranque fallido termina el proceso) y un presupuesto de arranque
+  declarado (una estimación).
+- `Plugin::shutdown` devuelve `Result`, y `shutdown_floor` da al flush final
+  de `OtelPlugin` su propio tiempo: un flush perdido hace fallar `serve_until`.
 - `OtelPlugin::new` recibe el `FoxOtel` ya construido: la app instala antes su
   capa de `tracing`, porque Fox no tiene un subscriber global.
 - `EventsPlugin` deduce `depends_on` de lo que ejecuta (`relay_outbox` añade

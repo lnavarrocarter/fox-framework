@@ -168,3 +168,61 @@ fn a_prometheus_path_is_checked_up_front() {
         assert!(OtelPlugin::new(build(true), config).is_err(), "{path}");
     }
 }
+
+/// A span exporter whose shutdown fails, as an unreachable collector would.
+#[derive(Debug)]
+struct Failing;
+
+impl opentelemetry_sdk::trace::SpanExporter for Failing {
+    async fn export(
+        &self,
+        _batch: Vec<opentelemetry_sdk::trace::SpanData>,
+    ) -> opentelemetry_sdk::error::OTelSdkResult {
+        Ok(())
+    }
+
+    fn shutdown_with_timeout(&self, _timeout: Duration) -> opentelemetry_sdk::error::OTelSdkResult {
+        Err(opentelemetry_sdk::error::OTelSdkError::InternalFailure(
+            "collector unreachable".into(),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_failed_flush_fails_the_shutdown() {
+    let otel = FoxOtel::builder("fox-otel-plugin-test")
+        .span_exporter(Failing)
+        .metric_exporter(InMemoryMetricExporter::default())
+        .build()
+        .unwrap();
+    let server = FoxFactory::create(ServerConfig {
+        listen_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
+        ..ServerConfig::default()
+    })
+    .unwrap()
+    .plugin(OtelPlugin::new(otel, OtelPluginConfig::default()).unwrap())
+    .unwrap()
+    .bind()
+    .await
+    .unwrap();
+    let error = server.serve_until(async {}).await.unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::Other);
+    assert!(
+        error.to_string().contains("collector unreachable"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_flush_timeout_is_checked_up_front() {
+    for flush_timeout in [Duration::from_millis(99), Duration::from_secs(61)] {
+        let otel = FoxOtel::builder("fox-otel-plugin-test")
+            .span_exporter(InMemorySpanExporterBuilder::new().build())
+            .metric_exporter(InMemoryMetricExporter::default())
+            .build()
+            .unwrap();
+        let mut config = OtelPluginConfig::default();
+        config.flush_timeout = flush_timeout;
+        assert!(OtelPlugin::new(otel, config).is_err(), "{flush_timeout:?}");
+    }
+}
