@@ -31,6 +31,7 @@ la aprobación del propietario; no es la versión estable H7.
 | H11 | Eventos y sockets: bus tipado, outbox, salas y pub/sub | H8; Redis de H9 | [#113](https://github.com/lnavarrocarter/fox-framework/issues/113) implementado en [eventos](events.md) (NATS JetStream: [#129](https://github.com/lnavarrocarter/fox-framework/issues/129)); [#114](https://github.com/lnavarrocarter/fox-framework/issues/114) en [salas](rooms.md) |
 | H12 | Despliegue: Docker/Compose, Helm, Lambda, systemd y LXC | H8 | [#115](https://github.com/lnavarrocarter/fox-framework/issues/115), [#116](https://github.com/lnavarrocarter/fox-framework/issues/116), [#118](https://github.com/lnavarrocarter/fox-framework/issues/118) en [despliegue](deploy.md); [#117](https://github.com/lnavarrocarter/fox-framework/issues/117) en [AWS Lambda](lambda.md) |
 | Beta | `2.0.0-beta.1`: H8–H12 completados; versión, changelog y notas | H8–H12 fusionados | [Notas de versión](release-notes.md); tag `v2.0.0-beta.1` (pre-release, 2026-12-15) |
+| H14 | Islas interactivas: interactividad en el navegador hidratada con el motor Fox en WASM | Aceptado; implementación después de [#147](https://github.com/lnavarrocarter/fox-framework/issues/147) | [Milestone](https://github.com/lnavarrocarter/fox-framework/milestone/14), [#166](https://github.com/lnavarrocarter/fox-framework/issues/166); [ADR de islas](islands.md) (aceptado; sin implementar) |
 
 No convertir todo H5/H6 en prerrequisito del release sin acordar el alcance.
 No inventar fechas ni anunciar rendimiento/cobertura antes de medirlos.

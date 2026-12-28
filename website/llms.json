@@ -8,7 +8,7 @@
   ],
   "base_url": "https://lnavarrocarter.github.io/fox-framework/",
   "resources": [
-    {"title": "llms-full.txt", "route": "/llms-full.txt", "description": "The full text of every guide listed here, in this order"},
+    {"title": "llms-full.txt", "route": "/llms-full.txt", "description": "The full text of every guide listed here, in this order, except those marked not in llms-full.txt"},
     {"title": "API reference", "route": "/fox_framework/index.html", "description": "Public API of the `fox-framework` crate, generated from rustdoc"},
     {"title": "Guide index", "route": "/en/index.html", "description": "Every guide, including internal and historical pages left out of these files"}
   ],
@@ -46,7 +46,8 @@
         {"guide": "engine.md", "status": "experimental", "description": "The typed `.fox` compiler and bounded HTML renderer, with JSON Schema content contracts"},
         {"guide": "composition.md", "status": "experimental", "description": "Compiling a registry of `.fox` modules that share one engine"},
         {"guide": "sites.md", "status": "available", "description": "Static sites compiled by Fox: `fox site new`, `build` and `preview`"},
-        {"guide": "wasm.md", "status": "experimental", "description": "The engine in a browser Worker through WebAssembly, and its mobile limits"}
+        {"guide": "wasm.md", "status": "experimental", "description": "The engine in a browser Worker through WebAssembly, and its mobile limits"},
+        {"guide": "islands.md", "status": "design", "full": false, "description": "ADR: the accepted design for interactive islands hydrated with the Fox engine in WASM (H14); not implemented"}
       ]
     },
     {

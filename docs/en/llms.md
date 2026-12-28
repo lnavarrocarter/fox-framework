@@ -15,7 +15,7 @@ from the same guides people read and checked in CI.
 | File | Where | For |
 | --- | --- | --- |
 | `llms.txt` | <https://lnavarrocarter.github.io/fox-framework/llms.txt> | An index: a summary, then every guide with a one-line description and a status |
-| `llms-full.txt` | <https://lnavarrocarter.github.io/fox-framework/llms-full.txt> | The full text of the same guides, in the same order |
+| `llms-full.txt` | <https://lnavarrocarter.github.io/fox-framework/llms-full.txt> | The full text of the same guides, in the same order, except link-only ones |
 | `AGENTS.md` | [repository root](../../AGENTS.md) | Agents that change Fox itself: setup, verify commands, conventions, safety rules |
 | `AGENTS.md` | root of a `fox new` project | Agents that build an application with Fox |
 
@@ -55,7 +55,14 @@ in `docs/en/`; nothing is copied by hand. The reviewed catalog
 [`website/llms.json`](../../website/llms.json) gives the order, sections,
 descriptions and statuses. Every English guide must be listed there or
 excluded with a reason, so the build fails when a new guide has not been
-classified. Internal pages are excluded: the press kit, release-readiness
+classified. A listed guide with `"full": false` appears in `llms.txt` as a
+link marked "not in llms-full.txt", but its text is left out of
+`llms-full.txt`. The flag means "a design this fox version does not
+implement", so it is only allowed on a `design` guide, such as the
+[islands ADR](islands.md): an agent does not need it to write Fox code
+today, and `fox mcp` gives every hit and read of it the notice "Design, not
+implemented in this fox version" (other design guides get a softer notice;
+see [the MCP server](mcp.md#guide-status)). Internal pages are excluded: the press kit, release-readiness
 policy, mobile acceptance procedures and historical reviews. The landing page
 and the guide index are excluded because `llms.txt` replaces them.
 

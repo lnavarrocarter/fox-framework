@@ -95,6 +95,14 @@ impl Client {
         assert_eq!(result["serverInfo"]["name"], "fox");
         assert_eq!(result["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
         assert!(result["capabilities"]["tools"].is_object(), "{initialized}");
+        let instructions = result["instructions"].as_str().unwrap_or_default();
+        assert!(
+            instructions.contains("may describe things this version does not have")
+                && instructions.contains("Design, not implemented in this fox version")
+                && instructions.contains("verify the code you write from it with fox_check")
+                && !instructions.contains("only implemented guides"),
+            "{instructions}"
+        );
         client.notify("notifications/initialized", json!({}));
         client
     }
@@ -458,6 +466,119 @@ fn the_guides_are_searched_and_read_in_both_languages() {
     );
     assert_tool_error(&unknown, "unknown_section");
     assert!(text(&unknown).contains(&heading), "{unknown}");
+    client.finish();
+}
+
+const NOT_IMPLEMENTED: &str = "Design, not implemented in this fox version";
+const DESIGN_DOCUMENT: &str = "Design document: parts may not be built yet; check with fox check or fox inspect before relying on it";
+
+/// The notice a hit or read of a guide with `status` must carry.
+fn expected_notice(guide: &Value, status: &Value) -> Value {
+    if guide == "islands" {
+        json!(NOT_IMPLEMENTED)
+    } else if status == "design" || status == "planned" {
+        json!(DESIGN_DOCUMENT)
+    } else {
+        Value::Null
+    }
+}
+
+/// Every hit and read carries its guide's status and a notice when the guide
+/// may describe what this fox version does not have: the strong one for the
+/// link-only islands ADR, the soft one for other design guides, none for
+/// implemented guides. The notice starts the text of every read.
+#[test]
+fn guides_carry_their_status_and_notice() {
+    let mut client = Client::start(Path::new(FIXTURES));
+    let tools = list_tools(&mut client);
+    let found = client.call(
+        "fox_docs_search",
+        json!({"query": "hydration", "limit": 20}),
+    );
+    assert_valid_output(&tools, "fox_docs_search", &found);
+    let results = found["structuredContent"]["results"].as_array().unwrap();
+    assert!(
+        results.iter().any(|hit| hit["guide"] == "islands"),
+        "{found}"
+    );
+    for hit in results {
+        assert_eq!(
+            hit["notice"],
+            expected_notice(&hit["guide"], &hit["status"]),
+            "{hit}"
+        );
+        assert!(hit.get("implemented").is_none(), "{hit}");
+    }
+    assert!(
+        summary(&found).contains(&format!("guide \"islands\" [design; {NOT_IMPLEMENTED}]")),
+        "{}",
+        summary(&found)
+    );
+
+    let plugins = client.call(
+        "fox_docs_search",
+        json!({"query": "plugin phases", "limit": 20}),
+    );
+    assert_valid_output(&tools, "fox_docs_search", &plugins);
+    let hit = plugins["structuredContent"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|hit| hit["guide"] == "plugins")
+        .unwrap_or_else(|| panic!("{plugins}"));
+    assert_eq!(hit["status"], "design");
+    assert_eq!(hit["notice"], DESIGN_DOCUMENT);
+
+    let reads = [
+        (
+            "islands",
+            "en",
+            Some("5. Hydration and DOM updates"),
+            NOT_IMPLEMENTED,
+        ),
+        (
+            "islands",
+            "es",
+            Some("5. Hidratación y actualizaciones del DOM"),
+            NOT_IMPLEMENTED,
+        ),
+        ("islands", "en", None, NOT_IMPLEMENTED),
+        ("plugins", "en", None, DESIGN_DOCUMENT),
+    ];
+    for (guide, lang, section, notice) in reads {
+        let mut arguments = json!({"guide": guide, "lang": lang});
+        if let Some(section) = section {
+            arguments["section"] = json!(section);
+        }
+        let read = client.call("fox_docs_read", arguments);
+        assert_valid_output(&tools, "fox_docs_read", &read);
+        let content = &read["structuredContent"];
+        assert_eq!(content["section"], json!(section), "{content}");
+        assert_eq!(content["status"], "design");
+        assert_eq!(content["notice"], notice);
+        let first = format!("> {notice}. (Guide \"{guide}\", status design.)\n\n");
+        let text = content["text"].as_str().unwrap();
+        assert!(text.starts_with(&first), "{text}");
+        assert!(summary(&read).starts_with(&first), "{}", summary(&read));
+        if let Some(section) = section {
+            assert!(
+                text[first.len()..].starts_with(&format!("## {section}")),
+                "{text}"
+            );
+        }
+        assert!(text.len() <= 24_000);
+    }
+
+    let inspect = client.call("fox_docs_read", json!({"guide": "inspect"}));
+    assert_valid_output(&tools, "fox_docs_read", &inspect);
+    assert_eq!(inspect["structuredContent"]["status"], "experimental");
+    assert_eq!(inspect["structuredContent"]["notice"], Value::Null);
+    assert!(
+        inspect["structuredContent"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("# ")
+    );
     client.finish();
 }
 
